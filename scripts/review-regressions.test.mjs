@@ -145,6 +145,14 @@ test('unsupported TOML is refused, never partially edited', () => {
   assert.throws(() => codexConfig('other = [\n1,2\n]\n', '/hook'), /unsupported/i);
   assert.throws(() => codexConfig('notify = ["one"]\nnotify = ["two"]\n', '/hook'), /duplicate/i);
 });
+test('dotted root keys are preserved and never mistaken for notify', () => {
+  const original = `otel.exporter = "none"\notel.notify = ["keep"]\nmodel = "example"\n[profiles.test]\nx = 1\n`;
+  const output = codexConfig(original, '/new/altcli-turn-complete.sh');
+  assert.ok(output.endsWith(original));
+  assert.match(output, /^otel\.notify = \["keep"\]$/m);
+  assert.match(output, /^notify = \["\/new\/altcli-turn-complete\.sh","codex"\]$/m);
+  assert.equal(codexConfig(output, '/new/altcli-turn-complete.sh'), output);
+});
 test('the installer validates both files before writing either and creates backups on success', () => {
   const home = mkdtempSync(join(tmpdir(), 'altcli-config-'));
   try {

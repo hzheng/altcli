@@ -90,7 +90,7 @@ export function codexConfig(text, hook) {
     const line = text.slice(offset, end);
     if (/^\s*(?:#.*)?$/.test(line)) { offset = end + 1; continue; }
     if (/^\s*\[/.test(line)) break; // Root notify belongs before the first table. Table-local keys are untouched.
-    const assignment = /^\s*([A-Za-z0-9_-]+)\s*=\s*/.exec(line);
+    const assignment = /^\s*([A-Za-z0-9_.-]+)\s*=\s*/.exec(line);
     if (!assignment) throw new Error('Unsupported top-level TOML syntax. No config files were changed.');
     if (assignment[1] === 'notify') {
       if (found) throw new Error('Duplicate root notify keys.');
