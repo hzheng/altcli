@@ -126,18 +126,24 @@ export class GlobalAIService {
     this.previews.set(id, { preview, environment, endpoint });
     return preview;
   }
-  async start(value: unknown): Promise<GlobalAIView> {
-    const b = fields(value, ['id', 'digest', 'requestId', 'confirm']);
+  async start(value: unknown, action: 'start' | 'restart' = 'start'): Promise<GlobalAIView> {
+    const allowed = ['id', 'digest', 'requestId', 'confirm'];
+    if (action === 'restart') allowed.push('instanceId');
+    const b = fields(value, allowed);
+    const replacing = action === 'restart' ? uuid(b.instanceId) : null;
     const id = uuid(b.id), requestId = uuid(b.requestId), digest = text(b.digest, 64);
+    const requestDigest = replacing ? hash({ digest, replacing }) : digest;
     if (b.confirm !== true) throw new GlobalAIError('CONFIRM_REQUIRED', 'Confirm the profile, native process launch and shared context.', 400);
     return this.serialize(async () => {
       const previous = this.services.repository.all().find(i => i.requestId === requestId);
       if (previous) {
-        if (previous.id !== id || previous.requestDigest !== digest) throw new GlobalAIError('ID_CONFLICT', 'The request ID already belongs to another start.');
+        if (previous.id !== id || previous.requestDigest !== requestDigest) throw new GlobalAIError('ID_CONFLICT', 'The request ID already belongs to another start.');
         return this.publicView(previous, 'unverified', 'Recorded request returned without replaying its launch.');
       }
       this.checkEnabled();
-      if (this.active()) throw new GlobalAIError('GLOBAL_AI_EXISTS', 'Open the existing Helper conversation or explicitly retire its app access first.');
+      const current = this.active();
+      if (replacing && current?.id !== replacing) throw new GlobalAIError('INSTANCE_CHANGED', 'The Helper selected for restart is no longer current.');
+      if (current && !replacing) throw new GlobalAIError('GLOBAL_AI_EXISTS', 'Open the existing Helper conversation or explicitly retire its app access first.');
       const held = this.previews.get(id);
       if (!held || held.preview.digest !== digest || Date.parse(held.preview.expiresAt) < Date.now()) throw new GlobalAIError('PREVIEW_CHANGED', 'Preview again before starting Helper.');
       const p = held.preview;
@@ -148,12 +154,16 @@ export class GlobalAIService {
         this.checkEnabled();
         if (hash(this.services.profiles().find(s => s.id === p.profile.id)) !== hash(p.profile) || held.environment !== this.services.host.environmentHash())
           throw new GlobalAIError('PROFILE_CHANGED', 'Launch settings changed during admission. Preview again.');
+        // Serialization binds the old instance; launch admission excludes manual acquisition through the replacement launch.
+        // Consume the confirmation before any stop attempt, including one whose result is unknown.
+        this.previews.delete(id);
+        if (current) await this.stopAndRetire(current);
         const at = new Date().toISOString();
-        const instance: GlobalAIInstance = { schema: 1, id, requestId, requestDigest: digest, role: 'global_ai', profile: p.profile,
+        const instance: GlobalAIInstance = { schema: 1, id, requestId, requestDigest, role: 'global_ai', profile: p.profile,
           executable: p.executable, args: p.args, directory: p.directory, sessionName: p.sessionName,
           sessionId: null, windowId: null, identity: null, phase: 'reserved', status: 'launching',
           message: 'Confirmed launch recorded before any process starts.', createdAt: at, updatedAt: at };
-        this.services.repository.save(instance); this.previews.delete(id);
+        this.services.repository.save(instance);
         const token = randomBytes(32).toString('hex');
         this.grant = { instanceId: id, token, expires: Date.now() + 8 * 3600000, revision: ++this.grantRevision };
         try {
@@ -192,6 +202,17 @@ export class GlobalAIService {
       return this.publicView(instance, 'alive', 'Read-only app access renewed for this boot. No prompt, run or process was restarted.');
     });
   }
+  private async stopAndRetire(instance: GlobalAIInstance): Promise<void> {
+    if (this.grant?.instanceId === instance.id) this.revoke();
+    this.checkEnabled();
+    try { if (!instance.identity) throw new Error('unobserved'); await this.services.host.stop(instance); }
+    catch (error) {
+      // A refusal stopped nothing, so its reason (such as extra panes or windows) is certain and worth showing.
+      if (error instanceof GlobalAIError) throw new GlobalAIError('GLOBAL_IDENTITY', `${error.message} Nothing was stopped or retired; app tools are revoked.`);
+      throw new GlobalAIError('GLOBAL_IDENTITY', 'Stopping Helper could not be verified. It was not retired and app tools are revoked; inspect its original session before trying again.');
+    }
+    this.update(instance, { status: 'retired', message: 'Stopped and retired by the owner. The CLI keeps its own session history.' });
+  }
   async retire(value: unknown): Promise<GlobalAIView> {
     const b = fields(value, ['instanceId', 'confirm', 'stop']); const id = uuid(b.instanceId);
     if (b.confirm !== true) throw new GlobalAIError('CONFIRM_REQUIRED', 'Confirm that retiring access does not stop the CLI or undo shared context.', 400);
@@ -199,19 +220,13 @@ export class GlobalAIService {
     return this.serialize(async () => {
       const instance = this.instance(id);
       if (!instance) throw new GlobalAIError('INSTANCE_CHANGED', 'The instance record is unavailable.');
-      if (this.grant?.instanceId === id) this.revoke();
-      // Restart stops only Global AI's own verified session; an unverified one keeps running and stays unretired for inspection.
-      if (b.stop === true && instance.status !== 'retired') {
-        this.checkEnabled();
-        try { if (!instance.identity) throw new Error('unobserved'); await this.services.host.stop(instance); }
-        catch (error) {
-          // A refusal stopped nothing, so its reason (such as extra panes or windows) is certain and worth showing.
-          if (error instanceof GlobalAIError) throw new GlobalAIError('GLOBAL_IDENTITY', `${error.message} Nothing was stopped or retired; app tools are revoked.`);
-          throw new GlobalAIError('GLOBAL_IDENTITY', 'Stopping Helper could not be verified. It was not retired and app tools are revoked; inspect its original session before trying again.');
+      if (instance.status !== 'retired') {
+        if (b.stop === true) await this.services.launchGuard(() => this.stopAndRetire(instance));
+        else {
+          if (this.grant?.instanceId === id) this.revoke();
+          this.update(instance, { status: 'retired', message: 'App access retired by the owner. CLI/session and provider conversation are not deleted or stopped.' });
         }
-        this.update(instance, { status: 'retired', message: 'Stopped and retired by the owner. The CLI keeps its own session history.' });
       }
-      if (instance.status !== 'retired') this.update(instance, { status: 'retired', message: 'App access retired by the owner. CLI/session and provider conversation are not deleted or stopped.' });
       return this.view();
     });
   }

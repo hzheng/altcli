@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { GlobalAIPreview, GlobalAIView, ToolReply } from '../contracts/global-ai';
 import type { LaunchProfile } from '../contracts/launches';
 import { api, HttpError } from '../client/api';
@@ -16,13 +16,16 @@ const examples = ['Why is this run blocked, and what should I do next?', 'Which 
 /** Helper's Chat, Session and Evidence sections: the native conversation (or its explicit start flow), its app access, and the read
  * evidence. Not another task composer or autonomous scheduler. All stay mounted, so switching keeps the terminal connected and typing.
  * It uses Console's unlocked token and browser identity, so Lock ends it with the rest of the page. */
-export function GlobalAI({ token, clientInstanceId, section, onSection, profilesVersion }: {
+export function GlobalAI({ token, clientInstanceId, section, onSection, profilesVersion, holds, onOpenHold }: {
   token: string; clientInstanceId: string; section: HelperSection; onSection: (next: HelperSection) => void; profilesVersion: number;
+  /** Worktrees with live or unreconciled manual input (root null: server-wide), and navigation to their Control access. */
+  holds: { root: string | null; label: string }[]; onOpenHold: (root: string | null) => void;
 }) {
   const [view, setView] = useState<View | null>(null), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [profile, setProfile] = useState(''), [preview, setPreview] = useState<GlobalAIPreview | null>(null);
-  const [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false), [unknownStart, setUnknownStart] = useState(false);
+  const [confirmed, setConfirmed] = useState(false), [busy, setBusy] = useState(false), [pendingStartId, setPendingStartId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]), [evidence, setEvidence] = useState<ToolReply | null>(null), [restartWith, setRestartWith] = useState('');
+  const unknownStart = pendingStartId !== null;
   const reading = useRef(false), operating = useRef(false);
   const refresh = useCallback(async () => {
     if (reading.current) return;
@@ -59,11 +62,13 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
   const restart = (instanceId: string, profileId: string) => void operate(async () => {
     const next = await action({ action: 'preview', profileId }) as GlobalAIPreview;
     if (!window.confirm(`Restart Helper with:\n${[next.executable, ...next.args].join(' ')}\n\nThis stops the current CLI and its tmux session, then starts a new conversation that shares AltCLI records for all projects with the model provider. The CLI keeps its own session history; the new conversation does not continue the old one.`)) return;
-    await action({ action: 'retire', instanceId, confirm: true, stop: true });
-    setUnknownStart(true);
-    try { await action({ action: 'start', id: next.id, digest: next.digest, requestId: crypto.randomUUID(), confirm: true }); }
-    catch (e) { if (e instanceof HttpError && e.status < 500) setUnknownStart(false); throw e; }
-    setUnknownStart(false); onSection('chat'); setNotice(`Restarted Helper with “${next.profile.label}”.`);
+    setPendingStartId(next.id);
+    let result: GlobalAIView;
+    try { result = await action({ action: 'restart', instanceId, id: next.id, digest: next.digest, requestId: crypto.randomUUID(), confirm: true }) as GlobalAIView; }
+    catch (e) { if (e instanceof HttpError && e.status < 500) setPendingStartId(null); throw e; }
+    setPendingStartId(null);
+    if (result.instance?.status !== 'started') { onSection('session'); setNotice(result.nativeMessage); return; }
+    onSection('chat'); setNotice(`Restarted Helper with “${next.profile.label}”.`);
   });
   // A running conversation keeps the profile it was launched with; Settings edits apply only after a restart.
   const launched = view?.instance?.profile, saved = launched && view.profiles.find(p => p.id === launched.id);
@@ -77,13 +82,20 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
   const terminalReady = !!(view?.instance?.identity && view.instance.sessionId && view.nativeState !== 'unavailable');
   const allowance = <p>Uses the selected CLI&apos;s existing sign-in and allowance. No paid fallback is selected. Actual model and remaining quota are unknown.</p>;
   const disabled = view && !view.enabled && <p className={styles.warning}>Starting Helper requires a tmux host with input, native terminal and agent-launch flags enabled. App evidence remains readable.</p>;
+  // Starting, and so restarting, is a launch: the host refuses it while any terminal's manual input is live or unreconciled. Typing in Helper is never held.
+  const held = !!view?.manualHeld || holds.length > 0;
+  const holdNotice = held && <p className={styles.warning}>Manual terminal input holds {holds.length ? holds.map((h, i) => <Fragment key={h.root ?? ''}>{i ? ', ' : ''}
+    <button type="button" className="inline-link" onClick={() => onOpenHold(h.root)}>{h.label}</button></Fragment>) : 'a worktree'}, so Helper cannot start or restart.
+    Switch each terminal back to Display, then reconcile its manual input in Control access.</p>;
   return <>
     <p className="muted">A separate conversation with read-only app context. No background jobs or automatic approvals.</p>
     {error && <p role="alert" className={styles.warning}>{error}</p>}{notice && <p role="status">{notice}</p>}
     {outdated && <p role="status" className={styles.warning}>Helper settings changed after this conversation started: <code>{shownOf(launched!)}</code> → <code>{shownOf(saved!)}</code>.{' '}
-      <button type="button" className="inline-link" disabled={busy || !view!.enabled} onClick={() => restart(view!.instance!.id, saved!.id)}>Restart with saved settings</button> applies them
+      <button type="button" className="inline-link" disabled={busy || unknownStart || !view!.enabled || held} onClick={() => restart(view!.instance!.id, saved!.id)}>Restart with saved settings</button> applies them
       {/* /model cannot switch to another CLI. */}
-      {launched!.adapterHint === saved!.adapterHint ? <>, or type <code>/model</code> in the terminal to switch this conversation&apos;s model without restarting.</> : '.'}</p>}
+      {launched!.adapterHint === saved!.adapterHint ? <>, or type <code>/model</code> in the terminal to switch this conversation&apos;s model without restarting.</> : '.'}
+      {held && ' Restarting waits until manual terminal input is reconciled; Session names the holds.'}</p>}
+    {unknownStart && !busy && <p role="alert">The start response needs inspection. Do not repeat it. <button type="button" onClick={() => void operate(async () => { const next = await api<View>(token, 'global-ai'); setView(next); if (next.instance?.id === pendingStartId) setPendingStartId(null); })}>Inspect recorded instance</button></p>}
     {!view && <p>Loading host state…</p>}
     {view && <>
       <div hidden={section !== 'chat'}>
@@ -97,7 +109,7 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
             <button type="button" className="inline-link" onClick={() => onSection('session')}>Open Session</button></p>}
         </> : <section className={styles.panel} aria-label="Start Helper">
           <h2>Start a conversation</h2>
-          {allowance}{disabled}
+          {allowance}{disabled}{holdNotice}
           <label>Launch profile<select aria-label="Helper launch profile" value={profile} disabled={busy || unknownStart} onChange={e => { setProfile(e.target.value); change(); }}>
             <option value="">Choose a launch profile</option>{view.profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select></label>
@@ -105,19 +117,18 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
           <p>Create and edit profiles in {setup}. Only enabled direct Codex or Claude Code profiles limited to model and reasoning effort (and Codex&apos;s --no-daemon and --no-alt-screen) are listed. Nothing launches on page load.</p>
           <p>Helper reads AltCLI records (runs, status, branches and agents) for every project on this host. The user-operated CLI is not an OS sandbox.</p>
           <p>Once it starts, ask in its terminal here. For example: {examples.join(' · ')}</p>
-          <button type="button" disabled={busy || !profile || !view.enabled || unknownStart} onClick={() => void operate(async () => {
+          <button type="button" disabled={busy || !profile || !view.enabled || held || unknownStart} onClick={() => void operate(async () => {
             setPreview(await action({ action: 'preview', profileId: profile }) as GlobalAIPreview); setConfirmed(false);
           })}>Preview Helper launch</button>
           {preview && <div className={styles.preview}><p>{preview.sessionName}</p><p>{preview.directory}</p><pre>{JSON.stringify([preview.executable, ...preview.args], null, 2)}</pre>
             <label className={styles.choice}><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />I approve this native launch and sharing AltCLI records for all projects on this host with its model provider.</label>
-            <button type="button" disabled={busy || !confirmed || unknownStart} onClick={() => void operate(async () => {
-              setUnknownStart(true); setConfirmed(false);
+            <button type="button" disabled={busy || !confirmed || held || unknownStart} onClick={() => void operate(async () => {
+              setPendingStartId(preview.id); setConfirmed(false);
               try { await action({ action: 'start', id: preview.id, digest: preview.digest, requestId: crypto.randomUUID(), confirm: true }); }
-              catch (e) { if (e instanceof HttpError && e.status < 500) setUnknownStart(false); throw e; }
-              setUnknownStart(false); setPreview(null);
+              catch (e) { if (e instanceof HttpError && e.status < 500) setPendingStartId(null); throw e; }
+              setPendingStartId(null); setPreview(null);
             })}>Start Helper</button>
           </div>}
-          {unknownStart && <p role="alert">The start response needs inspection. Do not repeat it. <button type="button" onClick={() => void operate(async () => { const next = await api<View>(token, 'global-ai'); setView(next); if (next.instance) setUnknownStart(false); })}>Inspect recorded instance</button></p>}
         </section>}
       </div>
       <section className={styles.panel} aria-label="Helper session" hidden={section !== 'session'}>
@@ -128,10 +139,11 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
           <p>AltCLI tools: {view.toolsEnabled ? `read-only access until ${view.toolsExpireAt}` : 'revoked, expired or not authorized in this host boot'}</p>
           <p>Shares AltCLI records for every project on this host.</p>
           <details><summary>Launch identity and command</summary><p>{view.instance.id}</p><p>{view.instance.directory}</p><pre>{JSON.stringify([view.instance.executable, ...view.instance.args], null, 2)}</pre></details>
+          {holdNotice}
           <div className={styles.tools}>
             <label>Restart with<select aria-label="Restart Helper with" value={restartId} disabled={busy || !view.profiles.length} onChange={e => setRestartWith(e.target.value)}>
               {view.profiles.map(p => <option key={p.id} value={p.id}>{p.label}{p.id === launched?.id ? ' (this conversation)' : ''}</option>)}</select></label>
-            <button type="button" disabled={busy || !restartId || !view.enabled} onClick={() => restart(view.instance!.id, restartId)}>Restart</button>
+            <button type="button" disabled={busy || unknownStart || !restartId || !view.enabled || held} onClick={() => restart(view.instance!.id, restartId)}>Restart</button>
           </div>
           <div className={styles.tools}>
             <button type="button" disabled={busy} onClick={() => void operate(async () => { await action({ action: 'revoke' }); setNotice('AltCLI tool access revoked. The CLI and its conversation were not stopped.'); })}>Revoke app tools</button>

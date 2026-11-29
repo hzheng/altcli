@@ -21,7 +21,8 @@ export async function globalOwner(request: Request): Promise<Response> {
       const { action, ...body } = base;
       switch (action) {
         case 'preview': return service.preview(body, origin());
-        case 'start': return service.start(body);
+        case 'start':
+        case 'restart': return service.start(body, action);
         case 'refresh-tools': return service.refreshTools(body, origin());
         case 'retire': return service.retire(body);
         case 'revoke': fields(body, []); service.revoke(); return { ok: true };

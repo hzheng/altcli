@@ -598,7 +598,9 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   // Several terminals can type at once: this names every active input connection, never one keyboard owner.
   const inputLabel = !keyboardOwner || keyboardOwner.kind === 'unresolved' ? 'none active' : keyboardOwner.kind === 'this-browser' ? `${keyboardOwner.label} (this browser)` : keyboardOwner.label;
   // Host-wide attention, input and connection status; worktree recovery lives beside the worktree selector.
-  const scopeLabels = [...new Set((state?.manualSessions ?? []).map(m => m.scope ? tilde(m.scope.root) : 'Every worktree (server-wide)'))];
+  const manualHolds = [...new Map((state?.manualSessions ?? []).map(m => [m.scope?.root ?? null, m.scope ? tilde(m.scope.root) : 'Every worktree (server-wide)'])).entries()]
+    .map(([root, label]) => ({ root, label }));
+  const scopeLabels = manualHolds.map(h => h.label);
   const unseenAttention = state?.attention?.unseen ?? 0;
   /** Navigation only: shows the Attention list. Nothing is marked seen or acted on. */
   const openAttention = () => { setAgentKind('background'); setBackgroundSection('attention'); showTab('agents'); };
@@ -609,10 +611,14 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const openDestination = (destination: AttentionDestination) => {
     if (destination.surface === 'helper-session') { setAgentKind('helper'); setHelperSection('session'); showTab('agents'); return; }
     if (destination.surface === 'launch') { setReveal({ projectId: destination.projectId, worktreeId: destination.worktreeId, nonce: Date.now() }); showTab('workspaces'); return; }
-    const tree = discovery?.projects?.flatMap(p => p.worktrees).find(w => w.path === destination.repository);
-    let destinationScope = destination.repository;
+    openWorktreeAccess(destination.repository);
+  };
+  /** Shows a worktree's Control access, where its manual input is released and reconciled. View state only. */
+  const openWorktreeAccess = (repository: string) => {
+    const tree = discovery?.projects?.flatMap(p => p.worktrees).find(w => w.path === repository);
+    let destinationScope = repository;
     if (tree) destinationScope = switchWorktree(tree);
-    else { setWorkspace({ key: destination.repository, root: destination.repository }); setReady(false); showTab('console'); }
+    else { setWorkspace({ key: repository, root: repository }); setReady(false); showTab('console'); }
     openAccess(null, destinationScope);
   };
   const headingStatus = <div className="heading-status">
@@ -624,6 +630,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const actionable = !!pair && members.length <= 2;
   // What one Take control confirmation would clear, as observed now; each step carries the identity its request is checked against.
   const unresolvedManual = (manualHere).filter((m) => !m.live);
+  const hasControlAccess = !!project || manualHeld;
   const takePlan: TakePlan = { request: unknownRequest, runs: owned.map((r) => ({ id: r.id, commandId: r.currentCommandId, status: r.status, label: r.participants.map((p) => p.label).join(' ⇄ ') })),
     delivery: !owned.length && transportHold ? transportHold.activeCommandId : null, manual: unresolvedManual.map((m) => ({ id: m.id, revision: m.revision })) };
   const takeSteps = [
@@ -695,12 +702,12 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         {(card || selectedTree) && <span>Branch <span className="mono">{(card ?? selectedTree)?.branch ?? 'detached HEAD'}</span>{git && <span className="mono muted"> @ {git.head.slice(0, 7)} · {git.clean ? 'clean' : `${git.changeCount} uncommitted`}{git.integration ? ' · integration branch' : ''}</span>}</span>}
         <span>{pair ? <>Group <strong>{pair.name}</strong> <span className="muted">{pair.sessions.map((id) => sessions.find((s) => s.id === id)?.label ?? id).join(' ⇄ ')}</span></> : <span className="muted">No group in use</span>}</span>
         <span className="context-actions">
-          {project && <button type="button" ref={accessEntry} className={`quiet access-entry${access.attention ? ' attention' : ''}`} aria-expanded={accessOpen} aria-controls="control-access"
+          {hasControlAccess && <button type="button" ref={accessEntry} className={`quiet access-entry${access.attention ? ' attention' : ''}`} aria-expanded={accessOpen} aria-controls="control-access"
             onClick={() => accessOpen ? closeAccess() : openAccess()}>{access.attention && <span aria-hidden="true">⚠ </span>}Control access · {access.summary}{access.attention && <span className="sr-only"> (action needed)</span>}</button>}
           <button type="button" className="quiet" disabled={busy || checking} onClick={recheckNow}>{checking ? 'Checking…' : 'Recheck'}</button>
           <button type="button" className="quiet" onClick={() => showTab('workspaces')}>Projects →</button></span>
       </div>
-      {project && <>
+      {hasControlAccess && <>
       {owned.filter(run => run.status === 'paused' && run.implementation?.next && run.implementation.latestPublication?.entry.commandId === run.currentCommandId).map(run => <p key={run.id} className="notice" role="status">
         Result received; {run.participants.find(p => p.id === run.implementation!.next!.agentId)?.label ?? 'the next agent'}’s {run.implementation!.next!.action === 'work' ? 'work' : 'review'} is paused.{' '}
         <button type="button" className="quiet inline-link" onClick={() => openAccess()}>Inspect queued handoff</button>
@@ -708,7 +715,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       {/* Recovery for the selected worktree, including when its agents disappear. Viewing never changes ownership. */}
       <section id="control-access" ref={accessPanel} tabIndex={-1} className="panel control-access" aria-label="Control access" hidden={!accessOpen}>
         <div className="section-heading"><h2>Control access</h2><button type="button" className="quiet" onClick={closeAccess}>Close</button></div>
-        <p className="fine access-scope">{project ? <>Checkout <span className="mono" title={project}>{tilde(project)}</span></> : 'No checkout selected'}{current ? <> · selected agent <strong>{current.label}</strong></> : ''}
+        <p className="fine access-scope">{project ? <>Checkout <span className="mono" title={project}>{tilde(project)}</span></> : 'Server-wide manual input'}{current ? <> · selected agent <strong>{current.label}</strong></> : ''}
           {' · '}workflow held by {owned[0] ? `system (${owned[0].status})` : 'you'}
           {' · '}input: {inputLabel}</p>
         {!!access.items.length && <><h3>Before you take control</h3>
@@ -730,11 +737,11 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           {resetFor === resetKey && <><p>Reset saved names and group selection for every agent on <span className="mono" title={project}>{project && tilde(project)}</span>? Live agents will appear with their default names. Files, commits, running CLIs and command history are kept.</p>
             <div className="pane-buttons"><button type="button" disabled={resetBlocked} onClick={() => void resetWorkspace()}>Confirm workspace reset</button>
             <button type="button" disabled={busy} onClick={() => setResetFor(null)}>Keep configuration</button></div></>}</div>}
-        {takeSteps.length ? <TakeControl key={JSON.stringify([project, takePlan, viewEpoch])} worktree={tilde(project)} steps={takeSteps} disabled={busy} onConfirm={() => void takeControl(takePlan)}
+        {takeSteps.length ? <TakeControl key={JSON.stringify([project, takePlan, viewEpoch])} worktree={project ? tilde(project) : 'server-wide manual input'} steps={takeSteps} disabled={busy} onConfirm={() => void takeControl(takePlan)}
           onPause={owned.some((r) => r.status !== 'paused') ? () => { for (const run of owned.filter((r) => r.status !== 'paused')) void action(run, 'pause'); } : undefined} />
           : <p className="fine">No controller run, uncertain delivery or earlier manual input needs takeover.
             {liveManual && ' Active typing still holds automation; an action’s acknowledgement stops and records it.'}</p>}
-        <section className="access-section" aria-label="Workflow"><h3>Controller <span className="muted">· this checkout</span></h3>
+        {project && <><section className="access-section" aria-label="Workflow"><h3>Controller <span className="muted">· this checkout</span></h3>
           {owned.map((run) => <section key={run.id} className="panel run-card" aria-label="Who controls the agents">
             <div className="section-heading"><h2>{run.status === 'paused' ? 'Controller paused · inspect the checkpoint' : run.status === 'waiting' ? 'Controller waiting for your Next turn' : 'Controller is driving the agents'}</h2><span className="badge">{run.automaticTurns}/{run.turnLimit} automatic turns</span></div>
             <p><span className="badge">{run.implementation ? 'IMPLEMENTATION' : run.planning ? 'PLAN' : run.standalone ? 'STANDALONE' : run.stage ? 'STAGE RELAY' : 'STAGE RELAY (PRE-UPGRADE)'}</span> {run.participants.map((s) => s.label).join(' ⇄ ')} · {run.implementation?.group.name ?? run.planning?.group.name ?? run.pairId ?? 'single-agent turn'}</p>
@@ -772,7 +779,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <section className="access-section" aria-label="Action readiness"><h3>Action readiness</h3>
           <p className="fine">{!composer ? 'No action is available for this checkout.' : 'Readiness is checked next to each action, in one acknowledgement that also lists everything proceeding would override. Nothing here is required first; this panel explains why something is held.'}</p>
           {composer && <button type="button" className="quiet" onClick={readinessHere ? returnToAction : showControlSurface}>{readinessHere ? 'Return to action' : tab !== 'console' ? 'Go to Console' : 'Show Control'}</button>}
-        </section>
+        </section></>}
       </section>
       </>}
       {(workspaceError || card?.gitError) && <p className="notice error" role="alert">{tilde(workspaceError || card?.gitError || '')} Recheck before starting.</p>}
@@ -1018,7 +1025,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         {HELPER_SECTIONS.map(([id, name]) => <button type="button" key={id} className={helperSection === id ? 'selected' : ''} aria-pressed={helperSection === id} onClick={() => setHelperSection(id)}>{name}</button>)}</nav>
       <div hidden={helperSection === 'guide'}>
         {globalOpened && <GlobalAI token={token} clientInstanceId={clientInstanceId} section={helperSection} onSection={setHelperSection}
-          profilesVersion={profilesVersion} />}
+          profilesVersion={profilesVersion} holds={manualHolds} onOpenHold={root => root ? openWorktreeAccess(root) : openAccess()} />}
         {/* Keep this editor's draft across tabs and kinds; reentering Helper's Profiles section reads saved profiles again. */}
         {state && helperSection === 'profiles' && <GlobalAISettings token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
           onSaved={() => setProfilesVersion(v => v + 1)} />}

@@ -52,7 +52,11 @@ test('private tmux: Git-free Global AI startup is inspectable before agent recog
     await assert.rejects(service.retire({ instanceId: second.id, confirm: true, stop: true }), { code: 'GLOBAL_IDENTITY', message: /additional panes or windows/ });
     assert.equal(records.get(second.id)!.status, 'started'); assert.equal((await host.inspect(second)).dead, false);
     await run(['kill-window', '-t', extra]);
-    await service.retire({ instanceId: second.id, confirm: true, stop: true });
+    const replacement = await service.preview({ profileId: 'fixture' }, 'http://127.0.0.1:8787');
+    const restarted = await service.start({ id: replacement.id, digest: replacement.digest, requestId: replacement.id, instanceId: second.id, confirm: true }, 'restart');
+    assert.equal(restarted.instance?.id, replacement.id);
+    assert.equal(restarted.instance?.status, 'started', restarted.nativeMessage);
+    assert.equal((await host.inspect(restarted.instance!)).dead, false);
     await assert.rejects(host.inspect(second)); assert.equal((await host.inspect(instance)).dead, false);
   } finally { await run(['kill-server']).catch(() => {}); await rm(directory, { recursive: true, force: true }); }
 });

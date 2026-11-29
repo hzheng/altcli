@@ -1,4 +1,6 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test';
+import type { ManualSession } from '../src/contracts/terminals';
+import type { WorkflowState } from '../src/contracts/workflow';
 
 for (const refused of [false, true]) test(`Helper always types without a mode switch and reconnects after ${refused ? 'a refused connection' : 'disconnecting'}`, async ({ page }) => {
   // Browser-only Helper transport fixture; real pane routing and hold independence have native/broker coverage.
@@ -85,19 +87,21 @@ for (const switched of [false, true]) test(`Helper names changed settings and of
   } else await expect(notice).toContainText('--no-daemon -m gpt-old → --no-daemon -m gpt-new. Restart with saved settings applies them, or type /model');
 });
 test('Session restarts the conversation with another chosen profile after one confirmation of its exact command', async ({ page }) => {
-  // Browser-only fixture of the host's preview, retire and start responses; their server behavior has unit and native coverage.
+  // Browser-only fixture of the host's preview and restart responses; their server behavior has unit and native coverage.
   const launched = { id: 'helper-codex', revision: 1, label: 'Helper', executable: 'codex', args: ['--no-daemon', '-m', 'gpt-old'], adapterHint: 'codex', enabled: true };
   const other = { id: 'helper-claude', revision: 1, label: 'Claude Opus max', executable: 'claude', args: ['--model', 'opus', '--effort', 'max'], adapterHint: 'claude', enabled: true };
+  const previewId = crypto.randomUUID();
   const actions: Record<string, unknown>[] = [];
   await page.route('**/api/v1/global-ai', async route => {
-    const response = await route.fetch(), view = await response.json();
-    const json = { ...view, enabled: true, nativeState: 'unavailable', profiles: [launched, other],
-      instance: { id: 'helper-fixture', profile: launched, identity: null, sessionId: null, status: 'started', args: launched.args, executable: 'codex' } };
-    if (route.request().method() !== 'POST') return route.fulfill({ response, json });
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch(), view = await response.json();
+      return route.fulfill({ response, json: { ...view, enabled: true, nativeState: 'unavailable', profiles: [launched, other],
+        instance: { id: 'helper-fixture', profile: launched, identity: null, sessionId: null, status: 'started', args: launched.args, executable: 'codex' } } });
+    }
     const body = route.request().postDataJSON(); actions.push(body);
-    if (body.action === 'preview') return route.fulfill({ json: { id: crypto.randomUUID(), digest: 'fixture-digest', expiresAt: new Date(Date.now() + 60000).toISOString(),
+    if (body.action === 'preview') return route.fulfill({ json: { id: previewId, digest: 'fixture-digest', expiresAt: new Date(Date.now() + 60000).toISOString(),
       profile: other, executable: '/usr/local/bin/claude', args: [...other.args, '--permission-mode', 'manual'], directory: '/data/global-ai/next', sessionName: 'altcli-global-next' } });
-    return route.fulfill({ json });
+    return route.fulfill({ json: { instance: { id: previewId, status: 'started' } } });
   });
   await page.goto('/global-ai'); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
   await page.getByRole('navigation', { name: 'Helper sections' }).getByRole('button', { name: 'Session', exact: true }).click();
@@ -108,7 +112,54 @@ test('Session restarts the conversation with another chosen profile after one co
   await session.getByRole('button', { name: 'Restart', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Restarted Helper with “Claude Opus max”' })).toBeVisible();
   expect(asked).toContain('/usr/local/bin/claude --model opus --effort max --permission-mode manual');
-  expect(actions.map(a => a.action)).toEqual(['preview', 'retire', 'start']);
+  expect(actions.map(a => a.action)).toEqual(['preview', 'restart']);
   expect(actions[0]).toEqual({ action: 'preview', profileId: other.id });
-  expect(actions[1]).toEqual({ action: 'retire', instanceId: 'helper-fixture', confirm: true, stop: true });
+  expect(actions[1]).toEqual({ action: 'restart', instanceId: 'helper-fixture', id: previewId, digest: 'fixture-digest', requestId: expect.any(String), confirm: true });
+});
+for (const scope of ['worktree', 'server-wide']) test(`a ${scope} manual-input hold blocks Helper launch and opens its recovery controls`, async ({ page }) => {
+  const global = scope === 'server-wide';
+  const label = global ? 'Every worktree (server-wide)' : '/demo/other';
+  const reconciled: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/terminals/reconcile', async route => {
+    reconciled.push(route.request().postDataJSON());
+    await route.fulfill({ json: {} });
+  });
+  const profile = { id: 'helper-profile', revision: 1, label: 'Helper', executable: 'codex', args: ['--no-daemon'], adapterHint: 'codex', enabled: true };
+  const fixture: { instance: object | null } = { instance: null }, posts: string[] = [];
+  page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/api/v1/global-ai')) posts.push(r.url()); });
+  await page.route('**/api/v1/global-ai', async route => {
+    const response = await route.fetch(), view = await response.json();
+    await route.fulfill({ response, json: { ...view, enabled: true, manualHeld: true, nativeState: 'unavailable', profiles: [profile], instance: fixture.instance } });
+  });
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch(), data: WorkflowState = await response.json(), now = new Date().toISOString();
+    const target = { agentId: 'fixture-agent', registrationId: crypto.randomUUID() };
+    const manual: ManualSession = { id: 'held-other', revision: 1, bootId: crypto.randomUUID(), clientInstanceId: crypto.randomUUID(), connectionId: crypto.randomUUID(),
+      generation: crypto.randomUUID(), target, targets: [target], live: false, reconciliationRequired: true, recoveryRequired: true, inputMayHaveOccurred: true, bytes: 3,
+      createdAt: now, updatedAt: now, reason: 'Connection closed; reconcile any manual input.', panes: [], runs: [], writers: [],
+      scope: global ? null : { root: '/demo/other', gitDir: '/demo/other/.git', indexPath: '/demo/other/.git/index' } };
+    await route.fulfill({ response, json: { ...data, sessions: global ? [] : data.sessions, manualSessions: reconciled.length ? [] : [manual] } });
+  });
+  const open = async () => { await page.goto('/global-ai'); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click(); };
+  await open();
+  const start = page.getByRole('region', { name: 'Start Helper' });
+  await expect(start).toContainText(`Manual terminal input holds ${label}, so Helper cannot start or restart.`);
+  await expect(start.getByLabel('Helper launch profile')).toHaveValue(profile.id);
+  await expect(start.getByRole('button', { name: 'Preview Helper launch' })).toBeDisabled();
+  // An existing conversation keeps its terminal while restart is held.
+  fixture.instance = { id: 'helper-fixture', profile, identity: null, sessionId: null, status: 'started', args: profile.args, executable: 'codex' };
+  await open(); await page.getByRole('navigation', { name: 'Helper sections' }).getByRole('button', { name: 'Session', exact: true }).click();
+  const session = page.getByRole('region', { name: 'Helper session' });
+  await expect(session.getByRole('button', { name: 'Restart', exact: true })).toBeDisabled();
+  await expect(session).toContainText('so Helper cannot start or restart.');
+  // The link only navigates: it opens the holding worktree's Control access, where the input is reconciled.
+  await session.getByRole('button', { name: label, exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('region', { name: 'Control access', exact: true })).toBeVisible();
+  await expect(page.locator('.access-scope')).toContainText(global ? 'Server-wide manual input' : label);
+  expect(reconciled).toEqual([]);
+  await page.getByRole('button', { name: 'Take control…', exact: true }).click();
+  await page.getByRole('button', { name: 'Take control now', exact: true }).click();
+  await expect.poll(() => reconciled).toEqual([expect.objectContaining({ manualSessionId: 'held-other', expectedRevision: 1, confirmInspected: true })]);
+  expect(posts).toEqual([]);
 });

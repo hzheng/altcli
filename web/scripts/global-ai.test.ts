@@ -128,6 +128,43 @@ test('preview does not launch, and simultaneous duplicate confirmations execute 
   const [a, b] = await Promise.all([f.service.start(input), f.service.start(input)]);
   assert.equal(a.instance!.id, b.instance!.id); assert.equal(f.launches(), 1);
 });
+test('restart validates the instance and admits stop and launch together, even when input changes after preview', async () => {
+  const f = serviceFixture(), first = await f.start(), instanceId = first.view.instance!.id;
+  const preview = await f.service.preview({ profileId: profile.id }, 'http://127.0.0.1:8787');
+  const request = { id: preview.id, digest: preview.digest, requestId: randomUUID(), instanceId, confirm: true };
+  const grant = f.descriptor().token;
+  let stops = 0, admissions = 0, admitted = false, held = true;
+  const guard = f.services.launchGuard;
+  f.services.launchGuard = async work => {
+    if (held) throw new AppError('MANUAL_INPUT_HELD', 'Manual input holds the host.', 409);
+    admissions++;
+    admitted = true;
+    try { return await guard(work); } finally { admitted = false; }
+  };
+  f.host.stop = async old => { assert.ok(admitted); assert.equal(old.id, instanceId); stops++; };
+  await assert.rejects(f.service.start(request, 'restart'), { code: 'MANUAL_INPUT_HELD' });
+  assert.equal(f.service.authenticate(grant).instance.id, instanceId);
+  assert.equal(f.records.get(instanceId)?.status, 'started');
+  held = false;
+  await assert.rejects(f.service.start({ ...request, instanceId: randomUUID() }, 'restart'), { code: 'INSTANCE_CHANGED' });
+  await assert.rejects(f.service.start({ ...request, digest: 'stale' }, 'restart'), { code: 'PREVIEW_CHANGED' });
+  assert.equal(stops, 0);
+  const [replacement, duplicate] = await Promise.all([f.service.start(request, 'restart'), f.service.start(request, 'restart')]);
+  assert.equal(replacement.instance?.id, preview.id); assert.equal(duplicate.instance?.id, preview.id);
+  assert.equal(replacement.instance?.status, 'started'); assert.equal(f.records.get(instanceId)?.status, 'retired');
+  assert.equal(admissions, 1); assert.equal(stops, 1); assert.equal(f.launches(), 2);
+  await assert.rejects(f.service.start({ ...request, instanceId: randomUUID() }, 'restart'), { code: 'ID_CONFLICT' });
+});
+test('a lost stop result consumes the restart preview and never launches or repeats the stop', async () => {
+  const f = serviceFixture(), first = await f.start();
+  const preview = await f.service.preview({ profileId: profile.id }, 'http://127.0.0.1:8787');
+  const request = { id: preview.id, digest: preview.digest, requestId: randomUUID(), instanceId: first.view.instance!.id, confirm: true };
+  let stops = 0;
+  f.host.stop = async () => { stops++; throw new Error('lost stop response'); };
+  await assert.rejects(f.service.start(request, 'restart'), { code: 'GLOBAL_IDENTITY' });
+  await assert.rejects(f.service.start(request, 'restart'), { code: 'PREVIEW_CHANGED' });
+  assert.equal(stops, 1); assert.equal(f.launches(), 1); assert.equal(f.records.get(request.instanceId)?.status, 'started');
+});
 test('a changed profile or a scope argument refuses before any launch', async () => {
   const f = serviceFixture();
   await assert.rejects(f.service.preview({ profileId: 'codex', roots: ['/secret'] }, 'http://127.0.0.1:8787'), { code: 'INVALID_INPUT' });
@@ -185,6 +222,12 @@ test('restart stops only a verified session before retiring it; a failed check s
   assert.equal(f.records.get(id)!.status, 'started');
   await assert.rejects(f.service.retire({ instanceId: id, confirm: true, stop: 'yes' }), { code: 'INVALID_INPUT' });
   let stopped = 0; f.host.stop = async () => { stopped++; };
+  // Stopping holds launch admission, so a manual-input hold refuses it before any stop.
+  const guard = f.services.launchGuard;
+  f.services.launchGuard = async () => { throw new AppError('MANUAL_INPUT_HELD', 'Manual input holds the host.', 409); };
+  await assert.rejects(f.service.retire({ instanceId: id, confirm: true, stop: true }), { code: 'MANUAL_INPUT_HELD' });
+  assert.equal(stopped, 0); assert.equal(f.records.get(id)!.status, 'started');
+  f.services.launchGuard = guard;
   await f.service.retire({ instanceId: id, confirm: true, stop: true });
   assert.equal(stopped, 1); assert.equal(f.records.get(id)!.status, 'retired');
   // The saved profile then starts a new conversation.

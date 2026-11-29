@@ -39,7 +39,10 @@ stops no running conversation. Chat preselects the profile named
 `Helper`, or one saved under the earlier label `Global AI`, otherwise the first; saving
 never renames a profile. That section also
 names any missing host requirement: the tmux adapter, input, native terminals and
-agent launch. AltCLI does not list or verify the models a sign-in offers; the CLI
+agent launch. Starting or restarting Helper is a launch, so the host refuses it while any
+terminal's manual input is live or unreconciled; Chat and Session then disable those buttons
+and link each holding worktree to its Control access. A server-wide hold can be reconciled
+there even with no checkout selected. AltCLI does not list or verify the models a sign-in offers; the CLI
 reports an unavailable model in its terminal. A running conversation keeps the
 settings it was launched with: after a change, the Chat section names the difference
 and offers **Restart with saved settings**, or type `/model` in its terminal to switch
@@ -143,7 +146,8 @@ no longer opens a retired instance's terminal.
 Session's **Restart with** chooses a profile: this conversation's, as saved now, or
 another one. **Restart** previews it, then after one confirmation of the exact command
 stops the current CLI by ending its tmux session, retires it and starts a new
-conversation with that profile. The changed-settings notice's **Restart with saved
+conversation with that profile. The host checks the preview and manual input before stopping
+the current session and holds launch admission through startup. The changed-settings notice's **Restart with saved
 settings** does the same with this conversation's profile. Only the exact, marked Global AI session that inspection
 verifies is stopped; extra panes or windows refuse the stop, and the host's input
 and launch switches still apply. If inspection or the stop cannot be verified,
