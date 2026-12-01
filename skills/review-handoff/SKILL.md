@@ -55,15 +55,18 @@ code-review request.
      Do not stage or edit anything. This also applies when untracked paths
      selected the index as baseline but all were excluded from the scope and no
      tracked unstaged change remains.
-   - **Strong objection:** Leave the index and worktree untouched. Report the
-     blocking findings and stop. Do not stage or layer edits onto a rejected
-     incoming change.
+   - **Strong objection:** Reserve this outcome for a change whose overall
+     approach needs to be reconsidered or whose correction would be unsafe or
+     require substantial rework. Leave the index and worktree untouched.
+     Explain what needs to change and why, then stop.
    - **Accept without improvement:** Stage the complete reviewed incoming
      worktree content, including any reviewed untracked files. Content already
      synchronized to the index needs no staging; then stop.
-   - **Accept and improve:** Stage the complete reviewed incoming change first,
-     except content already synchronized to the index. Verify that none of that
-     accepted change remains in `git diff`, then apply the improvement.
+   - **Accept and improve:** Prefer this outcome when the overall approach is
+     sound and you can safely fix and verify a localized issue, even if the
+     issue would block a merge. Stage the complete reviewed incoming change
+     first, except content already synchronized to the index. Verify that none
+     of that accepted change remains in `git diff`, then apply the improvement.
 
 6. Immediately before staging, rerun `git status --short` and the complete diff
    that supplied the incoming change: `git diff -- <reviewed-paths>` for an
