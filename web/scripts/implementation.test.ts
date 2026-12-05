@@ -560,8 +560,35 @@ test('Stage relay is enabled unless the host explicitly sets false; an existing 
   assert.equal((await plane.state()).legacyEnabled, false);
   assert.throws(() => parseImplementation({ ...request(), unexpected: true }), /Unknown implementation field/);
 });
-test('Stage relay runs only on main or the recorded default, confirmed on the exact branch and commit, with uncommitted work allowed', async () => {
-  await assert.rejects(plane.submit(stageStart()), /task\/fixture is a task branch: Stage relay runs only on main or the recorded default/);
+test('two peers can stage an uncommitted task patch and start a separate commit relay on the same branch', async () => {
+  const stage = stageStart({ autoContinue: true });
+  const file = join(root, 'app.txt');
+  writeFileSync(file, 'incoming patch\n');
+  await plane.submit(stage);
+  assert.match(sent[0]!, /^relay/);
+  assert.deepEqual(run(stage.requestId).stage, stage.stage);
+  // Simulate the reviewer's staging and improvement in the disposable checkout.
+  git('add', 'app.txt'); appendFileSync(file, 'reviewer improvement\n');
+  await complete(stage.requestId, { outcome: 'accept_and_improve' });
+  assert.equal(git('show', ':app.txt'), 'incoming patch');
+  assert.equal(readFileSync(file, 'utf8'), 'incoming patch\nreviewer improvement\n');
+  assert.equal(git('rev-parse', 'HEAD'), stage.stage!.head);
+  const peer = plane.workflow.execution(run(stage.requestId).currentCommandId)!;
+  assert.equal(peer.agentId, 'claude'); assert.equal(peer.input.kind, 'relay');
+  git('add', 'app.txt'); await complete(peer.commandId, { outcome: 'accept_without_improvement' });
+  assert.equal(run(stage.requestId).status, 'completed');
+  assert.equal(git('rev-parse', 'HEAD'), stage.stage!.head);
+  git('commit', '-m', 'human commits the reviewed patch');
+
+  const work = request({ agentId: 'claude' }); await plane.submitImplementation(work);
+  const candidate = publish(work.requestId, true); await complete(work.requestId);
+  const review = plane.workflow.execution(run(work.requestId).currentCommandId)!;
+  assert.equal(review.agentId, 'codex');
+  assert.equal(review.implementation!.identity.reviewBase, work.branch.head);
+  assert.equal(review.implementation!.identity.reviewHead, candidate);
+});
+test('Stage relay checks the exact branch and commit and preserves integration-branch restrictions', async () => {
+  await assert.rejects(plane.submit(stageStart({ stage: { branch: 'main', head: git('rev-parse', 'HEAD') } })), /branch or commit changed/);
   git('checkout', '--quiet', '--detach'); await assert.rejects(plane.submit(stageStart({ stage: { branch: 'main', head: git('rev-parse', 'HEAD') } })), /Detached HEAD/);
   git('switch', 'main');
   await assert.rejects(plane.submit(stageStart({ stage: undefined })), /Confirm the displayed branch and commit/);
@@ -580,12 +607,14 @@ test('Stage relay runs only on main or the recorded default, confirmed on the ex
   const dirty = stageStart(); assert.equal((await plane.submit(dirty)).status, 'delivered'); assert.equal(sent.length, 2);
   assert.deepEqual((await branchState(root)).changes.map((change) => [change.status, change.path]), [[' M', 'app.txt'], ['A ', 'new.txt']]);
 });
-test('Stage relay pauses instead of following a branch or commit that moved during a turn or before a delivery', async () => {
-  git('switch', 'main');
+for (const branch of ['main', 'task/fixture']) test(`Stage relay on ${branch} pauses when the branch or commit moves during a turn or before delivery`, async () => {
+  git('switch', branch);
   const moved = stageStart({ autoContinue: true }); await plane.submit(moved);
   writeFileSync(join(root, 'app.txt'), 'committed meanwhile\n'); git('commit', '-qam', 'outside commit');
   await complete(moved.requestId, { outcome: 'accept_and_improve' });
-  assert.equal(run(moved.requestId).status, 'paused'); assert.match(run(moved.requestId).reason, /checkout moved to main at .*bound to main at/);
+  assert.equal(run(moved.requestId).status, 'paused');
+  assert.ok(run(moved.requestId).reason.includes(`checkout moved to ${branch} at`));
+  assert.ok(run(moved.requestId).reason.includes(`bound to ${branch} at`));
   assert.equal(sent.length, 1); assert.equal(plane.workflow.owner(run(moved.requestId).lockKey), moved.requestId);
   plane.action({ runId: moved.requestId, action: 'takeover', confirmReady: true });
   // The next delivery rereads the checkout immediately before sending: a switch after the completion was accepted stops it.
@@ -594,7 +623,9 @@ test('Stage relay pauses instead of following a branch or commit that moved duri
   adapter.preflight = async () => { if (++deliveries === 1) git('switch', '--quiet', '-c', 'task/raced'); return preflight(); };
   await complete(racing.requestId, { outcome: 'accept_and_improve' });
   assert.equal(deliveries, 1); assert.equal(sent.length, 2);
-  assert.equal(run(racing.requestId).status, 'paused'); assert.match(run(racing.requestId).reason, /bound to main at .* now on task\/raced/);
+  assert.equal(run(racing.requestId).status, 'paused');
+  assert.ok(run(racing.requestId).reason.includes(`bound to ${branch} at`)); assert.match(run(racing.requestId).reason, /now on task\/raced/);
+  assert.equal(plane.workflow.owner(run(racing.requestId).lockKey), racing.requestId);
   assert.equal(plane.store.get(run(racing.requestId).currentCommandId)!.status, 'rejected');
 });
 test('a staging run from before branch-scoped Stage relay records its completion but dispatches nothing more', async () => {
@@ -711,7 +742,7 @@ test('changed CLI instance at completion prevents handoff even when a valid comm
 test('an overlapping group and Stage relay cannot take a task branch checkout that a committed run owns', async () => {
   const input = request(); await plane.submitImplementation(input);
   const solo = await assert.rejects(plane.createGroup({ name: 'Concurrent solo', members: ['codex'] }), /run owns/); assert.equal(solo, undefined);
-  await assert.rejects(plane.submit(stageStart({ agentId: 'claude' })), /task branch: Stage relay runs only on main/);
+  await assert.rejects(plane.submit(stageStart({ agentId: 'claude' })), /worktree already has an execution owner/);
   assert.equal(sent.length, 1);
 });
 test('a branch setup conflict is persisted as uncertain and a repeated request never retries it', async () => {

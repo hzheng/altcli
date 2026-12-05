@@ -85,14 +85,13 @@ export async function checkoutHead(root: string): Promise<Pick<BranchState, 'bra
   ]);
   return { branch: branch.trim() || null, head: head.trim(), primary };
 }
-/** Stage relay (uncommitted review) runs only on local main or the recorded default branch. Other integration branches allow
- * neither relay contract, task branches use committed handoffs, and detached HEAD has no branch to bind. */
+/** Stage relay accepts task branches plus main and the recorded default. Other configured integration branches are protected. */
 export function stageRelayEligibility(branch: string | null, primary: string | null, configured: string[]): StageRelayEligibility {
-  if (!branch) return { eligible: false, reason: 'Detached HEAD: Stage relay needs main or the default branch checked out.' };
-  if (branch === 'main' || branch === primary) return { eligible: true, reason: null };
-  return { eligible: false, reason: integrationNames(primary, configured).includes(branch)
-    ? `${branch} is an integration branch but not main or the recorded default: neither Stage relay nor committed handoffs run on it.`
-    : `${branch} is a task branch: Stage relay runs only on main or the recorded default branch. Use committed handoffs here.` };
+  if (!branch) return { eligible: false, reason: 'Detached HEAD: check out a named branch before starting Stage relay.' };
+  if (branch !== 'main' && branch !== primary && configured.includes(branch)) {
+    return { eligible: false, reason: `${branch} is an integration branch but not main or the recorded default: neither Stage relay nor committed handoffs run on it.` };
+  }
+  return { eligible: true, reason: null };
 }
 /** False for a commit that does not exist here, so a mistyped user-supplied baseline is refused rather than reported as a Git failure. */
 export async function isAncestor(root: string, ancestor: string, descendant: string): Promise<boolean> {

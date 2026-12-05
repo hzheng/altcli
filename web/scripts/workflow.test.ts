@@ -625,7 +625,7 @@ test('restart pauses durable runs and never replays a delivery', async () => {
 test('active execution survives more than thirty commands in another project', async () => {
   const long = start(); await plane.submit(long);
   await plane.register({ paneId: '%3', label: 'Other Codex' });
-  // The other project is on a task branch, so its commands are plain Sends; Stage relay runs only on main/default.
+  // Use plain Sends on the other worktree to advance history independently of the active Stage relay.
   for (let i = 0; i < 35; i++) {
     const group = (await plane.state()).groups.find((candidate) => candidate.cwd === '/demo/other')!; const requestId = randomUUID();
     await plane.submitStandalone({ requestId, groupId: group.id, groupRevision: group.revision, agentId: 'other-codex', policy: 'solo', text: `task ${i}`, confirmReady: true,

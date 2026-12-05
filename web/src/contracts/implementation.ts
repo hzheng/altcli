@@ -33,7 +33,7 @@ export interface BranchState {
   changes: GitChange[];
   changeCount: number;
 }
-/** Whether the checked-out branch runs Stage relay (uncommitted review): only local main or the recorded default branch. */
+/** Whether the checked-out branch runs Stage relay (uncommitted review): task branches, local main and the recorded default branch. */
 export interface StageRelayEligibility { eligible: boolean; reason: string | null }
 /** The workspace branch reading plus the host's integration-branch policy applied to it. */
 export interface WorkspaceGit extends BranchState {

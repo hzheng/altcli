@@ -160,7 +160,7 @@ test('the baseline selector lists every candidate, defaults to the earliest, and
   const starts: ImplementationStart[] = [];
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) });
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) });
     await route.fulfill({ json: data });
   });
   const previews: { base?: string }[] = [];
@@ -201,7 +201,7 @@ test('cancelling a preset preview by choosing Another commit leaves the typed pr
   const group = await post(request, 'groups', { name: 'Cancelled preview', members: ['codex','claude'] });
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) });
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) });
     await route.fulfill({ json: data });
   });
   let delayed = 0;
@@ -234,7 +234,7 @@ for (const dirty of [false, true]) test(`another baseline requires preview and c
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
     for (const workspace of data.workspaces) Object.assign(workspace.git, { head, clean: !dirty, changes: dirty ? [{ status: 'MM', path: 'app.ts', originalPath: null }] : [], changeCount: dirty ? 1 : 0,
-      branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) });
+      branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) });
     await route.fulfill({ json: data });
   });
   await page.route('**/api/v1/implementation/preview', async (route) => {
@@ -291,7 +291,7 @@ for (const dirty of [false, true]) test(`a refused derived range still relays a 
   const starts: ImplementationStart[] = [];
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40), clean: !dirty,
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40), clean: !dirty,
       changes: dirty ? [{ status: 'MM', path: 'app.ts', originalPath: null }] : [], changeCount: dirty ? 1 : 0 });
     await route.fulfill({ json: data });
   });
@@ -327,7 +327,7 @@ async function openGroup(page: Page, group: Group) {
 async function snapshotAvailable(page: Page, task = true) {
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { ...(task ? { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) } : {}),
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { ...(task ? { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) } : {}),
       clean: false, changes: [{ status: 'MM', path: 'app.ts', originalPath: null }], changeCount: 1 });
     await route.fulfill({ json: data });
   });
@@ -342,13 +342,14 @@ test('committed implementation on a task branch takes explicit branch consent an
     await route.fulfill({ json: { id: input.requestId, status: 'delivered', error: null } });
   });
   await openGroup(page, group);
-  // Committed actions stay on task branches; Stage relay is unavailable here.
+  // Task branches open in Commit relay. Choosing fixed roles below limits this pair to committed handoffs.
   await showSurface(page, 'Control'); const modes = page.getByRole('group', { name: 'Relay mode' });
-  await expect(modes).toHaveCount(0); await expect(page.getByLabel('Staging fallback', { exact: true })).toHaveCount(0);
+  await expect(modes.getByRole('button', { name: 'Commit relay' })).toHaveAttribute('aria-pressed', 'true');
   const codex = await openCard(page, 'Codex'); await handOff(codex, 'commit');
   await expect(codex.getByRole('button', { name: 'Commit current changes Codex', exact: true })).toBeDisabled();
   await editSettings(page);
   await page.getByLabel('Collaboration', { exact: true }).selectOption('worker_reviewer');
+  await expect(modes.getByRole('button', { name: 'Stage relay' })).toHaveCount(0);
   await page.getByLabel('Worker', { exact: true }).selectOption('claude');
   await page.getByLabel('Implementation branch').selectOption('new');
   await page.getByLabel('New branch name').fill('task/browser-fixture');
@@ -415,7 +416,7 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`${policy} relay
   const starts: ImplementationStart[] = [];
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) });
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) });
     await route.fulfill({ json: data });
   });
   await page.route('**/api/v1/implementation', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
@@ -523,7 +524,7 @@ test('an existing task branch keeps its baseline: inferred values are confirmed,
   const group = await post(request, 'groups', { name: 'Existing task', members: ['codex', 'claude'] }); let payload: ImplementationStart | null = null;
   let taskBase: string | null = 'c'.repeat(40);
   await page.route('**/api/v1/workspaces', async (route) => { const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) if (workspace.cwd === '/demo/project') workspace.git = { ...workspace.git, branch: 'task/existing', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase, clean: false, changes: [{ status: 'MM', path: 'app.ts', originalPath: null }], changeCount: 1 };
+    for (const workspace of data.workspaces) if (workspace.cwd === '/demo/project') workspace.git = { ...workspace.git, branch: 'task/existing', integration: false, stageRelay: { eligible: true, reason: null }, taskBase, clean: false, changes: [{ status: 'MM', path: 'app.ts', originalPath: null }], changeCount: 1 };
     await route.fulfill({ json: data }); });
   await page.route('**/api/v1/implementation', async (route) => { payload = route.request().postDataJSON(); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group); await editSettings(page);
@@ -566,7 +567,7 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
   let dirty = false; let starts = 0; let task = phase === 'Implementation';
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { ...(task ? { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) } : {}),
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { ...(task ? { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40) } : {}),
       clean: !dirty, changes: dirty ? changes : [], changeCount: dirty ? changes.length : 0 });
     await route.fulfill({ json: data });
   });
@@ -683,6 +684,49 @@ for (const automatic of [false, true]) test(`After send offers Stage relay on ma
   expect(run.stage).toEqual({ branch: 'main', head: 'a'.repeat(40) }); expect(run.implementation).toBeUndefined(); expect(run.standalone).toBeUndefined();
 });
 
+test('task peers explicitly choose Stage relay for one run, then return to Commit relay', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Task review', members: ['codex', 'claude'] });
+  await snapshotAvailable(page);
+  const starts: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/commands', async route => {
+    starts.push(route.request().postDataJSON());
+    await route.fulfill({ json: { status: 'delivered' } });
+  });
+  const commits: ImplementationStart[] = [];
+  await page.route('**/api/v1/implementation', async route => {
+    commits.push(route.request().postDataJSON());
+    await route.fulfill({ json: { status: 'delivered' } });
+  });
+  await openGroup(page, group);
+  await showSurface(page, 'Control');
+  const modes = page.getByRole('group', { name: 'Relay mode' });
+  await expect(modes.getByRole('button', { name: 'Commit relay' })).toHaveAttribute('aria-pressed', 'true');
+  const card = await openCard(page, 'Codex');
+  await expect(card.getByLabel('After send')).toHaveValue('nothing');
+  await (await readiness(page)).check();
+  await modes.getByRole('button', { name: 'Stage relay' }).click();
+  const ready = await readiness(page, 'Ready to send');
+  await expect(ready).not.toBeChecked();
+  const review = page.getByRole('button', { name: 'Stage-relay review by Codex ↗' });
+  await expect(review).toBeDisabled();
+  await ready.check(); await review.click(); await backToControl(page);
+  expect(starts).toHaveLength(1);
+  expect(starts[0]).toMatchObject({ agentId: 'codex', pairId: group.id, kind: 'relay', stage: { branch: 'task/current', head: 'a'.repeat(40) } });
+  await expect(modes.getByRole('button', { name: 'Commit relay' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByLabel('After send').locator('option')).toHaveText(['Nothing', 'Commit', 'Commit & relay']);
+  await expect(await readiness(page)).not.toBeChecked();
+  expect(commits).toHaveLength(0);
+  const author = await openCard(page, 'Claude');
+  await author.getByLabel('Instruction for Claude').fill('Implement the next change.');
+  await author.getByLabel('After send').selectOption('commit_relay');
+  await (await readiness(page)).check();
+  await author.getByRole('button', { name: 'Send & commit Claude → relay Codex' }).click();
+  await expect.poll(() => commits.length).toBe(1);
+  expect(commits[0]).toMatchObject({ agentId: 'claude', groupId: group.id, kind: 'work', handoff: true,
+    branch: { branch: 'task/current', head: 'a'.repeat(40) } });
+  expect(starts).toHaveLength(1);
+});
+
 test('After send follows the checked-out default branch and preserves Stage relay gates', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Default branch', members: ['codex', 'claude'] });
   let branch = 'task/current', enabled = true; const starts: Record<string, unknown>[] = [];
@@ -691,7 +735,7 @@ test('After send follows the checked-out default branch and preserves Stage rela
     for (const workspace of data.workspaces) {
       workspace.branch = branch;
       Object.assign(workspace.git, { branch, head: 'c'.repeat(40), primary: 'develop', integration: branch === 'develop',
-        taskBase: 'b'.repeat(40), stageRelay: { eligible: branch === 'develop', reason: branch === 'develop' ? null : 'Use committed handoffs on a task branch.' } });
+        taskBase: 'b'.repeat(40), stageRelay: { eligible: true, reason: null } });
     }
     for (const project of data.projects ?? []) for (const tree of project.worktrees) if (tree.path === '/demo/project') tree.branch = branch;
     await route.fulfill({ json: data });
@@ -735,12 +779,22 @@ test('Stage relay after Send requires two selected agents on main', async ({ pag
   await expect(codex.getByRole('status')).toContainText('Stage relay needs a two-member group');
 });
 
+test('a one-agent task branch keeps Commit relay without a Stage relay prompt', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Solo task', members: ['codex'] });
+  await snapshotAvailable(page);
+  await openGroup(page, group); await showSurface(page, 'Control');
+  const codex = await openCard(page, 'Codex');
+  await expect(codex.getByLabel('After send').locator('option')).toContainText(['Nothing', 'Commit']);
+  await expect(page.getByRole('group', { name: 'Relay mode' })).toHaveCount(0);
+  await expect(page.getByText(/^Stage relay on .* needs a two-member group/)).toHaveCount(0);
+});
+
 test('plain Send ignores branch setup and automation; every action explains its commit behavior', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Button help', members: ['codex','claude'] });
   const sent: StandaloneStart[] = []; let commits = 0; let dirty = false;
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40),
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40),
       clean: !dirty, changes: dirty ? [{ status: 'MM', path: 'app.ts', originalPath: null }] : [], changeCount: dirty ? 1 : 0 });
     await route.fulfill({ json: data });
   });
@@ -820,7 +874,7 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`Relay adapts to
   let dirty = false; const starts: ImplementationStart[] = []; const previews: {base?: string; commitPending: boolean}[] = [];
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40), clean: !dirty,
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40), clean: !dirty,
       changes: dirty ? [{ status: 'MM', path: 'app.ts', originalPath: null }] : [], changeCount: dirty ? 1 : 0 });
     await route.fulfill({ json: data });
   });
@@ -882,7 +936,7 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`dirty Commit sn
   const starts: ImplementationStart[] = [];
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: workspace.git.head,
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: workspace.git.head,
       clean: false, changes: [{ status: 'MM', path: 'src/work.ts', originalPath: null }], changeCount: 1 });
     await route.fulfill({ json: data });
   });

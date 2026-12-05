@@ -1,12 +1,26 @@
 # ADR-0014: Commit relay and staged deprecation of uncommitted relay
 
-> October 1, 2026: [ADR-0024](ADR-0024-registered-repositories-and-managed-workspaces.md) takes new Stage relay starts out of the normal flow (D51's product entry) once its admission increment lands. The staging contract, skill, records and recovery of earlier runs remain.
+> The December 5 amendment below revises the September branch restriction and the October 1 product-entry decision for managed task workspaces.
 
 Date: September 19, 2026
 
 Status: Accepted design direction; implementation and host acceptance pending.
 Items explicitly labeled working specification, recommendation, or open choice retain that status.
 This documentation-only change does not enable the described features.
+
+### Task-branch Stage relay (December 5, 2026)
+
+Implementation defaults to **Commit relay** on a task branch. Two peers sharing a
+verified worktree and index can explicitly choose **Stage relay** for a run. The
+reviewer stages accepted incoming work and leaves new improvements unstaged for
+the next reviewer. The owner decides when to commit. Plain Send is a separate action.
+
+Each Stage run binds its participants, worktree, branch and starting HEAD. A branch
+or HEAD mismatch before delivery or at completion pauses the run and retains ownership
+for reconciliation. Reviewing a later commit requires a fresh run. The main/default
+entry and the exclusion of other configured integration branches continue to apply.
+Commit handoffs require a task branch. Under the [registered workspace design](ADR-0024-registered-repositories-and-managed-workspaces.md),
+new Stage runs are available in active managed task workspaces.
 
 ### Branch-scoped Stage relay (September 27, 2026)
 

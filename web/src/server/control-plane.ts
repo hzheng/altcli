@@ -879,7 +879,7 @@ export class ControlPlane {
   private async submitAdmitted(input: StartInput): Promise<CommandRecord> {
     // An existing request returns its recorded result even if the host has since disabled Stage relay.
     const fresh = !this.workflow.execution(input.requestId);
-    if (fresh && !this.config.legacyEnabled) throw new AppError('STAGE_RELAY_DISABLED', 'Stage relay is disabled on this host (ALTCLI_ENABLE_LEGACY_RELAY=false). Remove that line or set it to true and restart the host to use Stage relay on main or the default branch.', 409);
+    if (fresh && !this.config.legacyEnabled) throw new AppError('STAGE_RELAY_DISABLED', 'Stage relay is disabled on this host (ALTCLI_ENABLE_LEGACY_RELAY=false). Remove that line or set it to true and restart the host to use Stage relay.', 409);
     if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
     const discovery = await this.workspaces();
     const stored = this.store.sessions() as ManagedSession[];
@@ -917,7 +917,7 @@ export class ControlPlane {
     if (!record) throw new AppError('RUN_PAUSED', 'The run is paused before delivery. Nothing was replayed.', 409);
     return record;
   }
-  /** A new Stage relay start: main or the recorded default only, confirmed on the exact branch and commit the server reads now. */
+  /** A new Stage relay start requires the exact eligible branch and commit the server reads now. */
   private async assertStageStart(input: StartInput, root: string): Promise<void> {
     const checkout = await this.stageCheckout(root);
     const eligibility = stageRelayEligibility(checkout.branch, checkout.primary, this.config.integrationBranches);

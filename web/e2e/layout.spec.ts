@@ -32,7 +32,7 @@ async function openGroup(page: Page, group: Group) {
 async function taskBranch(page: Page, changes = 0) {
   await page.route('**/api/v1/workspaces', async (route) => {
     const response = await route.fetch(); const data = await response.json();
-    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40), clean: !changes,
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: true, reason: null }, taskBase: 'b'.repeat(40), clean: !changes,
       changes: Array.from({ length: changes }, (_, i) => ({ status: ' M', path: `src/file${i}.ts`, originalPath: null })), changeCount: changes });
     await route.fulfill({ json: data });
   });
@@ -385,7 +385,7 @@ test('Settings shows the effective host configuration and the console preference
   await expect(row('Data store')).toContainText(/altcli-e2e-\d+-\d+\/mock/); await expect(row('Data store')).toContainText('ALTCLI_DATA_DIR (set)');
   await expect(row('tmux binary')).toContainText('ALTCLI_TMUX_BIN · default tmux from PATH');
   await expect(row('Integration branches')).toContainText(`main, master + each project's default branch`);
-  await expect(row('Stage relay')).toContainText('enabled on main and each project\'s default branch'); await expect(row('Stage relay')).toContainText('ALTCLI_ENABLE_LEGACY_RELAY (set)');
+  await expect(row('Stage relay')).toContainText('enabled on task branches, main and the recorded default'); await expect(row('Stage relay')).toContainText('ALTCLI_ENABLE_LEGACY_RELAY (set)');
   await expect(host).not.toContainText('a'.repeat(64)); // the token never reaches the page
   await subtabs.getByRole('button', { name: 'Console preferences', exact: true }).click();
   const preferences = page.getByRole('region', { name: 'Console preferences' });

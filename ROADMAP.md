@@ -17,17 +17,8 @@ launching are implemented; setup enables their host flags (absent means off); se
 deferred on September 24, were reopened on September 29 and are implemented locally
 (see below). Installed-host and physical device acceptance remain open.
 
-**Stage relay and worktree reuse (September 27, 2026).** The uncommitted relay now runs as
-branch-scoped Stage relay on `main` or the recorded default. The server enforces eligibility,
-binds the run to the branch and commit rechecked before each delivery and completion, and holds
-pre-upgrade runs. `main` is always an integration name, and Control's Relay mode replaces the
-Settings preference (ADR-0014, D51). Linked task worktrees can now be reused: Update from main
-(fully integrated moves and replay of unintegrated commits), Rebase onto main and Reset to main
-(in the Main menu beside Squash, with warned confirmation instead of agent-evidence blockers)
-and branch rename are implemented locally, with the plan
-objections resolved (ADR-0013, D52). Directory move remains accepted design with its own
-acceptance gate. Installed-host acceptance of Stage relay and of worktree
-reuse remains open.
+**Stage relay and worktree reuse.** Verify both workflows with installed agents.
+Implement moving a linked task worktree to a new directory and verify the move. [ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md#reusable-task-worktrees-update-rename-and-move)
 
 **Image attachments (September 29, 2026).** M4A and M4B are implemented locally from an endorsed
 two-planner Plan (ADR-0020 amendment, D53). In a Terminal-mode card, a pasted or picked PNG or JPEG

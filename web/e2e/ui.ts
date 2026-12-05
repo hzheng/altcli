@@ -15,10 +15,9 @@ export async function expandAgents(page: Page, name: string) {
   const card = page.getByRole('list', { name: 'Available worktrees' }).getByRole('listitem').filter({ has: page.getByLabel(`Worktree ${name}`, { exact: true }) });
   await card.getByRole('tab', { name: 'Agents', exact: true }).click();
 }
-/** On main or the default branch Implementation's Control starts on Stage relay; chooses Send options, whose branch-specific actions
- * and next-run settings the helpers below address. Elsewhere, and in Plan, there is no Relay mode and nothing changes. */
+/** Open the ordinary agent cards if Control is showing the separate Stage relay composer. */
 async function commitRelay(page: Page) {
-  const commit = page.getByRole('group', { name: 'Relay mode', includeHidden: true }).getByRole('button', { name: 'Send options', exact: true, includeHidden: true });
+  const commit = page.getByRole('group', { name: 'Relay mode', includeHidden: true }).getByRole('button', { name: /^(Send options|Commit relay)$/, includeHidden: true });
   // Membership updates can remove this optional control; read presence and state in the same DOM snapshot.
   if (!await commit.evaluateAll(buttons => buttons.some(button => button.getAttribute('aria-pressed') === 'false'))) return;
   await showSurface(page, 'Control'); await commit.click();

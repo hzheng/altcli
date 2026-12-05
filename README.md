@@ -4,7 +4,7 @@
 
 Read multiple Codex and Claude Code sessions, select a group,
 and explicitly start in Plan or Implementation. Planning produces captured documents;
-implementation uses committed handoffs. The same responsive
+implementation offers committed handoffs and uncommitted peer review. The same responsive
 web console is intended for desktop and private iPhone access through Tailscale.
 Native iOS and a third AI supervisor remain deferred.
 Separate app-wide **Global AI** (Helper) and **Background assistant** roles follow
@@ -101,9 +101,11 @@ does not imply installed-host acceptance.
 
 Owned modern assignments expose **Add detail to this task** and literal terminal controls. Input holds the whole run until its original result validates and you review the checkpoint. A disabled input check explains its blocker beside the checkbox, next to the input. After a human-directed objection, inspect the terminals and use **Take control here** beside the input (or **Take control…** in Control access) to end the paused run before sending a new instruction; opening the panel or changing views does not release ownership. A separately saved waiting checkpoint can be restored after exactly observed external work settles; restoration sends nothing. Projects can request read-only squash-batch advice, with a fresh human preview and confirmation for every integration. See [ADR-0019](docs/adr/ADR-0019-terminal-input-and-checkpoints.md). Installed-provider acceptance remains open.
 
-**Stage relay** reviews uncommitted quick fixes on `main` or the recorded default
-branch. There, Implementation's Control offers it by default for a two-member
-group; committed handoffs stay on task branches. A host whose `web/.env.local`
+**Commit relay** is the default relay mode on a task branch. With two peers selected,
+choose **Stage relay** in Implementation to review an uncommitted patch. The reviewer
+stages accepted changes and leaves their improvements unstaged for the next pass.
+You decide when to commit. On `main` or the recorded default branch, Stage relay
+is the default for two agents. A host whose `web/.env.local`
 still says `ALTCLI_ENABLE_LEGACY_RELAY=false` (older templates wrote this) keeps it
 off until that line is removed or set to `true` and the backend is restarted. Its
 staging contract is unchanged. A task worktree can be reused after integration:
@@ -383,12 +385,13 @@ Readiness is one confirmation for the whole page and never survives such a switc
 a changed checkout or setting, Recheck, a start, or a run starting or ending
 anywhere; confirm it again for what is on screen.
 
-## Using Stage relay on main
+## Using Stage relay
 
-Open a checkout that has `main` or the recorded default branch checked out, with a
-two-agent selection. In Implementation, Control's **Relay mode** starts on **Stage
-relay**. **Send options** also offers **After send → Stage relay**;
-its menu keeps Commit and Commit & relay hidden until a task branch is checked out.
+Select two peers in the same worktree. On a task branch such as `feature/core`,
+open **Implementation → Control**, choose **Stage relay**, then use **Stage-relay review by**
+on the agent who should review the patch. The next run defaults to **Commit relay**.
+On `main` or the recorded default, Control opens on **Stage relay** and **Send options**
+also offers **After send → Stage relay**.
 Inspect both participants before confirming readiness. The transport retains its recorded instance
 bindings. A directory containing two repositories is not one worktree; the backend
 checks the actual root and index. The run is bound to the branch and commit shown

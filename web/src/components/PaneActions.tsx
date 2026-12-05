@@ -127,9 +127,9 @@ export function PaneActions(p: PaneActionsProps) {
   const dirty = git?.clean === false; const clean = git?.clean === true;
   const [text, setText] = useRemembered(`${p.draftKey}:text`, '');
   const [afterChoice, setAfter] = useRemembered<AfterSend>(`${p.draftKey}:after`, 'nothing');
-  const stageBranch = git?.stageRelay?.eligible === true;
-  // After send follows the checked-out branch: main/default offers only Stage relay, a task branch only the committed follow-ups.
-  const after: AfterSend = (stageBranch ? afterChoice === 'commit' || afterChoice === 'commit_relay' : afterChoice === 'stage_relay') || (afterChoice === 'commit_relay' && !pair) ? 'nothing' : afterChoice;
+  // On main/default Send options offers a staging follow-up. On a task branch this composer belongs to Commit relay.
+  const stageFollowup = git?.integration === true && git.stageRelay?.eligible === true;
+  const after: AfterSend = (stageFollowup ? afterChoice === 'commit' || afterChoice === 'commit_relay' : afterChoice === 'stage_relay') || (afterChoice === 'commit_relay' && !pair) ? 'nothing' : afterChoice;
   const staging = after === 'stage_relay';
   const [note, setNote] = useRemembered(`${p.draftKey}:note`, '');
   const [context, setContext] = useRemembered(`${p.draftKey}:context`, '');
@@ -180,7 +180,7 @@ export function PaneActions(p: PaneActionsProps) {
     if (stage) {
       if (!p.state.legacyEnabled) return 'Stage relay is disabled on this host (ALTCLI_ENABLE_LEGACY_RELAY=false).';
       if (!pair) return 'Stage relay needs a two-member group. Select two agents in Projects.';
-      if (!git?.stageRelay?.eligible || !git.branch) return git?.stageRelay?.reason || 'Stage relay needs main or the recorded default branch.';
+      if (!git?.stageRelay?.eligible || !git.branch) return git?.stageRelay?.reason || 'Recheck the branch before starting Stage relay.';
       if (s.selectedPolicy !== 'peer') return 'Stage relay uses peer review. Choose Peer relay in settings.';
       if (!s.limitValid) return 'Set the maximum automatic turns to a whole number from 1 to 200.';
     }
@@ -281,8 +281,8 @@ export function PaneActions(p: PaneActionsProps) {
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
       <div className="after-send"><label htmlFor={`${ids}-after`}>After send</label>
         <select id={`${ids}-after`} value={after} disabled={p.busy} onChange={(e) => setAfter(e.target.value as AfterSend)}>
-          <option value="nothing">Nothing</option>{stageBranch && <option value="stage_relay">Stage relay</option>}
-          {!stageBranch && <><option value="commit">Commit</option>{pair && <option value="commit_relay">Commit &amp; relay</option>}</>}</select>
+          <option value="nothing">Nothing</option>{stageFollowup && <option value="stage_relay">Stage relay</option>}
+          {!stageFollowup && <><option value="commit">Commit</option>{pair && <option value="commit_relay">Commit &amp; relay</option>}</>}</select>
         <small>Runs after {name} finishes this instruction, not after delivery.</small></div>
       {after === 'commit_relay' && pair && <>
         <label className="sr-only" htmlFor={`${ids}-note`}>Relay note for {peerName}</label>

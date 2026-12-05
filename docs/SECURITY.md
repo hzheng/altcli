@@ -86,8 +86,7 @@ leaves a `0600` copy of the previous store, with the same plaintext, in the data
 and answers only with the list of unresolved work, rather than migrating, while any owner or uncertain operation remains. The optional tracked relay log is a distinct protocol artifact defined
 by ADR-0014, not permission to commit runtime data. The original review skill remains responsible for staging;
 the staging controller issues no Git mutations and does not independently prove its outcome.
-Since September 27, 2026 that flow runs as Stage relay only on `main` or the recorded default
-branch. Each run is bound to the branch and commit confirmed at start and rechecked read-only
+Stage relay runs on task branches, `main` and the recorded default branch. Each run is bound to the branch and commit confirmed at start and rechecked read-only
 before every delivery and at each completion; a change pauses the run with ownership retained.
 Confirmed **Update from main** and **Rebase onto main** (ADR-0013) add controller Git writes to a clean
 linked task worktree: replayed commits written with `git commit-tree --no-gpg-sign` (object database

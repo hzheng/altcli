@@ -277,11 +277,12 @@ Stage relay rows are implemented locally; worktree-reuse rows describe accepted 
 
 | Scenario | Expected behavior |
 | --- | --- |
-| Stage relay start on `main`, the recorded default, another integration branch, a task branch, detached or unborn HEAD | Only `main` and the recorded default start; the others are refused on the server with the reason; a linked checkout on `main` qualifies and a primary checkout on a task branch does not. |
+| Stage relay start on `main`, the recorded default, another integration branch, a task branch, detached or unborn HEAD | Two peers may start on a task branch, `main` or the recorded default in either a primary or a linked checkout. The server refuses the remaining cases. |
 | Stage relay start without the pair or without the displayed branch/commit, or with a stale one | Refused before any run or delivery. |
 | Branch or HEAD changes before a delivery, or during a turn | The next delivery is rejected or the completion schedules nothing; the run pauses with ownership retained; nothing is sent. |
 | Staging run recorded before branch binding | Its correlated completion is recorded; no successor; held for takeover. |
 | Host sets `ALTCLI_ENABLE_LEGACY_RELAY=false` | New starts refused and the variable is named in the Console; an existing request ID returns its record. |
+| Stage relay on a dirty task branch | Accepted incoming work is staged, new reviewer improvements are unstaged and HEAD stays at the starting commit. A separate Commit relay run delivers its exact handoff commit for review. |
 | Stage relay on a dirty main checkout | Staged and unstaged work is reviewed as the skill defines; nothing is committed automatically; squash into that owned checkout is refused. |
 | Update from main: contained, fully squashed, partly squashed and unintegrated branches | Fast-forward, move to main, replay after the last batch, or replay after the merge base. Authors, dates and messages kept; old tip under `refs/altcli/preserved/<request>`; ignored files kept; repository hooks do not run; squash checkpoints retired. |
 | Update refusals | Attributes that select a configured filter only in the combined replay tree (at preview and at confirmation), conflict, redundant or merge commits, more than 100 commits, dirty checkout, obstruction by an untracked or ignored file, upstream or remote copy (non-fast-forward), stopped Git operation, sparse checkout, submodules, hidden index flags, installed hook or skill links, the host's own checkout, run ownership: all refused with nothing changed. |

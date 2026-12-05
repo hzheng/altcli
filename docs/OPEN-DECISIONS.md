@@ -13,7 +13,7 @@ This register preserves unresolved choices and explicitly proposed defaults from
 | Peer objection automation | Decided September 20, 2026: commit-mode peer relay routes an actionable objection to the author automatically, like worker/reviewer, unless the run's `pauseOnObjection` agreement holds it for Next turn ([Peer relay behavior](adr/ADR-0015-collaboration-policies-and-solo.md#peer-relay-behavior)). |
 | Worker disagreement and no-op output | Local log-only work ends the chain without advancing acceptance and retains findings. `needsHuman: true` explicitly pauses for human direction; acceptance cannot set it. Never self-acceptance. |
 | Manual next-turn API and state | Plan and Implementation use `waiting` and POST `/api/v1/runs` with `continue`, `expectedCommandId`, and readiness confirmation for assigned successors. Plan approval/changes use a separate exact-version decision endpoint. The deprecated mode remains frozen. |
-| Dirty working-directory support | Deferred for commit relay because same-file ownership cannot be reconstructed safely after publication. Stage relay (formerly the deprecated mode) retains its existing baseline rules on main/default; re-planning after unfinished code still needs an explicit policy. |
+| Dirty working-directory support | Deferred for commit relay because same-file ownership cannot be reconstructed safely after publication. Stage relay (formerly the deprecated mode) uses its existing baseline rules on eligible task branches and main/default; re-planning after unfinished code still needs an explicit policy. |
 | Multi-commit turns and merge commits | One handoff commit per turn first; broader support needs lineage rules. |
 | Publication uncertainty and restart reconciliation | Never replay blindly; detailed recovery states to implement. |
 | Participant replacement mid-task | Explicit reconciliation, not a pane-ID hot swap. |
@@ -74,7 +74,7 @@ Human-approved plan decisions recorded in [ADR-0014](adr/ADR-0014-commit-relay-a
 
 | Topic | Current position |
 | --- | --- |
-| Stage relay branches | Decided and implemented locally: literal `main` and the recorded default; with no recorded default only `main`; other integration branches allow neither relay contract. |
+| Stage relay branches | Task branches, literal `main` and the recorded default qualify. Other configured integration branches allow neither relay contract. See the December 5 amendment to ADR-0014. |
 | Legacy flag | Decided and implemented: `ALTCLI_ENABLE_LEGACY_RELAY` keeps its name, absent means enabled, explicit false disables with a visible notice. Renaming the variable remains a possible later cleanup. |
 | Pre-upgrade staging runs | Decided and implemented: completion recorded, no further dispatch, held for takeover. |
 | Pairless staging starts | Decided and implemented: refused for new starts; plain Send covers single instructions. |

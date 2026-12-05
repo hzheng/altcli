@@ -271,10 +271,11 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [settingsTab, setSettingsTab] = useRemembered<'preferences' | 'host'>('settingsTab', 'preferences', memory);
   // A Global AI save remounts Launch profiles so its list shows that profile.
   const [profilesVersion, setProfilesVersion] = useState(0);
-  // Stage relay is uncommitted review on main or the default branch; Commit relay needs a task branch. The mode is view state only.
-  const [relayMode, setRelayMode] = useRemembered<'stage' | 'commit'>(`relayMode:${ws}`, 'stage', memory);
+  // A main/default checkout opens on Stage. Each task run starts with the committed review controls unless the user chooses Stage.
+  const [relayMode, setRelayMode] = useRemembered<'stage' | 'commit'>(`relayMode:${scope}:${git?.branch ?? ''}`, git?.integration ? 'stage' : 'commit', memory);
   const stageEligible = !!git?.stageRelay?.eligible;
-  const stageAvailable = stageEligible && !!state?.legacyEnabled && pair?.sessions.length === 2;
+  const stagePeers = pair?.sessions.length === 2 && (git?.integration || implementationSettings.selectedPolicy === 'peer');
+  const stageAvailable = stageEligible && !!state?.legacyEnabled && stagePeers;
   const visible = pair ? projectSessions.filter((s) => pair.sessions.includes(s.id)) : projectSessions;
   const inputBlocks = new Map(projectSessions.flatMap(s => {
     // By pane identity: discovered agents without a saved registration have no registeredAs.
@@ -328,7 +329,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const readinessKey = JSON.stringify([pair, card?.agents, current?.id, current?.registrationId, groupInstances, [...inputBlocks], git?.branch, git?.head]);
   useEffect(() => { setConsent(''); setReady(false); setResetFor(null); }, [readinessKey, project]);
   // Readiness and confirmations attest to what was on screen, so any view switch revokes them. Drafts and choices stay.
-  const viewKey = JSON.stringify([tab, tab === 'agents' && agentKind, phase, layout, displayed, merged && surface, relayMode]);
+  const viewKey = JSON.stringify([tab, tab === 'agents' && agentKind, phase, layout, displayed, merged && surface, stageAvailable && relayMode]);
   useEffect(() => { setConsent(''); setReady(false); setResetFor(null); setViewEpoch((epoch) => epoch + 1); }, [viewKey]);
   const chooseLayout = (next: 'parallel' | 'focus') => { setLayout(next); try { localStorage.setItem(LAYOUT, next); } catch { /* preference only */ } };
   const chooseControlPlacement = (next: 'below' | 'side') => { setControlPlacement(next); try { localStorage.setItem(CONTROL_PLACEMENT, next); } catch { /* preference only */ } };
@@ -389,7 +390,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     || (setupHold?.reason ?? '')
     || (!state?.inputEnabled ? 'Read-only console: the host has disabled input.' : '')
     || (checking ? 'Wait for Recheck to finish.' : '')
-    || (!!pair && !limitValid ? 'Set the Stage relay maximum automatic turns to 1–200.' : '');
+    || (showStage && !limitValid ? 'Set the Stage relay maximum automatic turns to 1–200.' : '');
   // Controller runs, delivery holds, uncertain requests and manual input are not blockers here: each action lists them in its
   // acknowledgement and clears them when it runs. Only what no acknowledgement can clear blocks.
   const sharedReason = dispatchReason;
@@ -505,7 +506,11 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         autoContinue: autoContinue && (kind === 'relay' || handoff), stage: { branch: git.branch, head: git.head }, replaceDraft: true, confirmReady: true } });
       setMessage(`${record.status.toUpperCase()}: ${record.error ?? 'Terminal delivery recorded. The server owns this run until completion or human takeover.'}`);
       // Only the sent draft is cleared; a newer one survives.
-      if (record.status !== 'rejected') { setStageDrafts((drafts) => drafts[agent.id] === text ? { ...drafts, [agent.id]: '' } : drafts); showActiveTerminal(); }
+      if (record.status !== 'rejected') {
+        setStageDrafts((drafts) => drafts[agent.id] === text ? { ...drafts, [agent.id]: '' } : drafts);
+        if (!git.integration) setRelayMode('commit');
+        showActiveTerminal();
+      }
     } catch (caught) {
       setMessage(caught instanceof Error ? caught.message : 'Command failed.');
       if (dispatched && (!(caught instanceof HttpError) || caught.status >= 500)) setUnknownRequest(requestId);
@@ -883,11 +888,14 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           {stageAvailable && phase === 'implementation' && !inputRun && <div className="relay-mode">
             <div className="segmented" role="group" aria-label="Relay mode">
               <button type="button" className={relayMode === 'stage' ? 'selected' : 'quiet'} aria-pressed={relayMode === 'stage'} onClick={() => setRelayMode('stage')}>Stage relay</button>
-              <button type="button" className={relayMode === 'commit' ? 'selected' : 'quiet'} aria-pressed={relayMode === 'commit'} onClick={() => setRelayMode('commit')}>Send options</button></div>
+              <button type="button" className={relayMode === 'commit' ? 'selected' : 'quiet'} aria-pressed={relayMode === 'commit'} onClick={() => setRelayMode('commit')}>{git?.integration ? 'Send options' : 'Commit relay'}</button></div>
             <p className="fine">{relayMode === 'stage' ? <>Uncommitted review on <span className="mono">{git?.branch}</span>: accepted changes are staged and nothing is committed for you.</>
-              : 'Send one instruction, optionally followed by Stage relay. Open a task branch for committed handoffs.'}</p></div>}
-          {stageEligible && !stageAvailable && phase === 'implementation' && !inputRun && !!members.length && <p className="fine">{!state.legacyEnabled
+              : git?.integration ? 'Send one instruction, optionally followed by Stage relay. Open a task branch for committed handoffs.'
+              : 'Send one instruction, or choose Commit & relay for the peer to review the resulting commit.'}</p></div>}
+          {/* A one-agent task branch uses Commit relay; only main/default, where Stage relay is the default, explains the missing peer. */}
+          {stageEligible && !stageAvailable && phase === 'implementation' && !inputRun && !!members.length && (git?.integration || pair?.sessions.length === 2) && <p className="fine">{!state.legacyEnabled
             ? <>Stage relay is disabled on this host (<span className="mono">ALTCLI_ENABLE_LEGACY_RELAY=false</span>). Remove that line or set it to true, then restart the host.</>
+            : pair?.sessions.length === 2 ? <>Choose Peer relay in Settings to use Stage relay.</>
             : <>Stage relay on <span className="mono">{git?.branch}</span> needs a two-member group. Select two agents in Projects.</>}</p>}
         {phase === 'plan' && !inputRun && <>{commandDivider}<PlanSetup {...common} viewEpoch={viewEpoch} group={pair && members.length ? pair : undefined} settings={planSettings} displayed={current?.id}
           blockedReason={sharedReason || cardReason(current)} draftKey={`plan:${scope}`} /></>}
@@ -984,7 +992,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
               ['Terminal limits', `${TERMINAL_LIMITS.hostConnections} connections per host, ${TERMINAL_LIMITS.sessionConnections} per session; ${TERMINAL_LIMITS.inputFrame / 1024} KiB input frames, 256 KiB paste; ${TERMINAL_LIMITS.outputHigh / 1024 / 1024} MiB output credit; ${TERMINAL_LIMITS.ticketMs / 1000} s ticket, ${TERMINAL_LIMITS.leaseMs / 1000} s heartbeat lease`, '', 'fixed'],
             ] : []),
             ['Console input', config.inputEnabled ? 'enabled' : 'read-only', 'ALTCLI_ENABLE_INPUT', 'true'],
-            ['Stage relay', config.legacyEnabled ? 'enabled on main and each project\'s default branch' : 'disabled', 'ALTCLI_ENABLE_LEGACY_RELAY', 'true'],
+            ['Stage relay', config.legacyEnabled ? 'enabled on task branches, main and the recorded default' : 'disabled', 'ALTCLI_ENABLE_LEGACY_RELAY', 'true'],
             ['Allowed origins', config.allowedOrigins.join(', '), 'ALTCLI_ALLOWED_ORIGINS', 'http://127.0.0.1:8787, http://localhost:8787'],
             ['Claude config', config.claudeConfigDir, 'CLAUDE_CONFIG_DIR', '~/.claude'],
             ['Codex home', config.codexHome, 'CODEX_HOME', '~/.codex'],

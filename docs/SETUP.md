@@ -285,14 +285,12 @@ Git commands and tell agents the new branch name afterwards. The directory stays
 launched there under the old branch name are renamed as the preview lists, and agent and group names
 that still show the old name follow.
 
-Dirty or unavailable workspaces remain readable, but Plan and Implementation
-starts are disabled until the index and nonignored worktree are clean. The console
-lists staged, unstaged and untracked files. Commit intended changes on your task
-branch, then **Recheck** and confirm readiness again. Creating a branch alone does
-not clean the checkout. To review that work after committing, choose a **Review
-baseline** and use **Relay [peer]**. To review an uncommitted quick fix instead,
-use Stage relay on `main` or the default branch. Keep unrelated changes separate or
-create another clean task worktree.
+Plan and review of a committed range need a clean checkout. The console lists
+staged, unstaged and untracked files. To review them before committing, choose
+**Stage relay** with two peers on your task branch, `main` or the recorded default.
+To review them as a commit on a task branch, commit the intended changes, then
+**Recheck**, choose a **Review baseline** and use **Relay [peer]**. Keep unrelated
+changes separate or create another clean task worktree.
 AltCLI never automatically stages, commits, combines, stashes or discards them.
 
 Before Start, check all agents
@@ -404,12 +402,12 @@ command just because an HTTP response failed.
 A backend restart pauses owned runs without replay. Closing or locking a browser
 does not pause them. Resolve outstanding work before starting another run.
 
-## Stage relay on main
+## Stage relay
 
-The supervised two-agent staging flow runs as **Stage relay** on `main` or the
-recorded default branch, and nowhere else. Implementation's Control offers it by
-default there, beside **Commit relay**. It needs no Settings preference, and it is
-on unless `web/.env.local` sets `ALTCLI_ENABLE_LEGACY_RELAY=false`. Older templates
+On a task branch, select two peers and choose **Implementation → Control → Stage relay**
+to review uncommitted work. **Commit relay** is the task-branch default. On `main` or
+the recorded default branch, Control opens on **Stage relay**. Staging is enabled
+unless `web/.env.local` sets `ALTCLI_ENABLE_LEGACY_RELAY=false`. Older templates
 wrote that line; remove it or set it to `true`, then restart after active
 deliveries settle. The run is bound to the branch and commit shown at start and
 pauses if either changes. Its `relay` instruction rule and staging contract are

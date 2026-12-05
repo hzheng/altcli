@@ -13,7 +13,7 @@ export interface Config {
   dataDir: string;
   tmuxBin: string;
   tmuxSocket?: string;
-  /** Stage relay (uncommitted review on main/default). ALTCLI_ENABLE_LEGACY_RELAY keeps its name; absent means enabled. */
+  /** Stage relay (uncommitted peer review). ALTCLI_ENABLE_LEGACY_RELAY keeps its name; absent means enabled. */
   legacyEnabled?: boolean;
   /** Branch names that are creation bases, never implementation branches; the detected default branch and main are always added. */
   integrationBranches: string[];

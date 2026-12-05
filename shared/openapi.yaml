@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: AltCLI host API
   version: 0.1.0
-  description: Host-resident tmux console with explicit Plan and Implementation phases, captured plans kept in the app data directory, committed handoffs recorded in an app-owned journal, and branch-scoped Stage relay (uncommitted review) on main or the default branch.
+  description: Host-resident tmux console with explicit Plan and Implementation phases, captured plans kept in the app data directory, committed handoffs recorded in an app-owned journal, and branch-scoped Stage relay (uncommitted review) on task branches, main and the recorded default branch.
     Native iOS remains deferred. This contract and the JSON-only TypeScript types are maintained together.
 servers:
 - url: http://127.0.0.1:8787
@@ -264,7 +264,7 @@ paths:
     post:
       operationId: submitCommand
       summary: Start a Stage relay run
-      description: Uncommitted review under the frozen staging protocol, only on local main or the recorded default branch. A new start needs
+      description: Uncommitted review under the frozen staging protocol, on task branches, local main and the recorded default branch. A new start needs
         the two-member workspace group (pairId) and the displayed branch and commit (stage); ALTCLI_ENABLE_LEGACY_RELAY=false refuses it.
         The run is bound to that branch and commit and pauses, keeping ownership, if either changes before a delivery or during a turn.
         Workflow ownership survives transport delivery until completion or explicit takeover. Uncertain commands are never replayed.
@@ -2724,7 +2724,7 @@ components:
           description: Where task work on this branch begins. The head when no commit lies beyond an integration tip, the single nearest merge base when known, null when the user must confirm it or the branch is an integration branch.
         stageRelay:
           type: object
-          description: Whether the checked-out branch runs Stage relay; only local main or the recorded default branch does.
+          description: True on task branches, local main and the recorded default. Other configured integration branches and detached HEAD are ineligible.
           properties:
             eligible: {type: boolean}
             reason: {type: [string, 'null'], description: Why Stage relay is unavailable on this branch; null when eligible.}
@@ -2955,7 +2955,7 @@ components:
         terminalEnabled: {type: boolean}
         launchEnabled: {type: boolean}
         inputEnabled: {type: boolean}
-        legacyEnabled: {type: boolean, description: 'Whether Stage relay may start on main or the default branch (ALTCLI_ENABLE_LEGACY_RELAY; absent means true).'}
+        legacyEnabled: {type: boolean, description: 'Whether Stage relay may start on eligible branches (ALTCLI_ENABLE_LEGACY_RELAY; absent means true).'}
         dataDir: {type: string, description: Controller data (SQLite store, journal, plans, assignments); the adapter mode is appended to the configured base.}
         worktreeDir: {type: string, description: Where task worktrees are created by default.}
         tmuxBin: {type: string}

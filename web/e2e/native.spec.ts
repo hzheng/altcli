@@ -117,7 +117,7 @@ test('Display stops input, Terminal starts it again, and a toggle on a failed or
 async function prepareKeyboardSend(page:Page,recipient='Codex') {
   await page.route('**/api/v1/workspaces',async route=>{
     const response=await route.fetch(),body=await response.json();
-    for(const workspace of body.workspaces)Object.assign(workspace.git,{branch:'task/current',integration:false,stageRelay:{eligible:false,reason:'A task branch uses committed handoffs.'},taskBase:workspace.git.head});
+    for(const workspace of body.workspaces)Object.assign(workspace.git,{branch:'task/current',integration:false,stageRelay:{eligible:true,reason:null},taskBase:workspace.git.head});
     await route.fulfill({response,json:body});
   });
   const terminal=await openKeyboard(page);
@@ -240,7 +240,7 @@ test('another browser’s typing is listed and stopped by the acknowledgement',a
   try {
     await other.route('**/api/v1/workspaces',async route=>{
       const response=await route.fetch(),body=await response.json();
-      for(const workspace of body.workspaces)Object.assign(workspace.git,{branch:'task/current',integration:false,stageRelay:{eligible:false,reason:'A task branch uses committed handoffs.'},taskBase:workspace.git.head});
+      for(const workspace of body.workspaces)Object.assign(workspace.git,{branch:'task/current',integration:false,stageRelay:{eligible:true,reason:null},taskBase:workspace.git.head});
       await route.fulfill({response,json:body});
     });
     const starts:string[]=[];await other.route('**/api/v1/implementation',async route=>{starts.push(route.request().url());await route.fulfill({json:{status:'delivered',error:null}});});

@@ -40,10 +40,12 @@ unavailable observation is Unknown, not Stopped, and Idle/Ready describe native 
 
 - New launches, plain Send, Plan, Implementation and committed review require an active app-created task
   workspace. The base checkout has no agent or task-execution controls.
-- New Stage relay starts and in-place branch creation (`branch.newBranch`) leave the normal flow. This amends the
-  product-entry rules of [ADR-0014](ADR-0014-commit-relay-and-deprecation.md) (D51) and the existing-checkout branch
-  exception of [ADR-0013](ADR-0013-confirmed-branch-setup.md) (D46). The staging skill, its protocol, records and
-  recovery of earlier runs are preserved; nothing relocates Stage relay onto task branches.
+- **December 5 amendment.** Two recorded peers in an active managed task workspace can explicitly start Stage relay
+  to review uncommitted work on its task branch. Commit relay is the default. Both use the workspace admission
+  checks, and Stage relay uses its existing branch/HEAD binding, staging skill and recovery protocol.
+  The base checkout keeps the inspection-only role defined above. [ADR-0014](ADR-0014-commit-relay-and-deprecation.md#task-branch-stage-relay-december-5-2026)
+- In-place branch creation (`branch.newBranch`) leaves the normal flow, amending the existing-checkout branch exception
+  of [ADR-0013](ADR-0013-confirmed-branch-setup.md) (D46).
 - One explicitly selected local integration branch per repository drives creation baselines and every
   integration and reuse check (squash, update, rebase, reset, Finish facts and removal evidence). main or the
   recorded default is only a suggestion; the base checkout's current branch is a different fact. Squash still
@@ -109,7 +111,7 @@ Rollback is a settled restoration of a compatible backup and binary.
 | [ADR-0004](ADR-0004-observed-process-identity-and-console-registration.md) | Pane registration and discovery enrollment are superseded once I2 lands; identity checks remain |
 | [ADR-0012](ADR-0012-workspace-discovery-and-groups.md) | Discovery-derived projects, worktree cards from Git inventory, moved-pane rebinding and user-owned agent placement are superseded; common-directory identity, groups and frozen snapshots remain |
 | [ADR-0013](ADR-0013-confirmed-branch-setup.md) | AltCLI places agents in workspaces it created; in-place branch creation leaves the normal flow; integration uses the selected branch |
-| [ADR-0014](ADR-0014-commit-relay-and-deprecation.md) | New Stage relay starts leave the normal flow (D51 product entry); the contract and history remain |
+| [ADR-0014](ADR-0014-commit-relay-and-deprecation.md) | New Stage relay starts use active managed task workspaces under registry admission (December 5 amendment to D51) |
 | [ADR-0020](ADR-0020-native-terminals.md) | Terminals attach on the dedicated endpoint; navigation never enrolls its destination |
 | [ADR-0021](ADR-0021-project-entry-and-agent-launch.md) | Registration confirms base and integration choices; launch is the only way an agent enters; Create & launch is accepted |
 | [ADR-0022](ADR-0022-app-wide-ai-instances.md) | Helper and the Background assistant are recorded app-wide instances on the dedicated endpoint |
@@ -133,7 +135,7 @@ Dependency order, not a commit count. Each records what actually ran in its comm
 
 The ordinary flow becomes Add repository, New task, Create & launch, Plan or Implementation, then explicit
 integration or Finish. A workspace stays visible with no running agents. Owners lose enrollment of hand-started
-agents and new base-checkout quick fixes; continuing Stage relay, arbitrary adoption or phone-only startup recovery
+agents and new base-checkout quick fixes; base-checkout execution, arbitrary adoption or phone-only startup recovery
 would need a revised decision, not an undocumented bypass. A registry and a dedicated server certify neither
 operating-system isolation, exclusive filesystem use nor the absence of background work. Performance gains are
 expected from not inspecting unrelated directories, but none is claimed until measured.
