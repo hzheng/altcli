@@ -82,6 +82,14 @@ Sessions you opened yourself are never closed. This is host-shell
 power for the authenticated owner. See [the protocol](docs/TERMINAL-PROTOCOL.md);
 feature activation is not acceptance.
 
+Before sending an assignment to a managed Codex agent, AltCLI checks its recorded
+executable and, for installations with a sibling code-mode host, that helper.
+If either is unavailable, the run pauses before terminal input. Use **Projects →
+Agents → Check Codex file read** on the launch card to test a suspected stall.
+The 15-second check runs the recorded installation separately with a temporary
+file and a local model fixture. It reports the verified SHA-256, a timeout, or the tool error.
+Launch and select a replacement explicitly when needed.
+
 ## Accepted next direction
 
 The local Implementation path supports groups, solo work, peer relay, fixed

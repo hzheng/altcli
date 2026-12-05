@@ -6,6 +6,8 @@ export interface LaunchProfile { id: string; revision: number; label: string; ex
 export interface LaunchItem {
   id: string; projectId: string; worktreeId: string; worktree: WorktreeIdentity; commonDir: string; branch: string|null; head: string;
   profile: LaunchProfile; executable: string; sessionName: string; environmentDigest: string;
+  /** A sibling code-mode host was present beside the resolved Codex executable at preview. */
+  codeModeHost?: true;
   /** ADR-0024: a launched coding agent's role, and the recorded task workspace it was launched into (null when its checkout is not
    * one, such as a base checkout or a launch made before workspaces were recorded). Absent on schema-19 records until migration. */
   role?: 'workspace-agent'; workspaceId?: string | null;
@@ -24,6 +26,9 @@ export interface LaunchInstance extends LaunchItem {
   cleanup?: { requestId: string; digest: string; status: 'applying'|'uncertain'|'done'; acknowledgedAt: string; confirmStop?: true };
 }
 export interface LaunchBatch { requestId: string; previewDigest: string; items: LaunchInstance[]; createdAt: string }
+export type FileReadDiagnostic =
+  | { status: 'verified'; executable: string; digest: string }
+  | { status: 'timeout' | 'error'; executable: string; detail: string };
 export interface LaunchCleanupPreview {
   requestId: string; digest: string; expiresAt: string; launchId: string; sessionName: string;
   state: 'dead'|'missing'|'live'|'blocked'; blockers: string[];

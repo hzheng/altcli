@@ -7,9 +7,9 @@ import { observationProcess } from './observation.ts';
 import { spawnPath } from './config.ts';
 export interface ProcessTableRow { pid: string; ppid: string; tty: string; command: string; args?: string }
 /** One `ps` read of the host process table: pid, parent pid, controlling terminal and executable. */
-function processTable(): Promise<ProcessTableRow[]> {
+function processTable(timeout = 5000): Promise<ProcessTableRow[]> {
   return new Promise((resolve, reject) => {
-    const probe = execFile(spawnPath("ps"), ["-axo", "pid=,ppid=,tty=,comm="], { encoding: "utf8", timeout: 5000, maxBuffer: 4 * 1024 * 1024, shell: false }, (error, stdout) => {
+    const probe = execFile(spawnPath("ps"), ["-axo", "pid=,ppid=,tty=,comm="], { encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, shell: false }, (error, stdout) => {
       if (error) return reject(new AppError("PS_FAILED", "Could not read the host process table.", 409));
       resolve(stdout.split("\n").flatMap((line) => {
         const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(line);
@@ -101,15 +101,23 @@ export function processesForPane(rows: ProcessTableRow[], rootPid: string): Proc
   if (!ids) throw new AppError("PS_FAILED", "The pane process is no longer present.", 409);
   return rows.filter((row) => ids.has(row.pid) && !isReplInfrastructure(row, rows) && !isSleepPrevention(row)).map(({ pid, command }) => ({ pid, command }));
 }
-/** PIDs of the root's descendants plus processes still on its terminal (excluding the root); null when the root is gone. */
-function paneMembers(rows: ProcessTableRow[], rootPid: string): Set<string> | null {
-  const root = rows.find((row) => row.pid === rootPid);
-  if (!root) return null;
+function descendants(rows: ProcessTableRow[], rootPid: string): Set<string> {
   const ids = new Set<string>(); const queue = [rootPid];
   while (queue.length) {
     const parent = queue.shift()!;
     for (const row of rows) if (row.ppid === parent && !ids.has(row.pid)) { ids.add(row.pid); queue.push(row.pid); }
   }
+  return ids;
+}
+/** A detached diagnostic CLI can give its helper a separate process group. Follow only its own children. */
+export async function diagnosticDescendants(rootPid: number, timeout: number): Promise<Set<string>> {
+  return descendants(await processTable(timeout), String(rootPid));
+}
+/** PIDs of the root's descendants plus processes still on its terminal (excluding the root); null when the root is gone. */
+function paneMembers(rows: ProcessTableRow[], rootPid: string): Set<string> | null {
+  const root = rows.find((row) => row.pid === rootPid);
+  if (!root) return null;
+  const ids = descendants(rows, rootPid);
   // ps prints "??" (macOS) or "?" (Linux) for no controlling terminal; a root without one must not sweep in every daemon.
   if (!["??", "?", "-", ""].includes(root.tty)) for (const row of rows) if (row.pid !== rootPid && row.tty === root.tty) ids.add(row.pid);
   return ids;

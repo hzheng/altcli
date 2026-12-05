@@ -1,11 +1,11 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionRegistration } from '../contracts/api';
-import type { LaunchBatch, LaunchInstance, LaunchPreview, LaunchProfile } from '../contracts/launches';
+import type { FileReadDiagnostic, LaunchBatch, LaunchInstance, LaunchPreview, LaunchProfile } from '../contracts/launches';
 import type { ProjectWorktree } from '../contracts/projects';
 import { api, HttpError } from '../client/api';
 import { useTildify } from '../client/home';
-import { isDirectCodexProfile, lacksCodexNoDaemon } from '../core/policy';
+import { isDirectCodexProfile, lacksCodexNoDaemon, usesCodexCodeModeHost } from '../core/policy';
 import { LaunchCleanup } from './LaunchCleanup';
 import { prepared, useLatest, useMounted, useOverride, type Override } from './Holds';
 /** Only agent profiles launch worktree agents; Helper and Background assistant profiles never do. */
@@ -16,7 +16,7 @@ export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled
   // Manual input holds launches; one acknowledgement stops and records it before the preview and again before launching.
   const proceed=useOverride(override,'this launch'),held=!proceed.ok,epoch=useLatest(viewEpoch),mounted=useMounted();
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[unknown,setUnknown]=useState<string|null>(null),[inspectId,setInspectId]=useState<string|null>(null),[note,setNote]=useState('');
-  const [inspections,setInspections]=useState<Record<string,{state:'checking'|'done'|'error';message:string}>>({});
+  const [inspections,setInspections]=useState<Record<string,{state:'checking'|'reading'|'done'|'error';message:string}>>({});
   const form=useRef<HTMLElement>(null),scrolledRequest=useRef(0),tilde=useTildify();
   const labelOf=(item:LaunchInstance)=>sessions.find(s=>s.repository===item.worktree.root&&item.identity&&
     s.identity.socketPath===item.identity.socketPath&&s.identity.serverPid===item.identity.serverPid&&s.identity.serverStarted===item.identity.serverStarted&&
@@ -28,6 +28,19 @@ export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled
   useEffect(()=>{setPreview(null);},[viewEpoch,tree.head,tree.branch,enabled,held]);
   useEffect(()=>{void refresh().catch(e=>setError(e.message));},[token,viewEpoch]);
   async function act(work:()=>Promise<void>){if(busy)return;setBusy(true);setError('');try{await work();}catch(e){setError(e instanceof Error?e.message:'Request failed.');}finally{setBusy(false);}}
+  async function checkFileRead(item: LaunchInstance) {
+    await act(async () => {
+      setInspections(previous => ({ ...previous, [item.id]: { state: 'reading', message: `Testing file access with ${tilde(item.executable)}…` } }));
+      try {
+        const result = await api<FileReadDiagnostic>(token, `launches/${item.id}/file-read`, { body: {} });
+        const message = result.status === 'verified' ? `Verified SHA-256 ${result.digest}`
+          : `${result.status === 'timeout' ? 'File read timed out' : 'File read failed'}. ${result.detail}`;
+        setInspections(previous => ({ ...previous, [item.id]: { state: result.status === 'verified' ? 'done' : 'error', message: `${tilde(result.executable)} — ${message}` } }));
+      } catch (e) {
+        setInspections(previous => ({ ...previous, [item.id]: { state: 'error', message: e instanceof Error ? e.message : 'File-read check failed.' } }));
+      }
+    });
+  }
   async function inspect(item:LaunchInstance){await act(async()=>{
     setInspections(previous=>({...previous,[item.id]:{state:'checking',message:'Checking launch status…'}}));
     let result:LaunchInstance;
@@ -47,6 +60,7 @@ export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled
     {!!items.length&&<section className="worktree-agent-status" aria-label={`Agent status in ${tree.path}`}><h3>Agent status</h3>
     {items.map(item=>{const inspection=inspections[item.id],label=labelOf(item);return <div className="notice" key={item.id} role="group" aria-label={`Launch ${label}`}><strong>{label} · last observed: {item.status}</strong>{label!==item.sessionName&&<p className="fine">tmux session: {item.sessionName}</p>}<p>{tilde(item.message)}</p><div className="row-tools launch-actions">
       <button type="button" disabled={busy} onClick={()=>void inspect(item)}>{inspection?.state==='checking'?'Checking…':'Refresh launch status'}</button>
+      {usesCodexCodeModeHost(item)&&<button type="button" disabled={!enabled||!inputEnabled||busy} onClick={()=>void checkFileRead(item)}>{inspection?.state==='reading'?'Checking file read…':'Check Codex file read'}</button>}
       <LaunchCleanup token={token} item={item} label={label} enabled={inputEnabled&&!busy&&!outerBusy} viewEpoch={viewEpoch} onChanged={async()=>{await refresh();await onChanged('Cleanup result recorded; launch history retained.');}} />
       {!item.cleanup&&!['running','reconciled','failed','applying'].includes(item.status)&&<button type="button" onClick={()=>{setInspectId(item.id);setNote('');}}>Reconcile after host inspection…</button>}</div>
       {inspection&&<p className="launch-inspection" role={inspection.state==='error'?'alert':'status'}>{inspection.message}</p>}

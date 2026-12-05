@@ -1232,6 +1232,7 @@ export class ControlPlane {
         if (run.standalone) this.assertKeyboardSettlement(run.standalone);
         if (run.implementation?.request.requestId === turn.commandId) this.assertKeyboardSettlement(run.implementation.request);
         if ((run.implementation || run.planning || run.standalone) && this.workflow.run(run.id)?.status !== 'running') throw new AppError('RUN_PAUSED', 'Run paused before dispatch.', 409);
+        this.launches.assertDispatchComponents(participant);
       } });
       this.workflow.delivered(record.id, record, baseline, worktree);
     } catch { this.workflow.dispatchFailed(turn.commandId); }

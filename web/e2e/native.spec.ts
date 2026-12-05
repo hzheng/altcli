@@ -976,6 +976,12 @@ test('launch status refresh shows checking, unchanged results, changes and failu
   const preview=await post(request,'launches/preview',{projectId:project.id,items:[{worktreeId:tree.id,profileId:profile.id,count:2}]});
   const batch=await post(request,'launches',{requestId:preview.requestId,previewDigest:preview.digest,confirm:true});
   const [item,other]=batch.items;let inspections=0,release!:()=>void;
+  other.codeModeHost=true;
+  let diagnostics=0;
+  await page.route(`**/api/v1/launches/${other.id}/file-read`,route=>{
+    expect(route.request().method()).toBe('POST'); diagnostics++;
+    return route.fulfill({json:{executable:other.executable,...(diagnostics===1?{status:'timeout',detail:'Helper startup timed out.'}:{status:'verified',digest:'b'.repeat(64)})}});
+  });
   const gate=new Promise<void>(r=>{release=r;});
   await page.route('**/api/v1/launches',route=>route.fulfill({json:[batch]}));
   // Simulated inspection responses; the launch and project setup use the real mock API.
@@ -1032,6 +1038,11 @@ test('launch status refresh shows checking, unchanged results, changes and failu
     expect(after.sessions.find(s=>s.id===agent.id)).toEqual({...agent,label});
     expect(after.groups.find(g=>g.id===group.id)).toMatchObject({id:group.id,revision:group.revision,members:group.members});
     await expect(sibling.locator('strong').first()).toContainText(other.sessionName);
+    expect(diagnostics).toBe(0);
+    const read=sibling.getByRole('button',{name:'Check Codex file read'});
+    await read.click();await expect(sibling.getByRole('alert')).toContainText('Helper startup timed out.');
+    await read.click();await expect(sibling.getByRole('status')).toContainText('Verified SHA-256 '+ 'b'.repeat(64));
+    expect(diagnostics).toBe(2);
   } finally {release();}
 });
 for(const scenario of ['dead','missing','live','lost','polled'] as const)test(`launch cleanup: ${scenario} session requires explicit acknowledgement and preserves other sessions`,async({page,request},info)=>{

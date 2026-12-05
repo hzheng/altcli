@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundAuthorization, decisionActor } from './background/action-context.ts';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { LaunchBatch, LaunchCleanupPreview, LaunchInstance, LaunchItem, LaunchPreview, LaunchProfile } from '../contracts/launches.ts';
+import type { FileReadDiagnostic, LaunchBatch, LaunchCleanupPreview, LaunchInstance, LaunchItem, LaunchPreview, LaunchProfile } from '../contracts/launches.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
+import type { SessionRegistration } from '../contracts/api.ts';
 import { AppError, messageOf } from '../core/errors.ts';
 import { requestId } from '../core/validation.ts';
 import { terminalFields, terminalNumber, terminalText } from '../core/terminal-validation.ts';
 import { classifyAgent } from '../core/workspaces.ts';
-import { isGlobalAIProfileLabel } from '../core/policy.ts';
+import { isDirectCodexProfile, isGlobalAIProfileLabel, usesCodexCodeModeHost } from '../core/policy.ts';
+import { checkCodexFileRead } from './codex-file-read.ts';
 import { backgroundProfileArgs, helperProfileArgs } from './global-ai/service.ts';
 import { SESSION_NAME_LIMIT, uniqueSessionName } from '../core/session-names.ts';
 import { resolveExecutable, type Config } from './config.ts';
@@ -35,6 +38,22 @@ const slug = (v: string) => v.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 24) || 'a
 const SETTLED = new Set(['running','reconciled','failed']);
 /** Recorded launches whose session may exist without being visible as running yet: their names stay reserved. */
 const NAME_HELD = new Set(['applying','starting','exited','uncertain']);
+const codeModeHost = (executable: string) => join(dirname(executable), 'codex-code-mode-host');
+
+function assertComponents(item: LaunchItem, label: string) {
+  for (const path of [item.executable, ...(usesCodexCodeModeHost(item) ? [codeModeHost(item.executable)] : [])]) {
+    try {
+      if (!statSync(path).isFile()) throw new Error('Expected a regular file.');
+      if (path === item.executable && realpathSync(path) !== path) throw new Error('The recorded path now points to another executable.');
+      accessSync(path, constants.X_OK);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const reason = code === 'ENOENT' || code === 'ENOTDIR' ? 'File missing.' : code === 'EACCES' ? 'Execute access denied.' : messageOf(error);
+      const component = path === item.executable ? 'executable' : 'code-mode helper';
+      throw new AppError('LAUNCH_COMPONENT', `${label} (${item.sessionName}) cannot use its ${component} at ${path}. ${reason} In Projects → Agents, use Launch agents… to preview and launch a working installation, then select the replacement for new work.`, 409);
+    }
+  }
+}
 /** Only nonsecret settings: tmux retains the env argv in pane_start_command. CLIs use credential stores. */
 export function launchEnvironment(source: Record<string,string|undefined> = process.env): Record<string,string> {
   const cleaned = terminalEnvironment(source), result: Record<string,string> = {};
@@ -50,6 +69,7 @@ export function childEnvironmentArgs(global: string, session: string, env: Recor
   return [...[...keys].filter(k=>!['TMUX','TMUX_PANE'].includes(k)).sort().flatMap(k=>['-u',k]), ...Object.entries(env).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`)];
 }
 export class LaunchService {
+  private fileReads = new Map<string, Promise<FileReadDiagnostic>>();
   private previews = new Map<string, LaunchPreview>();
   private cleanupPreviews = new Map<string, { preview: LaunchCleanupPreview; evidence: string }>();
   readonly cleanupHost: LaunchCleanupHost;
@@ -92,6 +112,27 @@ export class LaunchService {
     this.store.db.prepare('INSERT INTO launch_profiles(id,value) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(result.id,JSON.stringify(result));return result;
   }
   batches(): LaunchBatch[] {return (this.store.db.prepare('SELECT value FROM launches ORDER BY rowid').all() as {value:string}[]).map(r=>JSON.parse(r.value));}
+  assertDispatchComponents(recipient: SessionRegistration): void {
+    if (this.config.mode === 'mock' || recipient.agentType !== 'codex') return;
+    for (const batch of this.batches()) {
+      const item = batch.items.find(i => !i.closed && isDeepStrictEqual(i.identity, recipient.identity));
+      if (item) { assertComponents(item, recipient.label); return; }
+    }
+  }
+  async checkFileRead(id: string) {
+    this.enabled();
+    if (backgroundAuthorization()?.decision === 'policy') throw new AppError('CONFIRM_REQUIRED', 'The operator must request this file-read check.', 403);
+    const { item } = this.lookup(id);
+    if (this.config.mode === 'mock' || item.closed || !usesCodexCodeModeHost(item)) {
+      throw new AppError('DIAGNOSTIC_UNAVAILABLE', 'Choose a managed launch with a recorded Codex code-mode installation.', 409);
+    }
+    assertComponents(item, item.profile.label);
+    const active = this.fileReads.get(item.executable);
+    if (active) return active;
+    const check = checkCodexFileRead(item.executable);
+    this.fileReads.set(item.executable, check);
+    try { return await check; } finally { this.fileReads.delete(item.executable); }
+  }
   private save(batch:LaunchBatch) {this.store.db.prepare('INSERT INTO launches(id,value) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(batch.requestId,JSON.stringify(batch));
     for(const item of batch.items) noting(()=>noteLaunch(this.store.db,item),this.attentionSignal);}
   private lookup(id:string): {batch:LaunchBatch;item:LaunchInstance} {for(const batch of this.batches()){const item=batch.items.find(i=>i.id===id);if(item)return {batch,item};}throw new AppError('LAUNCH_CHANGED','Launch instance is unavailable.',409);}
@@ -158,9 +199,10 @@ export class LaunchService {
       if(!profile?.enabled)throw new AppError('PROFILE_CHANGED','Choose an enabled profile.',409);
       try{this.authority.assertAutomated(scopesFor(tree.identity));this.assertAvailable(tree.identity!);}catch(e){blockers.push(messageOf(e));}
       const executable=await this.resolved(profile);const project=this.projects.record(projectId);
+      const sibling = this.config.mode !== 'mock' && isDirectCodexProfile({ executable }) && existsSync(codeModeHost(executable));
       for(let n=0;n<count;n++){const id=randomUUID(),sessionName=uniqueSessionName(`${slug(profile.label)}-${slug(tree.branch??'detached')}`,taken);taken.add(sessionName);
         items.push({id,projectId,worktreeId:tree.id,worktree:tree.identity!,commonDir:project.commonDir,branch:tree.branch,head:tree.head!,profile,executable,sessionName,environmentDigest:digest(launchEnvironment()),
-          role:'workspace-agent',workspaceId:this.workspaceFor(projectId,tree.id,tree.identity!),...(original?{recreates:{launchId:original.id,digest:digest(original)}}:{})});}
+          ...(sibling ? {codeModeHost:true as const} : {}),role:'workspace-agent',workspaceId:this.workspaceFor(projectId,tree.id,tree.identity!),...(original?{recreates:{launchId:original.id,digest:digest(original)}}:{})});}
     }
     if(items.length>6)throw new AppError('LAUNCH_ITEMS','At most six instances may be launched together.');
     if(this.batches().flatMap(b=>b.items).filter(i=>!i.closed&&!SETTLED.has(i.status)).length+items.length>8)blockers.push('At most eight launched sessions may await attention.');

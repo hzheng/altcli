@@ -36,6 +36,10 @@ export function lacksCodexNoDaemon(profile: { adapterHint: string; executable: s
 }
 /** A display hint cannot establish how a shell or wrapper passes arguments to Codex. */
 export const isDirectCodexProfile = (profile: { executable: string }): boolean => /(^|\/)codex$/.test(profile.executable);
+/** Older launches recorded only the resolved path. Recognize the two packaged layouts there. */
+export function usesCodexCodeModeHost(item: { executable: string; codeModeHost?: true }): boolean {
+  return item.codeModeHost === true || /\/(?:Caskroom\/codex\/[^/]+|packages\/app-server-daemon\/releases\/[^/]+)\/bin\/codex$/.test(item.executable);
+}
 export const isDirectClaudeProfile = (profile: { executable: string }): boolean => /(^|\/)claude$/.test(profile.executable);
 /** The default name of the first Helper profile, which Chat preselects among Helper's launch profiles. */
 export const GLOBAL_AI_PROFILE_LABEL = "Helper";
