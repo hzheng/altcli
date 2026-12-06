@@ -6,7 +6,9 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { claudeCompletion, claudeContinuation, claudeStartState, claudeStopContext, codexCompletion, codexInterruption, codexStartState, contextKey, isTaskNotification } from './protocol.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { claudeCompletion, claudeContinuation, claudeStartState, claudeStopContext, codexCompletion, codexInterruption, codexStartState, contextKey, isTaskNotification, usageResumeSubmit } from './protocol.mjs';
+import { transcriptCursor, verifyUsageResume } from './claude-usage-resume.mjs';
 const [source, ...args] = process.argv.slice(2);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const directory = join(homedir(), '.local', 'share', 'altcli', 'hook-turns');
@@ -92,19 +94,48 @@ async function main() {
     const event = codexCompletion(payload, target, load());
     if (event) await post({ ...event, reporterPid: String(process.pid) }); return;
   }
+  let previous = load();
+  // A fast Stop or another submit can arrive while Claude flushes the current user record.
+  const deadline = Date.now() + 2500;
+  while (previous?.phase === 'checking_resume' && Date.now() < deadline) {
+    await delay(40); previous = load();
+  }
+  if (payload.hook_event_name === 'StopFailure') {
+    const context = claudeStopContext(payload, target, previous);
+    if (payload.error === 'rate_limit' && previous?.pairing === 'native' && previous.completionSequence === undefined &&
+      context?.commandId && context.cliPid && context.cliPid === foreground()) {
+      save({ ...previous, phase: 'rate_limited', failureCursor: transcriptCursor(payload.transcript_path) });
+    }
+    return;
+  }
   if (isTaskNotification(payload)) {
     // Only a mid-turn re-entry is the harness's: a human prompt typed during a turn is queued behind the Stop, so an
     // active slot means nobody typed this. Post nothing and let the closing Stop complete the active command.
-    const saved = claudeContinuation(payload, target, load()); if (saved) { save(saved); return; }
+    const saved = claudeContinuation(payload, target, previous); if (saved) { save(saved); return; }
     // Nothing is in progress: treat it as the ordinary prompt it is, with normal lifecycle pairing.
   }
   if (payload.hook_event_name === 'UserPromptSubmit') {
-    const saved = activity(claudeStartState(payload, target, load()), foreground());
+    const pid = foreground();
+    const resume = usageResumeSubmit(payload, target, previous, pid);
+    if (resume === 'duplicate') return;
+    if (resume === 'verify') {
+      const pending = { ...previous, phase: 'checking_resume', checkingPromptId: payload.prompt_id };
+      save(pending);
+      const verified = await verifyUsageResume(payload, previous.failureCursor);
+      if (JSON.stringify(load()) !== JSON.stringify(pending)) return;
+      if (verified && pid === foreground()) {
+        // A delayed Stop from before the limit cannot close the resumed command.
+        const { failureCursor, ...active } = previous;
+        save({ ...active, phase: 'active', usageResume: { id: payload.prompt_id, prompt: payload.prompt }, continuations: [payload.prompt_id] });
+        return;
+      }
+    }
+    const saved = activity(claudeStartState(payload, target, previous), pid);
     save(saved);
     await post({ ...saved.context, event: 'turn_started' });
   } else if (payload.hook_event_name === 'Stop') {
-    const saved = load(); const context = claudeStopContext(payload, target, saved);
-    if (!context) return;
+    const saved = previous; const context = claudeStopContext(payload, target, saved);
+    if (!context || (saved.usageResume && foreground() !== context.cliPid)) return;
     const completion = claudeCompletion(payload, context);
     const completionDigest = createHash('sha256').update(JSON.stringify(completion)).digest('hex');
     const pending = { ...saved, completionDigest, completionSequence: saved.completionDigest === completionDigest ? saved.completionSequence : (saved.completionSequence ?? 0) + 1 };

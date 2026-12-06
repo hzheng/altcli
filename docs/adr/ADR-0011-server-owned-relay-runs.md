@@ -80,6 +80,17 @@ omit the field. A present-but-invalid start is reported without command correlat
 so it cannot authorize advancement. A rejected Stop leaves the active slot untouched
 so a later correctly identified Stop can still complete it.
 
+Claude Code can resume a command under a new prompt ID after a usage limit.
+The hook retains the binding when a native `StopFailure` reports `rate_limit`
+for the current command and foreground CLI. For either of Claude Code 2.1.337's
+two built-in resume sentences, it checks the user record that Claude appends to
+the same session transcript. Only a top-level `auto-continuation` origin for
+the exact new prompt ID can bind the resumed turn. A human paste, a customized
+sentence or missing evidence follows the ordinary uncorrelated-start path.
+The resumed Stop supplies the response and background evidence under the
+original command. An earlier Stop cannot close it. Install the updated hooks
+with `node scripts/install-hooks.mjs` and restart Claude Code at an idle boundary.
+
 Slots written before pairing provenance was recorded are ambiguous and cannot
 complete a turn after this hook upgrade. Install while idle, or reconcile an
 outstanding run through the existing pause/takeover flow before the next command.

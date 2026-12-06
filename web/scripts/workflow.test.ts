@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdtempSync, rmSync, mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/server/store.ts';
@@ -706,6 +708,69 @@ test('a desktop start pauses a run; registration mutations cannot change its par
   const input = event(command.requestId, { event: 'turn_started', commandId: undefined });
   await plane.recordEvent(input); assert.equal(plane.workflow.run(command.requestId)!.status, 'paused');
   assert.match(plane.workflow.run(command.requestId)!.reason, /without controller correlation/);
+});
+
+for (const origin of ['auto-continuation', 'human', 'missing']) test(`Stage relay checks a usage-limit resume with ${origin} provenance`, async () => {
+  const member = store.sessions().find(s => s.id === 'claude') as ManagedSession;
+  store.saveSession({ ...member, cliPid: '500' } as ManagedSession);
+  adapter.foregrounds.set(member.id, '500');
+  const command = start({ agentId: member.id, autoContinue: true });
+  await plane.submit(command);
+  const seen: HookEvent[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const input = parseHook(JSON.parse(Buffer.concat(chunks).toString())); seen.push(input);
+    res.end(JSON.stringify(await plane.recordEvent(input)));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const bin = join(directory, 'bin'); mkdirSync(bin);
+    const { paneId, panePid, serverPid, serverStarted, socketPath } = member.identity;
+    writeFileSync(join(bin, 'tmux'), `#!/bin/sh\necho '${[paneId, panePid, serverPid, serverStarted, socketPath].join('\t')}'\n`, { mode: 0o700 });
+    writeFileSync(join(bin, 'ps'), '#!/bin/sh\necho 500\n', { mode: 0o700 });
+    const envFile = join(directory, 'hook.env'); writeFileSync(envFile, `ALTCLI_TOKEN=${'a'.repeat(64)}\n`);
+    const env = { ...process.env, HOME: directory, PATH: `${bin}:${process.env.PATH}`, TMUX_PANE: paneId, TMUX: `${socketPath},${serverPid},0`,
+      ALTCLI_ENV: envFile, ALTCLI_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+    const transcript = join(directory, 'session.jsonl');
+    const record = { type: 'user', promptId: 'resumed', sessionId: 'session', isSidechain: false, isMeta: true, origin: { kind: 'auto-continuation' } };
+    writeFileSync(transcript, JSON.stringify(record) + '\n'); // A record from before the failure cannot prove this submit.
+    function hook(payload: object, onAsync?: () => void) {
+      return new Promise<void>((resolve, reject) => {
+        const script = fileURLToPath(new URL('../../hooks/altcli-turn-complete.mjs', import.meta.url));
+        const child = execFile(process.execPath, [script, 'claude'], { env, timeout: 6000 }, (err, stdout, stderr) => {
+          if (err || stderr || stdout !== (onAsync ? '{"async":true}\n' : '')) reject(err ?? Error(stderr || 'Unexpected hook output'));
+          else resolve();
+        });
+        if (onAsync) child.stdout!.once('data', onAsync);
+        child.stdin!.end(JSON.stringify({ session_id: 'session', transcript_path: transcript, ...payload }));
+      });
+    }
+    const stop = { hook_event_name: 'Stop', prompt_id: 'resumed', last_assistant_message: 'RELAY-OUTCOME: accept_and_improve', background_tasks: [], session_crons: [] };
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'original', prompt: sent[0]!.text });
+    await hook({ hook_event_name: 'StopFailure', error: 'rate_limit', prompt_id: 'original' });
+    await hook({ ...stop, prompt_id: 'original' });
+    assert.deepEqual(seen.map(e => e.event), ['turn_started']);
+    const submit = { hook_event_name: 'UserPromptSubmit', prompt_id: 'resumed',
+      prompt: 'Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.' };
+    let earlyStop: Promise<void> | undefined;
+    await hook(submit, () => {
+      earlyStop = hook(stop);
+      // The synchronous hook has returned to Claude but its transcript writer has not yet flushed.
+      if (origin !== 'missing') setTimeout(() => appendFileSync(transcript, JSON.stringify({ ...record, isMeta: origin !== 'human', origin: { kind: origin } }) + '\n'), 100);
+    });
+    await earlyStop;
+    await hook({ ...stop, prompt_id: 'original' }); await hook(stop);
+    if (origin !== 'auto-continuation') {
+      assert.equal(plane.workflow.run(command.requestId)!.status, 'paused');
+      assert.match(plane.workflow.run(command.requestId)!.reason, /automatic CLI resume/);
+      assert.equal(seen[1]?.commandId, undefined); assert.equal(sent.length, 1);
+    } else {
+      assert.deepEqual(seen.map(e => [e.event, e.commandId, e.sourceTurnId]), [
+        ['turn_started', command.requestId, 'original'], ['turn_complete', command.requestId, 'original']]);
+      for (let i = 0; i < 40 && sent.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.deepEqual(sent.map(s => s.agent), ['claude', 'codex']);
+    }
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 test('protocol parsing refuses ambiguous inputs and retains exact identities', () => {
   assert.throws(() => parseStart({ ...start(), pairId: 'Not a slug' }), /slug/);

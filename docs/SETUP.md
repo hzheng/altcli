@@ -74,6 +74,10 @@ Codex also installs Interrupt with its native three-second timeout limit. It
 reports the exact cancelled turn as Interrupted and pauses its relay; it never
 certifies completion or background-process quiescence. Trust this hook through
 `/hooks` after upgrading, along with the other AltCLI hooks.
+Claude also installs StopFailure, matched to `rate_limit`, so a verified usage-limit
+auto-continue keeps its controller command
+([ADR-0011](adr/ADR-0011-server-owned-relay-runs.md)). Restart Claude Code at an idle
+boundary after upgrading.
 Metadata-only hook delivery diagnostics live beside turn bindings as `*.status`
 files under `~/.local/share/altcli/hook-turns/`; they contain no prompt,
 response, token or raw error text.

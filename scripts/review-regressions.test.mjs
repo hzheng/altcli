@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { backgroundState, claudeCompletion, claudeContinuation, claudeStart, claudeStartState, claudeStopContext, codexCompletion, codexInterruption, codexStartState, contextKey, isTaskNotification, marker, outcomeOf } from '../hooks/protocol.mjs';
+import { backgroundState, claudeCompletion, claudeContinuation, claudeStart, claudeStartState, claudeStopContext, codexCompletion, codexInterruption, codexStartState, contextKey, isTaskNotification, marker, outcomeOf, usageResumeSubmit } from '../hooks/protocol.mjs';
 import { claudeSettings, codexConfig, codexHooks } from './lib/hook-config.mjs';
 const ID = '12345678-1234-4234-8234-123456789abc';
 const context = { source: 'claude', commandId: ID, sessionId: 's1', sourceTurnId: 't1' };
@@ -130,6 +130,8 @@ test('Claude installation preserves unrelated hooks in the same group', () => {
   assert.equal(next.hooks.Stop[0].hooks[0].command, 'foreign-hook');
   assert.equal(next.hooks.Stop[0].matcher, '*'); assert.deepEqual(next.custom, input.custom);
   assert.equal(next.hooks.UserPromptSubmit.length, 1);
+  assert.equal(next.hooks.StopFailure[0].matcher, 'rate_limit');
+  assert.match(next.hooks.StopFailure[0].hooks[0].command, /claude$/);
   assert.equal(claudeSettings(JSON.stringify(next), '/new/altcli-turn-complete.sh'), JSON.stringify(next, null, 2) + '\n');
 });
 test('multiline TOML string arrays and trailing comments are replaced as one value', () => {
@@ -253,6 +255,29 @@ test('a task notification is not a turn start; the Stop closing it still complet
   assert.equal(claudeStopContext({ session_id: 's1' }, identity, legacy), legacy.context);
   // A real prompt afterwards starts a fresh slot without inherited continuations.
   assert.equal(Object.hasOwn(claudeStartState({ session_id: 's1', prompt_id: 'p-next', prompt: 'next' }, identity, continued), 'continuations'), false);
+});
+test('only an exact usage resume in the rate-limited controller slot can request an origin check', () => {
+  const active = claudeStartState({ session_id: 's1', prompt_id: 'p-cmd', prompt: `relay [altcli-command:${ID}]` }, identity, null);
+  active.context.cliPid = '500';
+  const limited = { ...active, phase: 'rate_limited' };
+  const prompt = 'Your claude.ai usage is available again before the usage-limit reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.';
+  const submit = { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p-new', prompt };
+  assert.equal(usageResumeSubmit(submit, identity, limited, '500'), 'verify');
+  const resumed = { ...active, usageResume: { id: 'p-new', prompt } };
+  assert.equal(usageResumeSubmit(submit, identity, resumed, '500'), 'duplicate');
+  const otherSentence = prompt.replace('usage is available again before the usage-limit reset', 'usage limit has reset');
+  assert.equal(usageResumeSubmit({ ...submit, prompt: otherSentence }, identity, resumed, '500'), null);
+  for (const slot of [null, active, { ...limited, phase: 'finished' }, { ...limited, pairing: 'legacy' },
+    { ...limited, context: { ...limited.context, commandId: undefined } }]) assert.equal(usageResumeSubmit(submit, identity, slot, '500'), null);
+  for (const fields of [{ prompt: prompt + ' ' }, { prompt: 'Continue now' }, { session_id: 's2' }, { prompt_id: 'p-cmd' },
+    { prompt_id: null }, { prompt_id: 'invalid id' }, { hook_event_name: 'Stop' }]) assert.equal(usageResumeSubmit({ ...submit, ...fields }, identity, limited, '500'), null);
+  assert.equal(usageResumeSubmit(submit, { ...identity, panePid: '99' }, limited, '500'), null);
+  assert.equal(usageResumeSubmit(submit, identity, limited, '501'), null);
+  assert.equal(usageResumeSubmit(submit, identity, limited, null), null);
+  for (const phase of ['rate_limited', 'checking_resume']) {
+    const legacy = claudeStart({ session_id: 's1', prompt: `relay [altcli-command:${ID}]` }, identity, { ...limited, phase });
+    assert.equal(legacy.commandId, undefined);
+  }
 });
 test('the real hooks preserve Claude prompt pairing and Codex correlation through steering', async () => {
   const home = mkdtempSync(join(tmpdir(), 'altcli-prompt-pair-'));

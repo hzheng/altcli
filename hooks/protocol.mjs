@@ -35,7 +35,8 @@ export function claudeStart(payload, target, previous) {
   // Without a native prompt id, two starts without an intervening Stop cannot be safely paired with one completion.
   // Fail closed rather than let a queued prompt borrow the preceding turn's final response. A recorded completionSequence
   // is that intervening Stop, even when the slot stays active awaiting clear background evidence.
-  const commandId = pairing === 'native' || (pairing === 'legacy' && (previous?.phase !== 'active' || previous.completionSequence !== undefined)) ? marker(payload.prompt) : undefined;
+  const unfinished = ['active', 'rate_limited', 'checking_resume'].includes(previous?.phase) && previous.completionSequence === undefined;
+  const commandId = pairing === 'native' || (pairing === 'legacy' && !unfinished) ? marker(payload.prompt) : undefined;
   return { source: 'claude', paneId: target.paneId, socketPath: target.socketPath, identity: target, sessionId: payload.session_id,
     sourceTurnId: promptId(payload) ?? randomUUID(), prompt: plain(payload.prompt), ...(commandId ? { commandId } : {}) };
 }
@@ -46,12 +47,26 @@ export function claudeStartState(payload, target, previous) {
 /** Claude Code re-enters the model with a synthetic `<task-notification>` prompt when a background task or subagent
  * finishes. The payload carries no provenance, so this is a text shape, and it only matters while a turn is active. */
 export const isTaskNotification = (payload) => payload.hook_event_name === 'UserPromptSubmit' && typeof payload.prompt === 'string' && /^\s*<task-notification[\s>]/i.test(payload.prompt);
+// These two Claude Code prompts warrant checking their native origin. A human can submit either verbatim.
+const usageResumePrompts = new Set([
+  'Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.',
+  'Your claude.ai usage is available again before the usage-limit reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.',
+]);
+export function usageResumeSubmit(payload, target, saved, cliPid) {
+  const id = promptId(payload);
+  if (payload.hook_event_name !== 'UserPromptSubmit' || !usageResumePrompts.has(payload.prompt) || !id ||
+    saved?.pairing !== 'native' || !saved.context?.commandId || !cliPid || saved.context.cliPid !== cliPid || !sameClaudeSlot(payload, target, saved)) return null;
+  if (saved.usageResume?.id === id && saved.usageResume.prompt === payload.prompt && saved.phase === 'active') return 'duplicate';
+  return saved.phase === 'rate_limited' && id !== saved.context.sourceTurnId && !saved.continuations?.includes(id) ? 'verify' : null;
+}
+function sameClaudeSlot(payload, target, saved) {
+  return saved?.context && saved.context.sessionId === payload.session_id && contextKey(saved.context.identity, saved.context.sessionId) === contextKey(target, payload.session_id);
+}
 /** The saved slot after a mid-turn notification: unchanged, except that the Stop closing this re-entry may carry the
  * notification's own prompt_id, so remember it as a continuation of the active turn. Null when nothing is active, in
  * which case the caller treats the prompt as an ordinary start. */
 export function claudeContinuation(payload, target, saved) {
-  if (saved?.phase !== 'active' || !saved.context || saved.context.sessionId !== payload.session_id ||
-    contextKey(saved.context.identity, saved.context.sessionId) !== contextKey(target, payload.session_id)) return null;
+  if (saved?.phase !== 'active' || !sameClaudeSlot(payload, target, saved)) return null;
   const id = promptId(payload);
   if (!id || saved.pairing !== 'native') return saved;
   return { ...saved, continuations: [...new Set([...(saved.continuations ?? []), id])] };
@@ -60,11 +75,12 @@ export function claudeContinuation(payload, target, saved) {
 export function claudeStopContext(payload, target, saved) {
   if (saved?.phase !== 'active' || !saved.context) return null;
   const context = saved.context;
-  if (context.sessionId !== payload.session_id || contextKey(context.identity, context.sessionId) !== contextKey(target, payload.session_id)) return null;
+  if (!sameClaudeSlot(payload, target, saved)) return null;
   // Start and Stop must identify the prompt the same way: a native start needs its exact ID back, a legacy start
   // needs a Stop that also omits the field. Malformed starts and older slots without provenance never complete.
   if (saved.pairing !== pairingOf(payload) || saved.pairing === 'invalid') return null;
-  if (saved.pairing === 'native' && context.sourceTurnId !== promptId(payload) && !(saved.continuations ?? []).includes(promptId(payload))) return null;
+  const currentId = saved.usageResume?.id ?? context.sourceTurnId;
+  if (saved.pairing === 'native' && currentId !== promptId(payload) && !(saved.continuations ?? []).includes(promptId(payload))) return null;
   return context;
 }
 export function claudeCompletion(payload, context) {

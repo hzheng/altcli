@@ -1316,11 +1316,11 @@ export class ControlPlane {
         if (session?.worktree?.indexPath === run.lockKey && input.commandId !== run.currentCommandId && previous?.status !== 'finished') this.workflow.pause(run.id, 'Another prompt started on this checkout outside its current assignment. Reconcile all writers.');
       }
     }
-    // Uncorrelated start events mean someone used a desktop terminal. Pause affected runs, never infer completion.
+    // A person or the CLI itself can submit a prompt outside the controller.
     if (input.event === 'turn_started' && !input.commandId && input.identity) {
       for (const run of this.workflow.runs().filter((r) => r.status === 'running')) {
         if (run.participants.some((p) => p.identity.paneId === input.identity!.paneId && p.identity.socketPath === input.identity!.socketPath)) {
-          this.workflow.pause(run.id, 'A prompt started in a participant pane without controller correlation (desktop terminal or an older hook). Inspect it; nothing was interrupted or released.');
+          this.workflow.pause(run.id, 'A prompt started in a participant pane without controller correlation. Possible causes include desktop input, an automatic CLI resume, or an older hook. Inspect the pane. The run still owns the checkout.');
         }
       }
     }
