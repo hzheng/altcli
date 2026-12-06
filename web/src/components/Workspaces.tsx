@@ -60,7 +60,7 @@ export function Workspaces(props: Props) {
       <div className="section-heading"><div><p className="eyebrow">LOCAL REPOSITORIES</p><h2 id="workspaces-heading">Projects</h2></div>
         <div className="row-tools"><span className="muted">{discovery ? `Checked ${new Date(discovery.discoveredAt).toLocaleTimeString()}` : 'Checking…'}</span>
           <button type="button" className="quiet" disabled={checking} onClick={() => { setChecking(true); void onRecheck().finally(() => setChecking(false)); }}>Recheck</button></div></div>
-      <p className="muted">Choose a project, then a worktree. Linked worktrees belong to the same local repository, even in different directories.</p>
+      <p className="muted">Choose a project, then a worktree, or explicitly create one for a new task. Linked worktrees belong to the same local repository, even in different directories. Opening a console never starts work.</p>
       <AddProject token={props.token} onAdded={onRecheck} />
       {discoveryError && <p className="notice error" role="alert">{tilde(discoveryError)}</p>}
       {discovery?.error && <p className="notice error" role="alert">{tilde(discovery.error)}</p>}

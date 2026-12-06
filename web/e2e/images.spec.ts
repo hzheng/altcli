@@ -88,6 +88,7 @@ test('Display mode uploads nothing; a mixed clipboard asks, and Cancel pastes on
   await unlock(page); await showSurface(page, 'Terminal');
   const seen = uploads(page), card = page.getByRole('region', { name: 'Codex terminal', exact: true }), bytes = await encoded(page);
   await expect(card.getByRole('button', { name: 'Terminal mode', exact: true, pressed: false })).toBeVisible();
+  await expect(card.getByLabel('Codex native output', { exact: true })).toBeVisible();
   await pasteImage(card.locator('.xterm-helper-textarea'), bytes);
   await expect(card.getByText(/Switch this terminal to Terminal mode to attach images\. Nothing was uploaded\./)).toBeVisible();
   await expect(card.getByRole('button', { name: 'Attach image', exact: true })).toHaveCount(0);
@@ -133,6 +134,8 @@ test('plain Send carries uploaded draft images; Stage relay and pending uploads 
   // The mock checkout is on main, where After send offers Stage relay: its frozen protocol refuses images before anything is sent.
   await after.selectOption('stage_relay');
   await expect(codex.getByText('Stage relay sends text only. Remove the images or choose another After send.')).toBeVisible();
+  await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeDisabled();
+  await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toHaveAttribute('title', /^Stage relay sends text only\. Remove the images\./);
   await after.selectOption('nothing');
   await (await readiness(page)).check();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();

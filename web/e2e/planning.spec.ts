@@ -4,12 +4,13 @@ import type { Group, ImplementationRun } from '../src/contracts/implementation';
 import type { PlanDecision, PlanStart } from '../src/contracts/planning';
 import type { RelayRun, WorkflowState } from '../src/contracts/workflow';
 import { newPlanning } from '../src/server/planning-state';
-import { observationTransport, expandWorktree, editSettings, openController, readiness } from './ui';
+import { observationTransport, expandWorktree, editSettings, openController, readiness, resetPreferences } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
 }
 test.beforeEach(async ({ request }) => {
+  await resetPreferences(request);
   const state: WorkflowState = await (await request.get('/api/v1/state', { headers })).json();
   for (const run of state.runs.filter((r) => ['running','waiting','paused'].includes(r.status))) await post(request, 'runs', { runId: run.id, action: 'takeover', confirmReady: true });
   for (const repository of [...new Set(state.sessions.map((session) => session.repository))]) await post(request, 'workspaces/reset', { repository, confirmReady: true });
@@ -124,6 +125,43 @@ test('deferred checkpoint consent on an integration branch offers only a new tas
   await page.getByRole('button', { name: 'Approve & implement', exact: true }).click();
   await expect.poll(() => decisions.length).toBe(1); expect(decisions[0]).toMatchObject({ action: 'approve', branch: { branch: 'main', head: 'a'.repeat(40), newBranch: 'task/after-checkpoint' } });
 });
+test('the toolbar names a settled Plan and opens its decision; the shared brief is shown and closing the Run panel clears the confirmation', async ({ page, request }) => {
+  await checkpoint(page, request);
+  const status = page.getByRole('group', { name: 'Controller run' }), progress = page.getByRole('region', { name: 'Plan progress' });
+  await expect(status.getByRole('heading', { level: 2 })).toHaveText('Plan agreed · v1 — waiting for your decision');
+  // The approval covers the scope agents will receive: the shared brief with its revision.
+  await expect(progress).toContainText('Shared brief · v1'); await expect(page.getByLabel('Shared brief', { exact: true })).toHaveText('Plan the feature.');
+  const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
+  const ready = page.getByLabel('Ready for plan decision'); await ready.check();
+  await status.getByRole('button', { name: 'Run details', exact: true }).click(); await expect(progress).toBeHidden();
+  await status.getByRole('button', { name: 'Review plan', exact: true }).click(); await expect(progress).toBeVisible();
+  await expect(ready).not.toBeChecked(); expect(posts).toEqual([]);
+});
+test('a refused approval is shown beside the decision', async ({ page, request }) => {
+  await checkpoint(page, request);
+  await page.route('**/api/v1/planning/decision', (route) => route.fulfill({ status: 409, json: { error: { code: 'PLAN_CHANGED', message: 'This run already entered Implementation with a different or unverifiable decision. Inspect the run.' } } }));
+  await page.getByLabel('Ready for plan decision').check(); await page.getByRole('button', { name: 'Approve & implement', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Plan decision' }).getByRole('alert')).toContainText('different or unverifiable decision');
+});
+test('after approval the retained Plan shows the winning decision: frozen brief, authorized branch and authority', async ({ page, request }) => {
+  const run = await checkpoint(page, request, 'deferred'); const plan = run.planning!; const now = new Date().toISOString();
+  const consent = { branch: 'main', head: 'a'.repeat(40), newBranch: 'task/after-checkpoint' };
+  plan.brief = 'Plan the feature.\n\nYou changes (brief revision 2):\nInclude failure recovery.'; plan.briefRevision = 2;
+  plan.frozen = { transitionId: crypto.randomUUID(), checkpointCommandId: run.currentCommandId, authorizedAt: now, authority: 'human', overrideReason: null, epoch: 1, briefRevision: 2, policyRevision: 1,
+    rosterRevision: 1, baseline: 'a'.repeat(40), brief: plan.brief, planningGroup: plan.group, planners: plan.participants,
+    automaticPolicy: { autoContinue: true, requireApproval: true, turnLimit: 20, pauseOnObjection: false, automaticTurnsBeforeTransition: 3 },
+    plan: plan.current!, endorsements: { codex: 1, claude: 1 }, objections: {}, implementation: { ...plan.request.implementation, branch: consent } };
+  plan.step = 'implemented'; run.status = 'running';
+  run.implementation = { policy: 'peer', phase: 'implementation', handoff: 'commit', group: plan.group, cwd: '/demo/project', worktree: plan.worktree, branch: 'task/after-checkpoint', consent,
+    setup: 'pending', logPath: null, taskBaseSha: 'a'.repeat(40), acceptedSha: 'a'.repeat(40), candidateSha: null, candidateAuthor: null, expectedParentSha: 'a'.repeat(40),
+    turn: 1, findings: null, latestPublication: null, next: null } as unknown as RelayRun['implementation'];
+  const progress = page.getByRole('region', { name: 'Plan progress' });
+  await expect(progress).toContainText('Frozen v1 · authorized by human approval');
+  await expect(progress).toContainText('Branch: new branch task/after-checkpoint from main @ aaaaaaa · authorized; setup pending.');
+  await expect(progress).not.toContainText('branch consent still required');
+  await expect(progress).toContainText('Shared brief · v2 (frozen)'); await expect(page.getByLabel('Shared brief', { exact: true })).toContainText('Include failure recovery.');
+  await expect(page.getByRole('group', { name: 'Controller run' })).toContainText('IMPLEMENTATION');
+});
 test('checkpoint shows the captured version; a changed version revokes UI confirmation before approval', async ({ page, request }, info) => {
   const run = await checkpoint(page, request); const decisions: PlanDecision[] = [];
   await page.route('**/api/v1/planning/decision', async (route) => { decisions.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); });
@@ -148,7 +186,7 @@ test('checkpoint changes name a planner; disagreement requires an explicit overr
   await expect.poll(() => decisions.length).toBe(1); expect(decisions[0]).toMatchObject({ action: 'changes', agentId: 'claude', text: 'Clarify the supported scope.' });
 });
 
-test('the phase selector follows the run into Implementation once, keeps a later choice, and Lock starts over', async ({ page, request }) => {
+test('an owned run shows its phase in place of the selector, which then starts from it, keeps a later choice, and Lock starts over', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Phase follow', members: ['codex', 'claude'] }) as Group;
   const state: WorkflowState = await (await request.get('/api/v1/state', { headers })).json(); const participants = group.members.map((id) => state.sessions.find((s) => s.id === id)!);
   const id = randomUUID(); const baseline = { branch: 'main', head: 'a'.repeat(40) }; const now = new Date().toISOString();
@@ -170,21 +208,21 @@ test('the phase selector follows the run into Implementation once, keeps a later
   let current = planning;
   await page.route('**/api/v1/state', async (route) => { const response = await route.fetch(); const data = await response.json(); await route.fulfill({ json: { ...data, runs: [current], executions: [] } }); });
   await openGroup(page, group);
-  const phase = page.getByRole('group', { name: 'Phase' });
+  const phase = page.getByRole('group', { name: 'Phase' }), status = page.getByRole('group', { name: 'Controller run' });
   const planButton = phase.getByRole('button', { name: 'Plan', exact: true }), implementationButton = phase.getByRole('button', { name: 'Implementation', exact: true });
-  await expect(planButton).toHaveAttribute('aria-pressed', 'true');
-  // An owned Plan run keeps the Plan layout, even when the next-run phase shows Implementation.
+  // While the run owns the checkout its status replaces the next-run phase switch, and the layout follows the run's actual phase.
   const surface = page.getByRole('group', { name: 'Terminal or Control' });
-  await expect(surface).toHaveCount(0); await implementationButton.click(); await expect(surface).toHaveCount(0);
-  current = implementing;
-  await expect(implementationButton).toHaveAttribute('aria-pressed', 'true'); await expect(surface).toBeVisible();
-  // Following the phase is view state only: it sends nothing, and a later deliberate choice is not overridden by polling.
+  await expect(status).toContainText('PLAN'); await expect(phase).toHaveCount(0); await expect(surface).toHaveCount(0);
+  // Following the phase is view state only: it sends nothing.
   const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
+  current = implementing;
+  await expect(status).toContainText('IMPLEMENTATION'); await expect(surface).toBeVisible();
+  // Once nothing owns the checkout, the next run starts from the phase the run reached, and a later deliberate choice is not overridden.
+  current = { ...implementing, status: 'completed' };
+  await expect(implementationButton).toHaveAttribute('aria-pressed', 'true');
   await planButton.click(); await page.waitForTimeout(4500);
   await expect(planButton).toHaveAttribute('aria-pressed', 'true'); expect(posts).toEqual([]);
-  // The run's actual phase decides the layout, so the Implementation run keeps its Terminal/Control frame.
-  await expect(surface).toBeVisible();
-  // Lock forgets the remembered phase; reopening the implementing worktree shows Implementation again.
+  // Lock forgets the remembered phase: reopening starts on Implementation again.
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
   await expect(implementationButton).toHaveAttribute('aria-pressed', 'true');

@@ -7,7 +7,7 @@ import { AppError } from "../core/errors.ts";
 import { sameRequest, suggestAgentType } from "../core/policy.ts";
 import type { Group } from "../contracts/implementation.ts";
 import type { WorktreeIdentity } from "../contracts/workflow.ts";
-import type { ManagedWorkspace, ProjectRecord, TaskFinish, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreeRemoval, WorktreeRename, WorktreeUpdate } from '../contracts/projects.ts';
+import type { CollaborationPreferences, ManagedWorkspace, ProjectRecord, TaskFinish, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreeRemoval, WorktreeRename, WorktreeUpdate } from '../contracts/projects.ts';
 import { planRegistry, REGISTRY_SCHEMA, STORE_SCHEMA, settlementBlockers, upgradeBlocked } from './upgrade.ts';
 export { STORE_SCHEMA } from './upgrade.ts';
 export class Store {
@@ -50,6 +50,8 @@ export class Store {
         CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS checkpoint_decisions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        -- Additive: defaults for a project's next runs; older binaries ignore it, so the schema version is unchanged.
+        CREATE TABLE IF NOT EXISTS collaboration_preferences (project_id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS worktree_creations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS worktree_removals (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS worktree_integrations (id TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -125,6 +127,13 @@ export class Store {
   }
   saveProject(project: ProjectRecord): void {
     this.db.prepare('INSERT INTO projects(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(project.id, JSON.stringify(project));
+  }
+  collaborationPreferences(projectId: string): CollaborationPreferences | undefined {
+    const row = this.db.prepare('SELECT value FROM collaboration_preferences WHERE project_id=?').get(projectId) as { value: string } | undefined;
+    return row ? JSON.parse(row.value) : undefined;
+  }
+  saveCollaborationPreferences(preferences: CollaborationPreferences): void {
+    this.db.prepare('INSERT INTO collaboration_preferences(project_id,value) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET value=excluded.value').run(preferences.projectId, JSON.stringify(preferences));
   }
   /** Recorded task workspaces in creation order, retired ones included. */
   managedWorkspaces(): ManagedWorkspace[] {

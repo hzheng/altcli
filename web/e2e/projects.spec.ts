@@ -584,7 +584,7 @@ test('discard warns about the work that would be lost and requires the exact bra
   await expect(notice(page, 'worktree and branch are deleted')).toBeVisible();
   expect(posted).toEqual([{ ...shown, confirmBranch: 'feature/finished', confirm: true }]);
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Switch project' })).toHaveValue(project.id);
+  await expect(page.locator('.context-bar .tree-project')).toHaveText(project.name);
   await expect(page.getByRole('combobox', { name: 'Switch worktree' })).toHaveValue('');
   await expect(page.locator('.empty-console')).toContainText(`This worktree is no longer available. Choose another worktree in ${project.name}.`);
 });

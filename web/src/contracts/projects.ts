@@ -64,9 +64,16 @@ export interface ProjectWorktree {
   identity: WorktreeIdentity | null;
   error: string | null;
 }
+/** Defaults for the next run of one phase, saved per project. A start still sends, and its run freezes, its own values. */
+export interface PhasePreferences { automatic: boolean; turnLimit: number; pauseOnObjection: boolean; trackLog: boolean; logPath: string }
+export interface CollaborationPreferences { projectId: string; revision: number; plan: PhasePreferences; implementation: PhasePreferences; updatedAt: string }
+/** Compare-and-set on the revision the editor showed; 0 before the first save. */
+export interface CollaborationPreferencesInput { projectId: string; expectedRevision: number; plan: PhasePreferences; implementation: PhasePreferences }
 export interface Project extends ProjectRecord {
   worktrees: ProjectWorktree[];
   error: string | null;
+  /** Absent until the first save; the console then shows the defaults. */
+  preferences?: CollaborationPreferences;
   creations: WorktreeCreation[];
   removals?: WorktreeRemoval[];
   integrations?: WorktreeIntegration[];

@@ -1,7 +1,7 @@
-import type { DirectoryListInput, ExpectedCheckout, FinishConfirm, FinishContinue, FinishInput, FinishOutcome, FinishReconcile, ProjectAddInput, RepositorySettingsInput, WorktreeCreateInput, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeIntegrateRequest, WorktreeIntegrationInput, WorktreeIntegrationRelease, WorktreePreviewInput, WorktreeRemovalInput, WorktreeRemoveInput, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeUpdateInput, WorktreeUpdateMode, WorktreeUpdateRequest } from '../contracts/projects.ts';
+import type { CollaborationPreferencesInput, DirectoryListInput, ExpectedCheckout, FinishConfirm, FinishContinue, FinishInput, FinishOutcome, FinishReconcile, PhasePreferences, ProjectAddInput, RepositorySettingsInput, WorktreeCreateInput, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeIntegrateRequest, WorktreeIntegrationInput, WorktreeIntegrationRelease, WorktreePreviewInput, WorktreeRemovalInput, WorktreeRemoveInput, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeUpdateInput, WorktreeUpdateMode, WorktreeUpdateRequest } from '../contracts/projects.ts';
 import { AppError } from './errors.ts';
 import { object, requestId } from './validation.ts';
-import { sha } from './implementation-validation.ts';
+import { logPath, sha } from './implementation-validation.ts';
 import { messageFits } from './squash-message.ts';
 
 function text(value: unknown): string {
@@ -117,6 +117,21 @@ export function parseProjectAdd(value: unknown): ProjectAddInput {
   return { path, expected: expectedCheckout(body.expected) };
 }
 /** A repository's confirmed base checkout, local integration branch and default agents (at most six instances, as one launch). */
+function phasePreferences(value: unknown): PhasePreferences {
+  const body = object(value);
+  if (Object.keys(body).some((key) => !['automatic', 'turnLimit', 'pauseOnObjection', 'trackLog', 'logPath'].includes(key))) throw new AppError('INVALID_PREFERENCES', 'Unknown collaboration setting.');
+  if (typeof body.automatic !== 'boolean' || typeof body.pauseOnObjection !== 'boolean' || typeof body.trackLog !== 'boolean') throw new AppError('INVALID_PREFERENCES', 'Collaboration switches are true or false.');
+  if (!Number.isInteger(body.turnLimit) || (body.turnLimit as number) < 1 || (body.turnLimit as number) > 200) throw new AppError('INVALID_PREFERENCES', 'Set the maximum automatic turns to a whole number from 1 to 200.');
+  let path: string;
+  try { path = logPath(body.logPath); } catch (error) { throw new AppError('INVALID_PREFERENCES', error instanceof Error ? error.message : 'Invalid relay log path.'); }
+  return { automatic: body.automatic, turnLimit: body.turnLimit as number, pauseOnObjection: body.pauseOnObjection, trackLog: body.trackLog, logPath: path };
+}
+export function parseCollaborationPreferences(value: unknown): CollaborationPreferencesInput {
+  const body = object(value);
+  if (Object.keys(body).some((key) => !['projectId', 'expectedRevision', 'plan', 'implementation'].includes(key))) throw new AppError('INVALID_PREFERENCES', 'Unknown collaboration settings field.');
+  if (!Number.isSafeInteger(body.expectedRevision) || (body.expectedRevision as number) < 0) throw new AppError('INVALID_PREFERENCES', 'Send the settings revision you edited.');
+  return { projectId: text(body.projectId), expectedRevision: body.expectedRevision as number, plan: phasePreferences(body.plan), implementation: phasePreferences(body.implementation) };
+}
 export function parseRepositorySettings(value: unknown): RepositorySettingsInput {
   const body = object(value); fields(body, ['projectId', 'expectedRevision', 'basePath', 'integrationBranch', 'launchDefaults', 'expected']);
   if (!Number.isSafeInteger(body.expectedRevision) || (body.expectedRevision as number) < 0) throw new AppError('INVALID_WORKTREE', 'Send the settings revision you edited.');

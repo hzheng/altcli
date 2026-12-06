@@ -6,10 +6,10 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SessionRegistration } from '../contracts/api.ts';
 import { FINISH_HOLDING } from '../contracts/projects.ts';
-import type { FinishGit, Project, ProjectRecord, ProjectWorktree, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeDiscardPreview, WorktreeIntegrateInput, WorktreeIntegrateRequest, WorktreeIntegration, WorktreeIntegrationInput, WorktreeIntegrationPreview, WorktreePreview, WorktreePreviewInput, WorktreeRemoval, WorktreeRemovalInput, WorktreeRemovalPreview, WorktreeRemoveInput, WorktreeRename, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeRenamePreview, WorktreeUpdate, WorktreeUpdateConfirm, WorktreeUpdateInput, WorktreeUpdatePreview, WorktreeUpdateRequest } from '../contracts/projects.ts';
+import type { CollaborationPreferences, FinishGit, Project, ProjectRecord, ProjectWorktree, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeDiscardPreview, WorktreeIntegrateInput, WorktreeIntegrateRequest, WorktreeIntegration, WorktreeIntegrationInput, WorktreeIntegrationPreview, WorktreePreview, WorktreePreviewInput, WorktreeRemoval, WorktreeRemovalInput, WorktreeRemovalPreview, WorktreeRemoveInput, WorktreeRename, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeRenamePreview, WorktreeUpdate, WorktreeUpdateConfirm, WorktreeUpdateInput, WorktreeUpdatePreview, WorktreeUpdateRequest } from '../contracts/projects.ts';
 import type { Workspace, WorktreeIdentity } from '../contracts/workflow.ts';
 import { AppError, messageOf } from '../core/errors.ts';
-import { parseDiscard, parseDiscardFinish, parseDiscardPreview, parseIntegrate, parseIntegrationPreview, parseProjectAdd, parseRename, parseRepositorySettings, parseRenamePreview, parseUpdate, parseUpdatePreview, parseWorktreeCreate, parseWorktreePreview, parseRemoval, parseRemovalPreview } from '../core/project-validation.ts';
+import { parseCollaborationPreferences, parseDiscard, parseDiscardFinish, parseDiscardPreview, parseIntegrate, parseIntegrationPreview, parseProjectAdd, parseRename, parseRepositorySettings, parseRenamePreview, parseUpdate, parseUpdatePreview, parseWorktreeCreate, parseWorktreePreview, parseRemoval, parseRemovalPreview } from '../core/project-validation.ts';
 import { defaultSquashMessage } from '../core/squash-message.ts';
 import { branchState, defaultBranch, integrationNames, validateNewBranch } from './commit-handoff.ts';
 import { assertGitInspection, gitListing, hasSubmodules } from './git-inspection.ts';
@@ -219,6 +219,19 @@ export class ProjectCatalog {
       this.store.saveProject(record); this.known.set(input.projectId, record); return record;
     }).immediate();
   }
+  /** Defaults for a project's next Plan and Implementation runs. Compare-and-set on the revision the editor showed. Saving never changes
+   * a run, which keeps the values its start carried, and touches no Git, tmux or setup state. */
+  savePreferences(value: unknown): CollaborationPreferences {
+    if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'The host has disabled project changes.', 403);
+    const input = parseCollaborationPreferences(value);
+    if (!this.known.has(input.projectId)) throw new AppError('PROJECT_CHANGED', 'This project is no longer known. Recheck it.', 409);
+    return this.store.db.transaction(() => {
+      if ((this.store.collaborationPreferences(input.projectId)?.revision ?? 0) !== input.expectedRevision)
+        throw new AppError('PREFERENCES_CHANGED', 'Collaboration settings changed in another window. The saved values are shown; change them again if needed.', 409);
+      const saved: CollaborationPreferences = { projectId: input.projectId, revision: input.expectedRevision + 1, plan: input.plan, implementation: input.implementation, updatedAt: new Date().toISOString() };
+      this.store.saveCollaborationPreferences(saved); return saved;
+    }).immediate();
+  }
   record(projectId: string): ProjectRecord {
     const project = this.known.get(projectId);
     if (!project) throw new AppError('PROJECT_CHANGED', 'Recheck the project before launching.', 409);
@@ -249,7 +262,7 @@ export class ProjectCatalog {
       } catch { /* Live discovery already carries diagnostics. Saved projects below remain visible when unavailable. */ }
     }
     this.views = await Promise.all([...this.known.values()].map(async (project) => {
-      let trees: ProjectWorktree[] = []; let error: string | null = null;
+      let trees: ProjectWorktree[] = []; let error: string | null = null; const preferences = this.store.collaborationPreferences(project.id);
       try {
         trees = this.config.mode === 'mock' ? live.filter((w) => `${w.worktree.root}/.git` === project.commonDir)
           .filter((w, index, all) => all.findIndex((candidate) => candidate.worktree.root === w.worktree.root) === index)
@@ -264,7 +277,8 @@ export class ProjectCatalog {
         integrations: this.store.worktreeIntegrations().filter((op) => op.input.projectId === project.id), discards: this.store.worktreeDiscards().filter((op) => op.input.projectId === project.id),
         finishes: this.store.taskFinishes().filter((op) => op.preview.projectId === project.id),
         updates: this.store.worktreeUpdates().filter((op) => op.input.projectId === project.id), renames: this.store.worktreeRenames().filter((op) => op.input.projectId === project.id),
-        workspaces: this.store.managedWorkspaces().filter((workspace) => workspace.projectId === project.id) };
+        workspaces: this.store.managedWorkspaces().filter((workspace) => workspace.projectId === project.id),
+        ...(preferences ? { preferences } : {}) };
     }));
     return this.views;
   }

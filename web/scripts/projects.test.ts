@@ -109,6 +109,33 @@ test('a checkout under the task-worktree root uses its repository directory and 
   catalog.remember(nested);
   assert.equal(store.projects()[0]!.directoryName, 'altcli');
 });
+test('collaboration preferences save per project with compare-and-set, survive restart and write nothing else', async () => {
+  const defaults = { automatic: true, turnLimit: 20, pauseOnObjection: false, trackLog: false, logPath: 'RELAY-LOG.jsonl' };
+  const [project] = await catalog.discover([await workspace(root)], []); const projectId = project!.id;
+  assert.equal(project!.preferences, undefined);
+  const others = () => Object.fromEntries((store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name<>'collaboration_preferences' ORDER BY name").all() as { name: string }[])
+    .map(({ name }) => [name, store.db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]));
+  const before = others(); const head = git(root, 'rev-parse', 'HEAD');
+  const saved = catalog.savePreferences({ projectId, expectedRevision: 0, plan: defaults, implementation: { ...defaults, automatic: false, turnLimit: 7 } });
+  assert.equal(saved.revision, 1); assert.deepEqual(saved.implementation, { ...defaults, automatic: false, turnLimit: 7 }); assert.deepEqual(saved.plan, defaults);
+  assert.deepEqual((await catalog.discover([await workspace(root)], []))[0]!.preferences, saved);
+  // A stale editor conflicts and the saved values stand.
+  assert.throws(() => catalog.savePreferences({ projectId, expectedRevision: 0, plan: defaults, implementation: defaults }), /changed in another window/);
+  const valid = { projectId, expectedRevision: 1, plan: defaults, implementation: defaults };
+  for (const [change, message] of [
+    [{ implementation: { ...defaults, turnLimit: 0 } }, /1 to 200/], [{ implementation: { ...defaults, turnLimit: 201 } }, /1 to 200/], [{ implementation: { ...defaults, turnLimit: 2.5 } }, /1 to 200/],
+    [{ implementation: { ...defaults, extra: true } }, /Unknown collaboration setting\./], [{ surprise: 1 }, /Unknown collaboration settings field/],
+    [{ plan: { ...defaults, logPath: '../escape.jsonl' } }, /relative file path/], [{ plan: { ...defaults, automatic: 'yes' } }, /true or false/],
+    [{ expectedRevision: -1 }, /revision you edited/], [{ projectId: 'project-unknown' }, /no longer known/],
+  ] as const) assert.throws(() => catalog.savePreferences({ ...valid, ...change }), message);
+  assert.deepEqual(store.collaborationPreferences(projectId), saved);
+  // Only the preferences row changed: no project registration, run, group, hold or Git state.
+  assert.deepEqual(others(), before); assert.equal(git(root, 'rev-parse', 'HEAD'), head); assert.equal(git(root, 'status', '--porcelain'), '');
+  store.close(); store = new Store(config.dataDir); catalog = new ProjectCatalog(store, config);
+  assert.deepEqual((await catalog.discover([await workspace(root)], []))[0]!.preferences, saved);
+  const readOnly = new ProjectCatalog(store, { ...config, inputEnabled: false }); await readOnly.discover([await workspace(root)], []);
+  assert.throws(() => readOnly.savePreferences(valid), /disabled/); assert.deepEqual(store.collaborationPreferences(projectId), saved);
+});
 test('remembering an explicitly used project retains all its worktrees after sessions disappear', async () => {
   await catalog.discover([await workspace(root)], []); catalog.remember(root);
   store.close(); store = new Store(config.dataDir); catalog = new ProjectCatalog(store, config);

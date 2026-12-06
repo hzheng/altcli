@@ -3,7 +3,7 @@ import { BlockedHandoff } from './BlockedHandoff';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { CommandRecord, HostConfig, SessionRegistration } from '../contracts/api';
 import type { HistoryExport, ManagedSession, RelayRun, Workspace, WorkspaceDiscovery, WorkspaceResetResult, WorkflowState } from '../contracts/workflow';
-import type { ProjectWorktree } from '../contracts/projects';
+import type { CollaborationPreferences, PhasePreferences, ProjectWorktree } from '../contracts/projects';
 import { TERMINAL_LIMITS } from '../contracts/terminals';
 import { api, HttpError } from '../client/api';
 import { revokePreviews } from '../client/attachments';
@@ -23,22 +23,20 @@ import type { AttentionDestination } from '../contracts/attention';
 import { NativeTerminal, type NativeTerminalHandle } from './NativeTerminal';
 import { keyboardOwnerOf } from './KeyboardSelector';
 import { Acknowledgement, clearHolds, holdConsequences, holdKey, overrideKey, TakeControlHere, type Holds, type Override } from './Holds';
-import { StatusIcon } from './Hint';
+import { HelpTip, StatusIcon } from './Hint';
 import { PlanSetup } from './PlanSetup';
 import { CheckpointControls, InteractionComposer } from './InteractionControls';
-import { RunSettingsBar, useRunSettings, type Phase } from './RunSettings';
+import { DEFAULT_PREFERENCES, RunSettingsEditor, RunSettingsRow, useRunSettings, type Phase, type SaveResult } from './RunSettings';
+import { runStatus } from '../core/run-status';
 import { MANUAL_ACKNOWLEDGEMENT, TakeControl } from './ControlAccess';
 import { controlItems } from '../core/control-items';
 import { worktreeHolds } from '../core/worktree-holds';
-const PREFERENCE = 'altcli.autoRelay';
 const LAYOUT = 'altcli.paneLayout';
 const CONTROL_PLACEMENT = 'altcli.controlPlacement';
-const TURN_LIMIT = 'altcli.turnLimit';
 const WORKSPACE = 'altcli.workspace';
 /** Off by default: with the preference on, the token is kept in this browser so reopening the page unlocks without typing it. */
 const STAY_UNLOCKED = 'altcli.stayUnlocked';
 const SAVED_TOKEN = 'altcli.token';
-const DEFAULT_TURN_LIMIT = 20;
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString();
 type Tab = 'console' | 'workspaces' | 'agents' | 'settings';
 /** Agents holds three kinds, each with its own profiles: workspace agents, the one global Helper and the one global Background assistant. */
@@ -78,6 +76,8 @@ function statusOf(agent: SessionRegistration, run: RelayRun | undefined, state: 
   }
   return controller;
 }
+/** Agent-written text may already end its sentence; never add a second period. */
+const sentence = (text: string) => /[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
 function controllerStatusOf(agent: SessionRegistration, run: RelayRun | undefined, state: WorkflowState): AgentStatus {
   if (state.instances.find((i) => i.agentId === agent.id)?.status === 'replaced') {
     return { badge: 'attention', detail: 'The CLI process changed. Inspect and reconcile any owned run. Once ownership is released, a supported CLI in the same pane and directory is rediscovered automatically. See recovery below if its identity still cannot be refreshed.', when: null };
@@ -105,14 +105,29 @@ function controllerStatusOf(agent: SessionRegistration, run: RelayRun | undefine
   }
   if (run?.status === 'stopped' && run.participants.some((p) => p.id === agent.id)) return { badge: 'unknown', detail: 'You took control back from the controller. This agent may still be working; taking over does not stop it. Inspect its terminal for current activity.', when: run.updatedAt };
   const report = run?.implementation?.latestPublication;
-  if (report?.entry.agentId === agent.id && run!.updatedAt >= agent.registeredAt) return { badge: 'unknown', detail: `Last ${report.entry.decision ?? 'proposal'}: ${report.entry.summary}. Current agent activity is unknown.`, when: run!.updatedAt };
+  if (report?.entry.agentId === agent.id && run!.updatedAt >= agent.registeredAt) return { badge: 'unknown', detail: `Last ${report.entry.decision ?? 'proposal'}: ${sentence(report.entry.summary)} Current agent activity is unknown.`, when: run!.updatedAt };
   // A turn recorded before this registration belongs to an earlier CLI instance and says nothing about this one.
   const last = state.turns.find((t) => t.agentId === agent.id && t.receivedAt >= agent.registeredAt);
   if (!last) return { badge: 'unknown', detail: 'No current lifecycle evidence. Agent activity is unknown; inspect the terminal before sending.', when: null };
   const result = last.outcome ? `${last.outcome}${last.reason ? ` — ${last.reason}` : ''}` : 'finished; no RELAY-OUTCOME line';
-  return { badge: 'unknown', detail: `Last recorded turn: ${result}. Current agent activity is unknown.`, when: last.receivedAt };
+  return { badge: 'unknown', detail: `Last recorded turn: ${sentence(result)} Current agent activity is unknown.`, when: last.receivedAt };
 }
-const Icon = ({ badge }: { badge: AgentStatus['badge'] }) => <span className={`state-icon ${badge}`} title={badge} aria-hidden="true" />;
+/** Every unknown badge is about the agent's activity, so it says so. */
+const badgeText = (badge: AgentStatus['badge']) => badge === 'unknown' ? 'activity unknown' : badge;
+const Icon = ({ badge }: { badge: AgentStatus['badge'] }) => <span className={`state-icon ${badge}`} title={badgeText(badge)} aria-hidden="true" />;
+function ActivitySummary({ status, canReset }: { status: AgentStatus; canReset: boolean }) {
+  const hint = canReset && 'Reset status in Control access.';
+  return <>
+    {status.badge === 'unknown'
+      ? <details className="status-why" onClick={event => event.stopPropagation()}>
+          <summary><span className="state">{badgeText(status.badge)}</span></summary>
+          <span className="pane-detail">{status.detail}{hint && ` ${hint}`}</span>
+        </details>
+      : <><span className="state">{status.badge}</span><span className="pane-detail" title={status.detail}>{status.detail}</span>
+          {hint && <span className="muted">{hint}</span>}</>}
+    {status.when && <span className="mono muted">{timeOf(status.when)}</span>}
+  </>;
+}
 /** Follows new output while the reader is at the bottom; a reader who scrolled up keeps their place. A hidden pane (Focus, the narrow
  * layout or a hidden section) has no layout, so polling never overwrites its saved place; it is restored when the pane is shown again. */
 function Output({ text, label, memoryKey }: { text: string; label: string; memoryKey: string }) {
@@ -141,7 +156,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [discovery, setDiscovery] = useState<WorkspaceDiscovery | null>(null); const [discoveryError, setDiscoveryError] = useState('');
   const [tab, setTab] = useState<Tab | null>(null); const [workspace, setWorkspace] = useState<WorkspaceChoice | null>(null);
   const [ready, setReady] = useState(false);
-  const [autoContinue, setAutoContinue] = useState(true); const [busy, setBusy] = useState(false); const [checking, setChecking] = useState(false);
+  const [busy, setBusy] = useState(false); const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [updated, setUpdated] = useState(0);
   const [clock, setClock] = useState(Date.now()); const [unknownRequest, setUnknownRequest] = useState<string | null>(null);
   const [resetFor, setResetFor] = useState<string | null>(null);
@@ -153,7 +168,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   // The one Control access panel and its entry: a reference for why something is held. Readiness is checked next to each action.
   const accessPanel = useRef<HTMLElement>(null); const accessEntry = useRef<HTMLButtonElement>(null); const stage = useRef<HTMLDivElement>(null);
   const terminals = useRef(new Map<string, NativeTerminalHandle>());
-  const [turnLimit, setTurnLimit] = useState(String(DEFAULT_TURN_LIMIT));
   // One readiness slot for the whole console: the exact displayed state a confirmation was given for, so at most one card is ready.
   const [consent, setConsent] = useState('');
   const [recheckRevision, setRecheckRevision] = useState(0); const [viewEpoch, setViewEpoch] = useState(0);
@@ -162,15 +176,13 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [config, setConfig] = useState<HostConfig | null>(null); const [configError, setConfigError] = useState('');
   const submission = useRef(false); const generation = useRef(0); const readNumber = useRef(0); const discoveryRead = useRef(0);
   const scrolls = useRef<Partial<Record<Tab, number>>>({});
-  useEffect(() => { try { if (localStorage.getItem(PREFERENCE) === 'false') setAutoContinue(false); if (localStorage.getItem(LAYOUT) === 'focus') setLayout('focus'); if (localStorage.getItem(CONTROL_PLACEMENT) === 'side') setControlPlacement('side');
+  useEffect(() => { try { if (localStorage.getItem(LAYOUT) === 'focus') setLayout('focus'); if (localStorage.getItem(CONTROL_PLACEMENT) === 'side') setControlPlacement('side');
     // A remembered token unlocks on load; the server still checks it on every request, and a refused one is forgotten.
     if (localStorage.getItem(STAY_UNLOCKED) === 'true') { setStayUnlocked(true); const saved = localStorage.getItem(SAVED_TOKEN); if (saved && /^[0-9a-f]{64}$/i.test(saved)) setToken(saved); }
-    const limit = localStorage.getItem(TURN_LIMIT); if (limit && /^\d+$/.test(limit)) setTurnLimit(limit);
     // Remembered selections initialize the view only; the server validates every group at start.
     const saved = JSON.parse(localStorage.getItem(WORKSPACE) ?? 'null') as Partial<WorkspaceChoice> | null;
     if (typeof saved?.key === 'string' && typeof saved.root === 'string') setWorkspace({ key: saved.key, root: saved.root,
       ...(typeof saved.projectId === 'string' ? { projectId: saved.projectId } : {}) }); } catch { /* preference only */ } }, []);
-  const limitValue = /^\d+$/.test(turnLimit) ? Number(turnLimit) : NaN; const limitValid = Number.isInteger(limitValue) && limitValue >= 1 && limitValue <= 200;
   useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const read = ++readNumber.current; const version = generation.current;
@@ -240,10 +252,10 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   }, [workspace, selectedProjectId]);
   const selectedTree = selectedProject?.worktrees.find((w) => w.path === project);
   const missingTree = !!selectedProject && !selectedProject.error && !selectedTree && !discoveryError && !discovery?.error;
-  const projectOptions = (discovery?.projects ?? []).map((p) => ({ project: p, firstAgentTree: [...p.worktrees]
-    .sort((a, b) => Number(b.main) - Number(a.main))
-    .find(tree => discovery?.workspaces.some(w => w.worktree.root === tree.path && w.agents.some(a => a.eligible || a.observable))) }));
-  const worktreeOptions = [...(selectedProject?.worktrees ?? [])].sort((a, b) => Number(b.main) - Number(a.main));
+  // One worktree selector: each project's worktrees under its name, main checkout first. A worktree without agents stays selectable.
+  const agentRoots = new Set((discovery?.workspaces ?? []).filter((w) => w.agents.some((a) => a.eligible || a.observable)).map((w) => w.worktree.root));
+  const treeGroups = (discovery?.projects ?? []).map((p) => ({ project: p, trees: [...p.worktrees].sort((a, b) => Number(b.main) - Number(a.main)) }));
+  const treeLabel = (tree: ProjectWorktree) => `${tree.branch ?? `detached · ${nameOf(tree.path)}`}${tree.main ? ' · main checkout' : ''}${agentRoots.has(tree.path) ? '' : ' — no agents'}`;
   const setupHolds = worktreeHolds(discovery?.projects ?? []);
   const setupHold = project ? setupHolds.find((hold) => hold.root === project) : undefined;
   const setupHeld = !!setupHold;
@@ -252,18 +264,36 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const pair = pairs.find((p) => p.repository === project && p.cwd === card?.cwd && p.members.length > 0);
   const members = pair?.members ?? [];
   const git = card?.git;
+  // Git status and the project worktree list are read separately. Keep the inspected branch with its commit if the checkout moved.
+  const inspectedBranch = git ? git.branch : card?.branch;
+  const showInspectedBranch = inspectedBranch !== undefined && inspectedBranch !== selectedTree?.branch;
   // Drafts, settings and the displayed pane are remembered per workspace and group, never carried into another workspace.
   const ws = card ? workspaceKey(card) : project ?? '';
   const scope = `${ws}\0${pair?.id ?? ''}`;
   const [agentsOpen, setAgentsOpen] = useRemembered(`agents:${scope}`, false, memory);
-  const [stageDrafts, setStageDrafts] = useRemembered<Record<string, string>>(`stageDrafts:${scope}`, {}, memory);
-  const implementationSettings = useRunSettings(memory, `run:${scope}`, git, members, 'implementation');
-  const planSettings = useRunSettings(memory, `run:${scope}`, git, members, 'plan');
+  const [savedPreferences, setSavedPreferences] = useState<CollaborationPreferences | null>(null);
+  const [pendingPreferences, setPendingPreferences] = useState<{ projectId: string; plan: PhasePreferences; implementation: PhasePreferences } | null>(null);
+  // Saves run one at a time; each resolves to the revision it produced (null when refused or unresolved).
+  const preferenceChain = useRef<Promise<{ projectId: string; revision: number } | null>>(Promise.resolve(null));
+  // Collaboration settings are saved per project: the newest of the discovery poll and this page's last save, shown with any save in flight.
+  const knownPreferences = [selectedProject?.preferences, savedPreferences?.projectId === selectedProjectId ? savedPreferences : undefined]
+    .filter((p): p is CollaborationPreferences => !!p).sort((a, b) => b.revision - a.revision)[0];
+  const shownPreferences = pendingPreferences && pendingPreferences.projectId === selectedProjectId ? pendingPreferences : knownPreferences ?? { plan: DEFAULT_PREFERENCES, implementation: DEFAULT_PREFERENCES };
+  // Task peers opt into Stage for one run. Main/default uses the Stage controls directly.
+  const [taskStage, setTaskStage] = useRemembered(`taskStage:${scope}:${git?.branch ?? ''}`, false, memory);
+  const stageEligible = !!git?.stageRelay?.eligible;
+  const stagePeers = stageEligible && !!state?.legacyEnabled && members.length === 2;
+  const stageRequested = stagePeers && (git?.integration === true || taskStage);
+  const implementationSettings = useRunSettings(memory, `run:${scope}`, git, members, 'implementation', { value: shownPreferences.implementation, save: (next) => savePreferences('implementation', next) }, stageRequested);
+  const planSettings = useRunSettings(memory, `run:${scope}`, git, members, 'plan', { value: shownPreferences.plan, save: (next) => savePreferences('plan', next) });
   const [historyOpen, setHistoryOpen] = useRemembered(`history:${ws}`, false, memory);
   const [paneChoice, setPaneChoice] = useRemembered<string | null>(`pane:${ws}`, null, memory);
   const [latestOpen, setLatestOpen] = useRemembered(`latest:${ws}`, false, memory);
   // Recovery belongs to this worktree console; opening or closing never changes a run or a confirmation.
   const [accessOpen, setAccessOpen] = useRemembered(`controlAccess:${ws}`, false, memory);
+  // The owned run's details under the toolbar. Opening never changes the run; closing clears any confirmation given inside it.
+  const [runOpen, setRunOpen] = useRemembered(`runPanel:${ws}`, false, memory);
+  const [runEpoch, setRunEpoch] = useState(0); const runPanel = useRef<HTMLDivElement>(null);
   // The phase shown for the next run is remembered per workspace, like its drafts, so returning to a workspace shows its own choice.
   const [phase, setPhase] = useRemembered<Phase>(`phase:${ws}`, 'implementation', memory);
   // The run/transition whose phase this workspace last followed: each transition is applied once, so a later click is never overridden.
@@ -271,11 +301,8 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [settingsTab, setSettingsTab] = useRemembered<'preferences' | 'host'>('settingsTab', 'preferences', memory);
   // A Global AI save remounts Launch profiles so its list shows that profile.
   const [profilesVersion, setProfilesVersion] = useState(0);
-  // A main/default checkout opens on Stage. Each task run starts with the committed review controls unless the user chooses Stage.
-  const [relayMode, setRelayMode] = useRemembered<'stage' | 'commit'>(`relayMode:${scope}:${git?.branch ?? ''}`, git?.integration ? 'stage' : 'commit', memory);
-  const stageEligible = !!git?.stageRelay?.eligible;
-  const stagePeers = pair?.sessions.length === 2 && (git?.integration || implementationSettings.selectedPolicy === 'peer');
-  const stageAvailable = stageEligible && !!state?.legacyEnabled && stagePeers;
+  // Stage relay is uncommitted review on main or the default branch; committed relays need a task branch.
+  const stageAvailable = stagePeers && (git?.integration || implementationSettings.policy === 'peer');
   const visible = pair ? projectSessions.filter((s) => pair.sessions.includes(s.id)) : projectSessions;
   const inputBlocks = new Map(projectSessions.flatMap(s => {
     // By pane identity: discovered agents without a saved registration have no registeredAs.
@@ -315,6 +342,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   // Parallel it is then held, so a later working agent never retargets Control; only a click, or that agent leaving the view, changes it.
   const current = visible.find((s) => s.id === paneChoice) ?? visible.find((s) => s.id === working[0]) ?? visible.find((s) => s.id === lastActive) ?? visible[0];
   const displayed = current?.id;
+  const currentStatus = current && statuses.get(current.id);
   useEffect(() => { if (displayed && displayed !== paneChoice) setPaneChoice(displayed); }, [displayed, paneChoice, setPaneChoice]);
   // In Focus the selection, and with it Control, follows the agent that starts working in this workspace; a click holds until the next
   // change. View state only: it sends nothing, and the view switch revokes readiness.
@@ -329,7 +357,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const readinessKey = JSON.stringify([pair, card?.agents, current?.id, current?.registrationId, groupInstances, [...inputBlocks], git?.branch, git?.head]);
   useEffect(() => { setConsent(''); setReady(false); setResetFor(null); }, [readinessKey, project]);
   // Readiness and confirmations attest to what was on screen, so any view switch revokes them. Drafts and choices stay.
-  const viewKey = JSON.stringify([tab, tab === 'agents' && agentKind, phase, layout, displayed, merged && surface, stageAvailable && relayMode]);
+  const viewKey = JSON.stringify([tab, tab === 'agents' && agentKind, phase, layout, displayed, merged && surface, implementationSettings.stage]);
   useEffect(() => { setConsent(''); setReady(false); setResetFor(null); setViewEpoch((epoch) => epoch + 1); }, [viewKey]);
   const chooseLayout = (next: 'parallel' | 'focus') => { setLayout(next); try { localStorage.setItem(LAYOUT, next); } catch { /* preference only */ } };
   const chooseControlPlacement = (next: 'below' | 'side') => { setControlPlacement(next); try { localStorage.setItem(CONTROL_PLACEMENT, next); } catch { /* preference only */ } };
@@ -338,7 +366,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const toggleDrawer = (open: boolean) => { setControlDrawer(open); requestAnimationFrame(() => open ? focusControlPane() : drawerToggle.current?.focus()); };
   const stale = !!error || clock - updated > 10000;
   const inputRun = owned[0] && (owned[0].implementation || owned[0].planning || owned[0].standalone) ? owned[0] : null;
-  const showStage = stageAvailable && relayMode === 'stage' && phase === 'implementation' && !inputRun;
   // A reading that is not current cannot back a confirmation; readiness must be given again once it is.
   useEffect(() => { if (stale) { setConsent(''); setReady(false); } }, [stale]);
   // Every selected collaborator is validated by the server, including a peer that is not the command target.
@@ -370,11 +397,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   // A changed set of holds needs a fresh acknowledgement, even when it reads the same (the composers' consent keys include the same key).
   const holdsKey = JSON.stringify(overrideKey(override));
   useEffect(() => { setReady(false); }, [holdsKey]);
-  // What a Stage relay click authorizes except the holds it clears: the view, target, drafts, branch and agent activity. The
-  // revision is monotonic; any change while holds are cleared cancels the send.
-  const stageIntentKey = JSON.stringify([viewKey, stageDrafts, state?.activities?.filter(a => projectSessions.some(s => s.id === a.agentId)) ?? null, pair?.id ?? null, pair?.revision ?? null, git?.branch ?? null, git?.head ?? null]);
-  const stageIntent = useRef({ key: stageIntentKey, revision: 0 });
-  if (stageIntent.current.key !== stageIntentKey) stageIntent.current = { key: stageIntentKey, revision: stageIntent.current.revision + 1 };
   /** Projects: a worktree operation also ends that worktree's own controller run or delivery hold; a launch only needs manual input cleared. */
   const worktreeOverride = (root: string, scope: 'worktree' | 'launch', otherRoot?: string) => {
     const runs = scope === 'launch' ? [] : (state?.runs ?? []).filter((r) => r.repository === root && ['running','waiting','paused'].includes(r.status));
@@ -389,8 +411,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     || (groupInputBlock ? `${groupInputBlock.label}: ${inputBlocks.get(groupInputBlock.id)}` : '') || (stale ? 'The console is not current. Wait for it to reconnect.' : '')
     || (setupHold?.reason ?? '')
     || (!state?.inputEnabled ? 'Read-only console: the host has disabled input.' : '')
-    || (checking ? 'Wait for Recheck to finish.' : '')
-    || (showStage && !limitValid ? 'Set the Stage relay maximum automatic turns to 1–200.' : '');
+    || (checking ? 'Wait for Recheck to finish.' : '');
   // Controller runs, delivery holds, uncertain requests and manual input are not blockers here: each action lists them in its
   // acknowledgement and clears them when it runs. Only what no acknowledgement can clear blocks.
   const sharedReason = dispatchReason;
@@ -409,6 +430,10 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     requestAnimationFrame(() => { const destination = target ?? accessPanel.current; destination?.focus(); destination?.scrollIntoView({ block: target ? 'nearest' : 'start' }); });
   };
   const closeAccess = () => { setAccessOpen(false); requestAnimationFrame(() => accessEntry.current?.focus()); };
+  const runViewEpoch = viewEpoch + runEpoch;
+  const toggleRun = (open: boolean) => { setRunOpen(open); if (!open) setRunEpoch((epoch) => epoch + 1); };
+  /** Navigation only: shows the owned run's details. */
+  const openRun = () => { if (tab !== 'console') showTab('console'); setRunOpen(true); requestAnimationFrame(() => runPanel.current?.scrollIntoView({ block: 'nearest' })); };
   /** Inspection only: shows an agent's terminal and leaves Control access open. Changing the view clears earlier confirmations; nothing is sent. */
   const showAgentTerminal = (id: string) => { if (tab !== 'console') showTab('console'); select(id); if (merged) setSurface('terminal');
     requestAnimationFrame(() => stage.current?.scrollIntoView({ block: 'nearest' })); };
@@ -456,6 +481,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     try { localStorage.removeItem(SAVED_TOKEN); } catch { /* preference only */ }
     generation.current++; readNumber.current++; discoveryRead.current++; setToken(''); setDraftToken(''); setState(null); setDiscovery(null); setTab(null); setGlobalOpened(false); setReveal(null); setReady(false);
     setMessage(''); setError(''); setDiscoveryError(''); setUnknownRequest(null); setResetFor(null); setConsent(''); setConfig(null); setConfigError('');
+    setSavedPreferences(null); setPendingPreferences(null); preferenceChain.current = Promise.resolve(null);
     // Lock forgets drafts and form state, including image previews; server-owned runs and any image already in use continue.
     setMemory(new Map()); scrolls.current = {}; revokePreviews(); abortUploads();
   }
@@ -480,41 +506,36 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     } catch (caught) { setMessage(caught instanceof Error ? caught.message : 'Workspace reset failed.'); }
     finally { await Promise.all([refresh(), recheck()]); submission.current = false; setBusy(false); }
   }
-  async function send(agent: ManagedSession, kind: 'relay' | 'instruction', handoff = false) {
-    if (blocked || !ready || agent.id !== current?.id || !pair || !git?.branch || submission.current) return;
-    const text = stageDrafts[agent.id] ?? '';
-    submission.current = true; setBusy(true); setReady(false);
-    const requestId = crypto.randomUUID(); let dispatched = false; const intentRevision = stageIntent.current.revision;
-    try {
-      // The acknowledgement authorized clearing every listed hold first; a failed step, or any change to the draft, target or view
-      // meanwhile, stops before anything is sent.
-      if (override) {
-        await override.clear();
-        if (stageIntent.current.revision !== intentRevision) throw Error('The holds were cleared, but the draft, target or displayed state changed. Inspect and confirm readiness again; nothing was sent.');
+  /** An explicit Collaboration settings edit, saved for the selected project. Each edit is checked against the revision it was made
+   * from: the one on screen, or the result of the earlier unsaved edit it builds on. A queued edit therefore never overwrites a save
+   * made meanwhile in another window, and an edit built on a refused one is not sent. A conflict or refusal shows the saved values
+   * again. Saving never changes a run. */
+  function savePreferences(phase: Phase, next: PhasePreferences): Promise<SaveResult> {
+    const projectId = selectedProjectId;
+    if (!projectId) return Promise.resolve('failed');
+    const builtOnPending = !!pendingPreferences && pendingPreferences.projectId === projectId, shownRevision = knownPreferences?.revision ?? 0;
+    const value = { projectId, plan: phase === 'plan' ? next : shownPreferences.plan, implementation: phase === 'implementation' ? next : shownPreferences.implementation };
+    setPendingPreferences(value);
+    const version = generation.current;
+    const outcome = preferenceChain.current.then(async (previous): Promise<{ result: SaveResult; revision: number | null }> => {
+      if (version !== generation.current) return { result: 'failed', revision: null };
+      const expectedRevision = !builtOnPending ? shownRevision : previous?.projectId === projectId ? previous.revision : null;
+      if (expectedRevision === null) { setPendingPreferences((current) => current === value ? null : current); return { result: 'conflict', revision: null }; }
+      try {
+        const saved = await api<CollaborationPreferences>(token, 'projects/preferences', { body: { projectId, expectedRevision, plan: value.plan, implementation: value.implementation } });
+        if (version !== generation.current) return { result: 'failed', revision: null };
+        setSavedPreferences(saved); setPendingPreferences((current) => current === value ? null : current);
+        return { result: 'saved', revision: saved.revision };
+      } catch (caught) {
+        if (version !== generation.current) return { result: 'failed', revision: null };
+        setPendingPreferences((current) => current === value ? null : current);
+        setMessage(caught instanceof Error ? caught.message : 'Collaboration settings could not be saved.');
+        if (caught instanceof HttpError && caught.status === 409) { void recheck(); return { result: 'conflict', revision: null }; }
+        return { result: 'failed', revision: null };
       }
-      dispatched = true;
-      const standalone = kind === 'instruction' && !handoff;
-      // The run is bound to the branch and commit on screen; the server refuses a start or delivery after either changes.
-      // Plain Send keeps the standalone contract, including instructions that deliberately change HEAD.
-      // Both starts name the exact instances on screen; the server binds no other instance.
-      const registrations = Object.fromEntries(pair.members.map((id) => [id, state?.sessions.find((session) => session.id === id)?.registrationId ?? '']));
-      const record = await api<CommandRecord>(token, standalone ? 'instructions' : 'commands', { body: standalone ? {
-        requestId, agentId: agent.id, groupId: pair.id, groupRevision: pair.revision, policy: 'peer', registrations,
-        text: text.trim(), replaceDraft: true, confirmReady: true,
-      } : { requestId, agentId: agent.id, kind,
-        ...(text.trim() ? { text: text.trim() } : {}), handoff, pairId: pair.id, turnLimit: limitValue, registrations,
-        autoContinue: autoContinue && (kind === 'relay' || handoff), stage: { branch: git.branch, head: git.head }, replaceDraft: true, confirmReady: true } });
-      setMessage(`${record.status.toUpperCase()}: ${record.error ?? 'Terminal delivery recorded. The server owns this run until completion or human takeover.'}`);
-      // Only the sent draft is cleared; a newer one survives.
-      if (record.status !== 'rejected') {
-        setStageDrafts((drafts) => drafts[agent.id] === text ? { ...drafts, [agent.id]: '' } : drafts);
-        if (!git.integration) setRelayMode('commit');
-        showActiveTerminal();
-      }
-    } catch (caught) {
-      setMessage(caught instanceof Error ? caught.message : 'Command failed.');
-      if (dispatched && (!(caught instanceof HttpError) || caught.status >= 500)) setUnknownRequest(requestId);
-    } finally { await refresh(); submission.current = false; setBusy(false); }
+    });
+    preferenceChain.current = outcome.then(({ revision }) => revision === null ? null : { projectId, revision });
+    return outcome.then(({ result }) => result);
   }
   /** Pause and the controller's own continuations; taking control is `takeControl` below. */
   async function action(run: RelayRun, operation: 'pause' | 'continue' | 'recheck') {
@@ -545,6 +566,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     : transportHold ? 'Take control first: an older delivery still holds this checkout.'
     : !s.cliPid || state?.instances.find((i) => i.agentId === s.id)?.status !== 'current' ? 'Recover the CLI identity first: this pane cannot be matched to its saved instance.'
     : busy ? 'Wait for the current request to finish.' : '';
+  const canResetStatus = (s: ManagedSession) => unknownActivity.some(a => a.id === s.id) && !resetStatusReason(s);
   /** One click, after the notes said what to check: marks a quiet agent Ready based on the user's own inspection of its terminal. */
   async function markReady(s: ManagedSession) {
     const activity = state?.activities?.find((a) => a.agentId === s.id);
@@ -592,8 +614,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     </section></main>;
   const home = config?.homeDir ?? ''; const tilde = (text: string) => tildify(text, home);
   const feedback = message && <p className="feedback" role="status">{tilde(message)}</p>;
-  // Separates the terminal stage from a group-wide command section below it; decorative, the section names itself.
-  const commandDivider = <div className="command-divider" aria-hidden="true"><span>⌨️ Command</span></div>;
   // Connection to this host only; it says nothing about agent activity or readiness. The last update moves into the help text.
   const lastUpdate = updated ? new Date(updated).toLocaleTimeString() : 'never';
   const connection = <div className="connection">{!updated && !error
@@ -646,7 +666,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   ];
   // The composer on screen in Control, mirroring its render conditions below. Its readiness check sits beside its action and only the
   // shown composer can be confirmed, so a confirmation always attests to the action on screen.
-  const composer = !projectSessions.length ? null : showStage ? 'stage' : inputRun ? current ? 'input' : null
+  const composer = !projectSessions.length ? null : inputRun ? current ? 'input' : null
     : phase === 'plan' ? 'plan' : current && actionable && phase === 'implementation' ? 'implementation' : null;
   const readinessHere = !!composer && tab === 'console' && showControl;
   const settings = phase === 'plan' ? planSettings : implementationSettings;
@@ -657,6 +677,45 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     && a.identity.serverPid === s.identity.serverPid && a.identity.serverStarted === s.identity.serverStarted)?.location;
   const common = { token, state: state!, git, workspaceError, agentsKey: JSON.stringify([card?.agents ?? null, [...inputBlocks]]), busy, submit: guarded, consent, setConsent, runMark,
     recheck: recheckRevision, refresh, onRecheck: recheckAll, onMessage: setMessage, onUncertain: setUnknownRequest, onSent: showActiveTerminal, override, onOpenAccess: () => openAccess() };
+  // While a run owns this checkout, the toolbar shows what it is doing and its one next step in place of the next-run settings.
+  const ownedRun = owned[0];
+  const status = ownedRun && state ? runStatus(ownedRun, state.checkpoints ?? []) : null;
+  const runStep = ownedRun && status && (status.step === 'pause'
+    ? <button type="button" className="quiet" disabled={busy} title="Stops further turns and keeps the run. The agent is not interrupted." onClick={() => void action(ownedRun, 'pause')}>Pause controller</button>
+    : status.step === 'next_turn' ? <button type="button" disabled={busy || stale || !state?.inputEnabled} onClick={() => void action(ownedRun, 'continue')}>{ownedRun.planning && !ownedRun.implementation ? 'I checked readiness — Next planning turn' : 'I checked readiness — Next turn'}</button>
+    : status.step === 'take_control' ? <button type="button" className="quiet" onClick={() => openAccess()}>Inspect in Control access</button>
+    : <button type="button" onClick={openRun}>{status.step === 'inspect_handoff' ? 'Inspect queued handoff' : status.step === 'review_plan' ? 'Review plan' : 'Inspect checkpoint'}</button>);
+  const runStatusBar = ownedRun && status && <div className="run-status" role="group" aria-label="Controller run">
+    <span className="badge">{ownedRun.implementation ? 'IMPLEMENTATION' : ownedRun.planning ? 'PLAN' : ownedRun.standalone ? 'STANDALONE' : ownedRun.stage ? 'STAGE RELAY' : 'STAGE RELAY (PRE-UPGRADE)'}</span>
+    <span className="muted run-participants">{ownedRun.participants.map((p) => p.label).join(' ⇄ ')}</span>
+    <h2>{status.phrase}</h2>
+    <span className="badge">{ownedRun.automaticTurns}/{ownedRun.turnLimit} automatic turns</span>
+    <HelpTip label="About the controller" help={`The controller is this server: while it drives this checkout it decides what these agents are sent next and judges their completions. Pausing it never interrupts an agent; taking control is in Control access.${ownedRun.status === 'paused' ? ' The controller is paused, not the agents.' : ''}`} />
+    {runStep}
+    <button type="button" className="quiet settings-toggle" aria-expanded={runOpen} aria-controls="run-panel" onClick={() => toggleRun(!runOpen)}><span aria-hidden="true">{runOpen ? '▾' : '▸'}</span> Run details</button>
+  </div>;
+  // The owned run's details, shown in the Run panel under the toolbar. Its status and next step are in the toolbar.
+  const runCards = !state ? [] : owned.map((run) => <section key={run.id} className="run-card" aria-label="Who controls the agents">
+            {(() => { // Which command this run owns: the current turn's target and its text, so a paused run is recognisable.
+              const turn = state.executions.find((e) => e.commandId === run.currentCommandId);
+              const text = run.standalone?.text ?? turn?.input.text ?? '';
+              const target = run.participants.find((p) => p.id === turn?.agentId)?.label;
+              return text || target ? <p className="run-command">{target ? <>{turn?.status === 'delivered' || turn?.status === 'finished' ? 'Sent to' : 'For'} <strong>{target}</strong>{text ? ': ' : ''}</> : ''}{text && <span className="command-text" title={text}>“{text.length > 160 ? `${text.slice(0, 160)}…` : text}”</span>}</p> : null;
+            })()}
+            <p>{run.reason}</p>
+            <HandoffProgress run={run} />
+            {run.status === 'paused' && run.blockedHandoff && <BlockedHandoff key={`${run.blockedHandoff.revision}:${runViewEpoch}`} handoff={run.blockedHandoff}
+              disabled={busy || stale || !state.inputEnabled || manualHere.some(s => s.live || s.reconciliationRequired)} onRecheck={() => void action(run, 'recheck')} />}
+            {run.implementation && <p className="mono">{run.implementation.policy} · {run.implementation.branch} · turn {run.implementation.turn} · accepted {run.implementation.acceptedSha.slice(0, 12)}{run.implementation.candidateSha ? ` · candidate ${run.implementation.candidateSha.slice(0, 12)}` : ''}</p>}
+            {run.planning && <PlanningProgress token={token} run={run} git={card?.git} disabled={busy || stale || !state.inputEnabled} refresh={refresh} onMessage={setMessage} onStop={() => void action(run, 'pause')} viewEpoch={runViewEpoch} />}
+            {run.status === 'waiting' && run.implementation && <RunPolicy key={`${run.id}:${run.implementation.revision}`} token={token} run={run} disabled={busy || stale} onChanged={refresh} onMessage={setMessage} />}
+            {/* Letting the controller continue is the alternative to taking control in Control access. */}
+            {run.status === 'paused' && state.checkpoints?.filter((cp) => cp.runId === run.id && cp.commandId === run.currentCommandId).map((cp) => <CheckpointControls key={`${cp.runId}:${cp.revision}`} token={token} checkpoint={cp} disabled={busy || stale || !state.inputEnabled} refresh={refresh} override={checkpointOverride} viewEpoch={runViewEpoch} />)}
+            {run.status === 'paused' && run.interaction?.active && !run.interaction.fault && run.interaction.disposition && !state.checkpoints?.some((cp) => cp.runId === run.id && cp.commandId === run.currentCommandId) && (() => {
+              const unsettled = run.participants.filter((p) => !['idle', 'ready'].includes(state.activities?.find((a) => a.agentId === p.id)?.state ?? 'unknown')).map((p) => p.label);
+              return <p className="notice" role="status">No input checkpoint to review yet. It is saved once every agent in this checkout reports settled activity{unsettled.length ? ` (not yet: ${unsettled.join(', ')})` : ''}. Status reset is unavailable while the controller holds this checkout, so if an agent's activity stays unknown, take control in Control access.</p>;
+            })()}
+          </section>);
   return <MemoryContext.Provider value={memory}><HomeContext.Provider value={home}><main className="console-shell">
     <header className="topbar"><div className="wordmark"><span className="brand-mark">A</span> AltCLI</div>
       <nav className="section-tabs" aria-label="Sections">
@@ -664,16 +723,12 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <button type="button" className={tab === 'workspaces' ? 'selected' : ''} aria-pressed={tab === 'workspaces'} onClick={() => showTab('workspaces')}>Projects</button>
         <button type="button" className={tab === 'agents' ? 'selected' : ''} aria-pressed={tab === 'agents'} onClick={() => showTab('agents')}>Agents</button>
         <button type="button" className={tab === 'settings' ? 'selected' : ''} aria-pressed={tab === 'settings'} onClick={() => showTab('settings')}>Settings</button></nav>
-      <div className="toolbar">{state?.mode === 'mock' && <span className="muted toolbar-note">Simulated panes. No commands reach real terminals.</span>}
-        <span className="badge">{state?.mode === 'mock' ? 'MOCK MODE' : 'LOCAL HOST'}</span>
+      <div className="toolbar">{state?.mode === 'mock' && <><span className="muted toolbar-note">Simulated panes. No commands reach real terminals.</span><span className="badge">MOCK MODE</span></>}
+        {/* Host status on every tab. Helper's terminal holds nothing, so outside Guide it shows attention and connection only. */}
+        {tab === 'agents' && agentKind === 'helper' && helperSection !== 'guide' ? <div className="heading-status">{attentionEntry}{connection}</div> : headingStatus}
         <button className="quiet" onClick={lock} disabled={busy}>Lock</button></div></header>
-    {tab === 'workspaces' ? <div className="page-heading"><div><p className="eyebrow">PROJECT · WORKTREE · TASK</p><h1>Projects and agents</h1>
-        <p className="muted">Choose an existing worktree or explicitly create one for a new task. Opening a console never starts work.</p></div>{headingStatus}</div>
-      : tab === 'settings' ? <div className="page-heading compact"><h1>Settings</h1>{headingStatus}</div>
-      // Helper's terminal holds nothing, so outside Guide its heading shows attention and connection status.
-      : tab === 'agents' ? <div className="page-heading compact"><h1>Agents</h1>{agentKind === 'helper' && helperSection !== 'guide'
-        ? <div className="heading-status">{attentionEntry}{connection}</div> : headingStatus}</div>
-      : <div className="page-heading compact"><h1>Agent console</h1>{headingStatus}</div>}
+    {/* The selected section tab names the page; the heading stays for assistive technology. */}
+    <h1 className="sr-only">{tab === 'workspaces' ? 'Projects and agents' : tab === 'settings' ? 'Settings' : tab === 'agents' ? 'Agents' : 'Agent console'}</h1>
     {error && <div className="notice error" role="alert">{tilde(error)} <button onClick={() => void refresh()}>Refresh</button></div>}
     {state && <>
     <div className="section-panel" hidden={tab !== 'workspaces'}>
@@ -686,37 +741,32 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     </div>
     <div className="section-panel" hidden={tab !== 'console'}>
       <div className="context-bar">
-        <div className="context-project">
-          <div className="context-switches">
-            <label>Project<select aria-label="Switch project" value={selectedProject?.id ?? ''} disabled={!projectOptions.length} onChange={event => {
-              const tree = projectOptions.find(option => option.project.id === event.target.value)?.firstAgentTree; if (tree) switchWorktree(tree);
-            }}>
-              {!selectedProject && <option value="" disabled>Choose project</option>}
-              {projectOptions.map(({ project: p, firstAgentTree }) => <option key={p.id} value={p.id} disabled={!firstAgentTree}>{p.name}{firstAgentTree ? '' : ' — no agents'}</option>)}
-            </select></label>
-            <label>Worktree<select aria-label="Switch worktree" title={project} value={selectedTree?.id ?? ''} disabled={!worktreeOptions.length} onChange={event => {
-              const tree = worktreeOptions.find(t => t.id === event.target.value); if (tree) switchWorktree(tree);
-            }}>
-              {!selectedTree && <option value="" disabled>Choose worktree</option>}
-              {/* The branch is shown to the right; the option names the checkout by its path only. */}
-              {worktreeOptions.map(tree => <option key={tree.id} value={tree.id}>{tree.main ? `Main checkout · ${tilde(tree.path)}` : tilde(tree.path)}</option>)}
-            </select></label>
-          </div>
-          {project && <span className="mono muted" title={project}>{tilde(project)}</span>}
-        </div>
-        {(card || selectedTree) && <span>Branch <span className="mono">{(card ?? selectedTree)?.branch ?? 'detached HEAD'}</span>{git && <span className="mono muted"> @ {git.head.slice(0, 7)} · {git.clean ? 'clean' : `${git.changeCount} uncommitted`}{git.integration ? ' · integration branch' : ''}</span>}</span>}
-        <span>{pair ? <>Group <strong>{pair.name}</strong> <span className="muted">{pair.sessions.map((id) => sessions.find((s) => s.id === id)?.label ?? id).join(' ⇄ ')}</span></> : <span className="muted">No group in use</span>}</span>
+        {/* One selector: projects with their worktrees. The project name keeps showing when its selected worktree is gone. */}
+        <label className="tree-select" title={project}>
+          <span className="tree-project">{selectedProject?.name ?? 'Project'}</span><span className="tree-separator" aria-hidden="true">/</span>
+          <select aria-label="Switch worktree" value={selectedTree?.id ?? ''} disabled={!treeGroups.length} onChange={event => {
+            const tree = treeGroups.flatMap(group => group.trees).find(t => t.id === event.target.value); if (tree) switchWorktree(tree);
+          }}>
+            {!selectedTree && <option value="" disabled>Choose a worktree</option>}
+            {treeGroups.map(({ project: p, trees }) => <optgroup key={p.id} label={p.name}>
+              {trees.length ? trees.map(tree => <option key={tree.id} value={tree.id} title={tilde(tree.path)}>{treeLabel(tree)}</option>)
+                : <option value="" disabled>{p.error ? tilde(p.error) : 'No worktrees'}</option>}
+            </optgroup>)}
+          </select></label>
+        {project && <span className="context-line">
+          <span className="path mono" title={project}>{tilde(project)}</span>
+          {(showInspectedBranch || git) && <span className="context-branch">
+            {showInspectedBranch && <><span aria-hidden="true">· </span>{selectedTree ? 'Inspected branch' : 'Branch'} <span className="mono">{inspectedBranch ?? 'detached HEAD'}</span> </>}
+            {git && <span className="mono muted">@ {git.head.slice(0, 7)} · {git.clean ? 'clean' : `${git.changeCount} uncommitted`}{git.integration ? ' · integration branch' : ''}</span>}
+          </span>}
+        </span>}
         <span className="context-actions">
+          <button type="button" className="quiet context-recheck" disabled={busy || checking} onClick={recheckNow}>{checking ? 'Checking…' : 'Recheck'}</button>
           {hasControlAccess && <button type="button" ref={accessEntry} className={`quiet access-entry${access.attention ? ' attention' : ''}`} aria-expanded={accessOpen} aria-controls="control-access"
             onClick={() => accessOpen ? closeAccess() : openAccess()}>{access.attention && <span aria-hidden="true">⚠ </span>}Control access · {access.summary}{access.attention && <span className="sr-only"> (action needed)</span>}</button>}
-          <button type="button" className="quiet" disabled={busy || checking} onClick={recheckNow}>{checking ? 'Checking…' : 'Recheck'}</button>
-          <button type="button" className="quiet" onClick={() => showTab('workspaces')}>Projects →</button></span>
+        </span>
       </div>
       {hasControlAccess && <>
-      {owned.filter(run => run.status === 'paused' && run.implementation?.next && run.implementation.latestPublication?.entry.commandId === run.currentCommandId).map(run => <p key={run.id} className="notice" role="status">
-        Result received; {run.participants.find(p => p.id === run.implementation!.next!.agentId)?.label ?? 'the next agent'}’s {run.implementation!.next!.action === 'work' ? 'work' : 'review'} is paused.{' '}
-        <button type="button" className="quiet inline-link" onClick={() => openAccess()}>Inspect queued handoff</button>
-      </p>)}
       {/* Recovery for the selected worktree, including when its agents disappear. Viewing never changes ownership. */}
       <section id="control-access" ref={accessPanel} tabIndex={-1} className="panel control-access" aria-label="Control access" hidden={!accessOpen}>
         <div className="section-heading"><h2>Control access</h2><button type="button" className="quiet" onClick={closeAccess}>Close</button></div>
@@ -747,31 +797,8 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           : <p className="fine">No controller run, uncertain delivery or earlier manual input needs takeover.
             {liveManual && ' Active typing still holds automation; an action’s acknowledgement stops and records it.'}</p>}
         {project && <><section className="access-section" aria-label="Workflow"><h3>Controller <span className="muted">· this checkout</span></h3>
-          {owned.map((run) => <section key={run.id} className="panel run-card" aria-label="Who controls the agents">
-            <div className="section-heading"><h2>{run.status === 'paused' ? 'Controller paused · inspect the checkpoint' : run.status === 'waiting' ? 'Controller waiting for your Next turn' : 'Controller is driving the agents'}</h2><span className="badge">{run.automaticTurns}/{run.turnLimit} automatic turns</span></div>
-            <p><span className="badge">{run.implementation ? 'IMPLEMENTATION' : run.planning ? 'PLAN' : run.standalone ? 'STANDALONE' : run.stage ? 'STAGE RELAY' : 'STAGE RELAY (PRE-UPGRADE)'}</span> {run.participants.map((s) => s.label).join(' ⇄ ')} · {run.implementation?.group.name ?? run.planning?.group.name ?? run.pairId ?? 'single-agent turn'}</p>
-            {(() => { // Which command this run owns: the current turn's target and its text, so a paused run is recognisable.
-              const turn = state.executions.find((e) => e.commandId === run.currentCommandId);
-              const text = run.standalone?.text ?? turn?.input.text ?? '';
-              const target = run.participants.find((p) => p.id === turn?.agentId)?.label;
-              return text || target ? <p className="run-command">{target ? <>{turn?.status === 'delivered' || turn?.status === 'finished' ? 'Sent to' : 'For'} <strong>{target}</strong>{text ? ': ' : ''}</> : ''}{text && <span className="command-text" title={text}>“{text.length > 160 ? `${text.slice(0, 160)}…` : text}”</span>}</p> : null;
-            })()}
-            <p>{run.reason}</p>
-            <HandoffProgress run={run} />
-            {run.status === 'paused' && run.blockedHandoff && <BlockedHandoff key={`${run.blockedHandoff.revision}:${viewEpoch}`} handoff={run.blockedHandoff}
-              disabled={busy || stale || !state.inputEnabled || manualHere.some(s => s.live || s.reconciliationRequired)} onRecheck={() => void action(run, 'recheck')} />}
-            <p className="fine run-meaning">The controller is this server: while it drives this checkout it decides what these agents are sent next and judges their completions. Agents: {run.participants.map((p) => `${p.label} ${statuses.get(p.id)?.badge ?? 'unknown'}`).join(' · ')}.{run.status === 'paused' ? ' The controller is paused, not the agents.' : ''}</p>
-            {run.implementation && <p className="mono">{run.implementation.policy} · {run.implementation.branch} · turn {run.implementation.turn} · accepted {run.implementation.acceptedSha.slice(0, 12)}{run.implementation.candidateSha ? ` · candidate ${run.implementation.candidateSha.slice(0, 12)}` : ''}</p>}
-            {run.planning && <PlanningProgress token={token} run={run} git={card?.git} disabled={busy || stale || !state.inputEnabled} refresh={refresh} onMessage={setMessage} onStop={() => void action(run, 'pause')} viewEpoch={viewEpoch} />}
-            {run.status === 'waiting' && (run.implementation || run.planning?.next) && <button disabled={busy || stale || !state.inputEnabled} onClick={() => void action(run, 'continue')}>{run.planning && !run.implementation ? 'I checked readiness — Next planning turn' : 'I checked readiness — Next turn'}</button>}
-            {run.status === 'waiting' && run.implementation && <RunPolicy key={`${run.id}:${run.implementation.revision}`} token={token} run={run} disabled={busy || stale} onChanged={refresh} onMessage={setMessage} />}
-            {/* Letting the controller continue is the alternative to taking control above. */}
-            {run.status === 'paused' && state.checkpoints?.filter((cp) => cp.runId === run.id && cp.commandId === run.currentCommandId).map((cp) => <CheckpointControls key={`${cp.runId}:${cp.revision}`} token={token} checkpoint={cp} disabled={busy || stale || !state.inputEnabled} refresh={refresh} override={checkpointOverride} viewEpoch={viewEpoch} />)}
-            {run.status === 'paused' && run.interaction?.active && !run.interaction.fault && run.interaction.disposition && !state.checkpoints?.some((cp) => cp.runId === run.id && cp.commandId === run.currentCommandId) && (() => {
-              const unsettled = run.participants.filter((p) => !['idle', 'ready'].includes(state.activities?.find((a) => a.agentId === p.id)?.state ?? 'unknown')).map((p) => p.label);
-              return <p className="notice" role="status">No input checkpoint to review yet. It is saved once every agent in this checkout reports settled activity{unsettled.length ? ` (not yet: ${unsettled.join(', ')})` : ''}. Status reset is unavailable while the controller holds this checkout, so if an agent's activity stays unknown, take control above.</p>;
-            })()}
-          </section>)}
+          {/* The run's status and next step are in the workbench toolbar; its details are in the Run panel. */}
+          {owned[0] && <p className="fine">The controller holds this checkout ({owned[0].status}). <button type="button" className="quiet inline-link" onClick={() => openRun()}>Show run details</button></p>}
           {latestRun && !owned.some((r) => r.id === latestRun.id) && <details className="panel latest-run" open={latestOpen} onToggle={(e) => setLatestOpen(e.currentTarget.open)}>
             <summary><h2>Last command the controller drove</h2><span className={`badge ${latestRun.status === 'stopped' ? 'warning' : ''}`}>{latestRun.status === 'stopped' ? 'CONTROL RETURNED TO YOU' : latestRun.status.toUpperCase()} · {latestRun.automaticTurns}/{latestRun.turnLimit} automatic turns</span></summary>
             <p className="muted">{latestRun.participants.map((p) => p.label).join(' ⇄ ')}{latestRun.implementation ? ` (group "${latestRun.implementation.group.name}")` : latestRun.planning ? ` (planning group "${latestRun.planning.group.name}")` : latestRun.pairId ? ` (group "${latestRun.pairId}")` : ' (single-agent turn)'} · {latestRun.reason} · {timeOf(latestRun.updatedAt)}</p>
@@ -805,29 +832,16 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <p className="muted">{missingTree ? <>This worktree is no longer available. Choose another worktree in {selectedProject.name}.</> : selectedProject?.error ?? selectedTree?.error ?? card?.agents.find((agent) => agent.reason && (agent.kind === 'codex' || agent.kind === 'claude'))?.reason ?? (project ? <>Start coding CLIs in <span className="mono" title={project}>{tilde(project)}</span>, then Recheck in Projects. Collaborators need the same directory. No registration is needed.</> : 'Choose a project and worktree with running coding agents. Nothing is sent until you explicitly start work.')}</p>
         <button type="button" className="primary" onClick={() => showTab('workspaces')}>Open Projects</button></section>}
       {!!projectSessions.length && <>
-        <RunSettingsBar settings={settings} git={git} members={members} sessions={sessions} displayed={current?.id} disabled={busy || !!(phase === 'implementation' && !showStage ? implementationReason : sharedReason)} notice={settingsNotice} stage={showStage} agentsOpen={agentsOpen} onAgentsToggle={() => setAgentsOpen(!agentsOpen)} onPhase={setPhase} />
-        {/* The selected checkout's agents, the same checkout the Console shows. Each control exists once: status resets are confirmed in Control access. */}
-        <section id="checkout-agents" className="panel status" aria-labelledby="agents-heading" hidden={!agentsOpen}>
-          <div className="section-heading"><h2 id="agents-heading">Agents in this checkout</h2>
-            <span className="muted">{project ? <span className="mono" title={project}>{tilde(project)}</span> : 'No checkout selected'} · {projectSessions.length}</span></div>
-          {projectSessions.length ? <div className="table-scroll"><table><thead><tr><th>Agent</th><th>State</th><th>Detail</th><th>When</th></tr></thead>
-            <tbody>{projectSessions.map((s) => { const status = statuses.get(s.id)!;
-              const activity = state.activities?.find((a) => a.agentId === s.id);
-              return <tr key={s.id}><td>{s.label} <small className="mono muted">{s.agentType}</small></td>
-                <td><span className="state"><Icon badge={status.badge} />{status.badge}</span></td>
-                <td className="command-text">{status.detail}
-                  {activity?.state === 'unknown' && <div className="muted">Reset status in Control access.</div>}
-                </td><td className="mono muted">{status.when ? timeOf(status.when) : ''}</td></tr>; })}</tbody></table></div>
-            : <p className="muted">No eligible agents in this checkout yet. Coding CLIs running in its directory appear here after a Recheck.</p>}
-        </section>
-        {/* Watch zone: a recessed stage of terminal captures. Commands sit under each capture or below the stage, never over it. */}
-        {/* Outside Plan this is one frame: the switch shows the terminals or Control, and the hidden surface stays mounted. */}
-        <div className={`workbench${merged ? ` merged ${surface}` : controlPlacement === 'side' ? ' side' : ''}`}>
-        <div className="terminal-stage" ref={stage}>
-        <div className="target-row"><h2 className="stage-title"><span aria-hidden="true">🖥️</span> {config?.terminalEnabled ? <>Native terminals <span className="stage-cue">native CLI · type directly in terminals{merged ? '' : ' · controls below'}</span></> : <>Live terminals <span className="stage-cue">captured output{merged ? '' : ' · controls below'}</span></>}</h2>
+        {/* One toolbar: the next run's settings (or the owned run's status and next step), then the agent selector and view switches. */}
+        <div className="workbench-toolbar">
+          <div className="toolbar-group">
+            {runStatusBar}
+            <RunSettingsRow settings={settings} git={git} sessions={sessions} notice={settingsNotice} owned={!!ownedRun} agentsOpen={agentsOpen} onAgentsToggle={() => setAgentsOpen(!agentsOpen)} onPhase={setPhase} />
+          </div>
           {/* The one agent selector: the shown terminal and the Control recipient together. It never selects the keyboard writer. */}
-          <div className="stage-target"><span className="target-caption">Agent</span><nav className="agent-tabs" aria-label="Agent">{visible.map((s) => <button key={s.id} className={s.id === displayed ? 'selected' : ''} aria-pressed={s.id === displayed} onClick={() => select(s.id)}>
-            <Icon badge={statuses.get(s.id)?.badge ?? 'unknown'} />{s.label}</button>)}</nav></div>
+          <div className="toolbar-group stage-target"><span className="agent-group" title={pair ? pair.sessions.map((id) => sessions.find((s) => s.id === id)?.label ?? id).join(' ⇄ ') : undefined}>{pair ? `${pair.name}:` : 'No group'}</span>
+          <nav className="agent-tabs" aria-label="Agent">{visible.map((s) => <button key={s.id} className={s.id === displayed ? 'selected' : ''} aria-pressed={s.id === displayed} onClick={() => select(s.id)}>
+            <Icon badge={statuses.get(s.id)?.badge ?? 'unknown'} />{s.label}</button>)}</nav>
           <div className="row-tools">
             {/* Outside Plan: which surface the frame shows. Switching is view state only; it clears confirmations and sends nothing. */}
             {merged && <div className="segmented surface-switch" role="group" aria-label="Terminal or Control">
@@ -843,11 +857,32 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
               <button className={controlPlacement === 'side' ? 'selected' : 'quiet'} aria-pressed={controlPlacement === 'side'} onClick={() => chooseControlPlacement('side')}>Control beside</button></div>}
             {/* Plan only. Phones (CSS): the same control pane as a bottom drawer. */}
             {!merged && <button type="button" ref={drawerToggle} className="quiet drawer-toggle" aria-expanded={controlDrawer} aria-controls="altcli-control"
-              onClick={() => toggleDrawer(!controlDrawer)}>{controlDrawer ? 'Close control drawer' : 'Open control drawer'}</button>}</div></div>
+              onClick={() => toggleDrawer(!controlDrawer)}>{controlDrawer ? 'Close control drawer' : 'Open control drawer'}</button>}</div>
+          </div>
+        </div>
+        <RunSettingsEditor settings={settings} git={git} members={members} sessions={sessions} displayed={current?.id} disabled={busy || !!sharedReason} notice={settingsNotice} projectName={selectedProject?.name} />
+        {ownedRun && <div id="run-panel" ref={runPanel} className="panel run-panel" hidden={!runOpen}>{runCards}</div>}
+        {/* The selected checkout's agents, the same checkout the Console shows. Each control exists once: status resets are confirmed in Control access. */}
+        <section id="checkout-agents" className="panel status" aria-labelledby="agents-heading" hidden={!agentsOpen}>
+          <div className="section-heading"><h2 id="agents-heading">Agents in this checkout</h2>
+            <span className="muted">{project ? <span className="mono" title={project}>{tilde(project)}</span> : 'No checkout selected'} · {projectSessions.length}</span></div>
+          {projectSessions.length ? <div className="table-scroll"><table><thead><tr><th>Agent</th><th>State</th><th>Detail</th><th>When</th></tr></thead>
+            <tbody>{projectSessions.map((s) => { const status = statuses.get(s.id)!;
+              return <tr key={s.id}><td>{s.label} <small className="mono muted">{s.agentType}</small></td>
+                <td><span className="state"><Icon badge={status.badge} />{badgeText(status.badge)}</span></td>
+                <td className="command-text">{status.detail}
+                  {canResetStatus(s) && <div className="muted">Reset status in Control access.</div>}
+                </td><td className="mono muted">{status.when ? timeOf(status.when) : ''}</td></tr>; })}</tbody></table></div>
+            : <p className="muted">No eligible agents in this checkout yet. Coding CLIs running in its directory appear here after a Recheck.</p>}
+        </section>
+        {/* Watch zone: a recessed stage of terminal captures. Commands sit under each capture or below the stage, never over it. */}
+        {/* Outside Plan this is one frame: the switch shows the terminals or Control, and the hidden surface stays mounted. */}
+        <div className={`workbench${merged ? ` merged ${surface}` : controlPlacement === 'side' ? ' side' : ''}`}>
+        <div className="terminal-stage" ref={stage}>
+        <h2 className="sr-only">Terminals</h2>
         {/* With Control shown, the selected agent's status stays on screen. */}
-        {merged && surface === 'control' && current && statuses.get(current.id) && <div className="stage-status" role="group" aria-label={`${current.label} status`}>
-          <span className="state"><Icon badge={statuses.get(current.id)!.badge} />{statuses.get(current.id)!.badge}</span><span className="pane-detail" title={statuses.get(current.id)!.detail}>{statuses.get(current.id)!.detail}</span>
-          {statuses.get(current.id)!.when && <span className="mono muted">{timeOf(statuses.get(current.id)!.when!)}</span>}
+        {merged && surface === 'control' && current && currentStatus && <div key={current.id} className={`stage-status ${currentStatus.badge}`} role="group" aria-label={`${current.label} status`}>
+          <ActivitySummary status={currentStatus} canReset={canResetStatus(current)} />
           <button type="button" className="quiet inline-link" onClick={() => showAgentTerminal(current.id)}>Show {current.label} terminal</button></div>}
         <section className={`panes ${layout}`} aria-label="Agent output" hidden={!showTerminals}>{visible.map((s) => {
           const snapshot = state.snapshots.find((p) => p.agentId === s.id);
@@ -859,18 +894,19 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           const status = statuses.get(s.id)!; const activity = state.activities?.find((a) => a.agentId === s.id);
           const location = locationOf(s);
           return <article key={s.id} aria-label={`${s.label} pane`} hidden={layout === 'focus' && s.id !== displayed} className={`pane ${s.id === displayed ? 'active' : ''}`}>
-            {/* A pointer shortcut for the Agent selector above, for Parallel where every card is visible. */}
-            <div className="pane-heading" onClick={() => { if (s.id !== displayed) select(s.id); }}><h2><Icon badge={status.badge} />{s.label}</h2><span className="mono muted pane-meta">{s.agentType}{location ? ` · ${location}` : ''}</span>
-              <span className="badge">{execution ? execution.status.toUpperCase() : 'NO ACTIVE CONTROLLER TURN'}</span></div>
-            <div className="pane-status"><span className="state">{status.badge}</span><span className="pane-detail" title={status.detail}>{status.detail}</span>
-              {status.when && <span className="mono muted">{timeOf(status.when)}</span>}
-              {/* Resetting an unknown status is confirmed in Control access. */}
-              {activity?.state === 'unknown' && <span className="muted">Reset status in Control access.</span>}</div>
+            {/* One header row: name, status and the execution in flight, with Clear context at its end. */}
+            <div className="pane-header">
+              {/* A pointer shortcut for the Agent selector above, for Parallel where every card is visible. */}
+              <div className="pane-heading" onClick={() => { if (s.id !== displayed) select(s.id); }}><h2><Icon badge={status.badge} />{s.label}</h2><span className="mono muted pane-meta">{s.agentType}{location ? ` · ${location}` : ''}</span>
+                <div className={`pane-status${['attention', 'interrupted', 'unknown'].includes(status.badge) ? ' wrap' : ''}`}>
+                  <ActivitySummary status={status} canReset={canResetStatus(s)} />
+                </div>
+                {execution && <span className="badge">{execution.status.toUpperCase()}</span>}</div>
+              <ClearContext token={token} agent={s} activity={activity} reasonShown={inputBlocks.has(s.id)} busy={busy} viewKey={viewKey} override={checkpointOverride} submit={guarded} refresh={refresh} onUncertain={setUnknownRequest}
+                blocked={!state.inputEnabled ? 'Read-only console: input is disabled.' : stale || checking ? 'Wait for the console to refresh.'
+                  : setupHold?.reason || inputBlocks.get(s.id) || cardReason(s) || (owned.length ? 'Let the run finish or take control in Control access before clearing context.'
+                  : transportHold || unknownRequest ? 'Inspect and reconcile the uncertain delivery in Control access first.' : '')} /></div>
             {inputBlocks.has(s.id) && <p className="notice" role="status">{inputBlocks.get(s.id)}</p>}
-            <ClearContext token={token} agent={s} activity={activity} reasonShown={inputBlocks.has(s.id)} busy={busy} viewKey={viewKey} override={checkpointOverride} submit={guarded} refresh={refresh} onUncertain={setUnknownRequest}
-              blocked={!state.inputEnabled ? 'Read-only console: input is disabled.' : stale || checking ? 'Wait for the console to refresh.'
-                : setupHold?.reason || inputBlocks.get(s.id) || cardReason(s) || (owned.length ? 'Let the run finish or take control in Control access before clearing context.'
-                : transportHold || unknownRequest ? 'Inspect and reconcile the uncertain delivery in Control access first.' : '')} />
             {visibleOutcome?.outcome && <div className={`outcome ${visibleOutcome.outcome}`}>{visibleOutcome.outcome}: {visibleOutcome.reason}</div>}
             {config?.terminalEnabled && s.registrationId ? <NativeTerminal ref={handle => {if(handle)terminals.current.set(s.id,handle);else terminals.current.delete(s.id);}} token={token} target={{agentId:s.id,registrationId:s.registrationId}} clientInstanceId={clientInstanceId} viewEpoch={viewKey} label={s.label} capturedAt={snapshot?.capturedAt} inputEnabled={state.inputEnabled}
               workspace={s.worktree?.root ?? s.repository} imagesSupported={s.agentType === 'claude' || s.agentType === 'codex'}
@@ -885,55 +921,28 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           {/* Parallel shows every agent's controls; Focus shows the selected recipient. Plan setup addresses the whole group. */}
           <div className="control-heading"><h2>Control{(phase === 'plan' && !inputRun) || layout === 'parallel' ? <span className="control-recipient"> · All agents</span> : current && <span className="control-recipient"> · {current.label}</span>}</h2>{controlDrawer && !merged && <button type="button" className="quiet drawer-close" onClick={() => toggleDrawer(false)}>Close drawer</button>}</div>
           <div className="control-body">
-          {stageAvailable && phase === 'implementation' && !inputRun && <div className="relay-mode">
-            <div className="segmented" role="group" aria-label="Relay mode">
-              <button type="button" className={relayMode === 'stage' ? 'selected' : 'quiet'} aria-pressed={relayMode === 'stage'} onClick={() => setRelayMode('stage')}>Stage relay</button>
-              <button type="button" className={relayMode === 'commit' ? 'selected' : 'quiet'} aria-pressed={relayMode === 'commit'} onClick={() => setRelayMode('commit')}>{git?.integration ? 'Send options' : 'Commit relay'}</button></div>
-            <p className="fine">{relayMode === 'stage' ? <>Uncommitted review on <span className="mono">{git?.branch}</span>: accepted changes are staged and nothing is committed for you.</>
-              : git?.integration ? 'Send one instruction, optionally followed by Stage relay. Open a task branch for committed handoffs.'
-              : 'Send one instruction, or choose Commit & relay for the peer to review the resulting commit.'}</p></div>}
-          {/* A one-agent task branch uses Commit relay; only main/default, where Stage relay is the default, explains the missing peer. */}
-          {stageEligible && !stageAvailable && phase === 'implementation' && !inputRun && !!members.length && (git?.integration || pair?.sessions.length === 2) && <p className="fine">{!state.legacyEnabled
+          {stageAvailable && !git?.integration && phase === 'implementation' && !inputRun && <div className="segmented" role="group" aria-label="Relay mode">
+            <button type="button" className={taskStage ? 'quiet' : 'selected'} aria-pressed={!taskStage} onClick={() => setTaskStage(false)}>Commit relay</button>
+            <button type="button" className={taskStage ? 'selected' : 'quiet'} aria-pressed={taskStage} onClick={() => setTaskStage(true)}>Stage relay</button>
+          </div>}
+          {stageEligible && !stageAvailable && phase === 'implementation' && !inputRun && !!members.length && (git?.integration || members.length === 2) && <p className="fine">{!state.legacyEnabled
             ? <>Stage relay is disabled on this host (<span className="mono">ALTCLI_ENABLE_LEGACY_RELAY=false</span>). Remove that line or set it to true, then restart the host.</>
             : pair?.sessions.length === 2 ? <>Choose Peer relay in Settings to use Stage relay.</>
             : <>Stage relay on <span className="mono">{git?.branch}</span> needs a two-member group. Select two agents in Projects.</>}</p>}
-        {phase === 'plan' && !inputRun && <>{commandDivider}<PlanSetup {...common} viewEpoch={viewEpoch} group={pair && members.length ? pair : undefined} settings={planSettings} displayed={current?.id}
-          blockedReason={sharedReason || cardReason(current)} draftKey={`plan:${scope}`} /></>}
-        {(inputRun || (phase === 'implementation' && (showStage || actionable))) && <section aria-label={showStage ? 'Stage relay' : undefined}>
-          {showStage && <p className="fine stage-summary">Reviews changes in this checkout; accepted changes are staged. Commit the finished fix yourself. The run stays on <span className="mono">{git?.branch}</span> at <span className="mono">{git?.head.slice(0, 7)}</span> and stops if either changes.</p>}
+        {phase === 'plan' && !inputRun && <PlanSetup {...common} viewEpoch={viewEpoch} group={pair && members.length ? pair : undefined} settings={planSettings} displayed={current?.id}
+          blockedReason={sharedReason || cardReason(current)} draftKey={`plan:${scope}`} />}
+        {(inputRun || (phase === 'implementation' && actionable)) && <section>
           <div className={`control-agents ${layout}`}>{visible.map((agent) => {
             const active = agent.id === displayed, status = statuses.get(agent.id)!;
-            const stageBlocked = busy || !!sharedReason || !!cardReason(agent), stageReady = active && ready;
-            const text = stageDrafts[agent.id] ?? '';
             const activate = () => { if (!active) select(agent.id); };
             return <section key={agent.id} className={`control-agent${active ? ' active' : ''}`} hidden={layout === 'focus' && !active}
               onFocusCapture={activate} onPointerDownCapture={activate}>
-              <div className="control-agent-heading"><button type="button" className="quiet" aria-label={`Select ${agent.label} controls`} aria-pressed={active} onClick={activate}><Icon badge={status.badge} />{agent.label}</button><span className="muted">{status.badge}</span></div>
+              <div className="control-agent-heading"><button type="button" className="quiet" aria-label={`Select ${agent.label} controls`} aria-pressed={active} onClick={activate}><Icon badge={status.badge} />{agent.label}</button>{(!active || !merged) && <span className="muted">{badgeText(status.badge)}</span>}</div>
               {inputRun && <InteractionComposer token={token} state={state} run={inputRun} agent={agent} draftKey={`draft:${scope}:${agent.id}`} disabled={busy || stale || setupHeld || !state.inputEnabled || !!identityBlockedReason || !!cardReason(agent)} viewEpoch={viewEpoch} refresh={refresh} onSent={showActiveTerminal} active={active} override={inputOverride} />}
               {inputRun && active && override && <TakeControlHere key={viewEpoch} override={override} open={inputRun.status !== 'running'} disabled={busy || stale || !state.inputEnabled} submit={guarded} onMessage={setMessage} onDone={recheckAll} />}
-              {actionable && !inputRun && !showStage && <PaneActions {...common} group={pair} agent={agent} settings={implementationSettings} blockedReason={implementationReason || cardReason(agent)} viewEpoch={viewEpoch} draftKey={`draft:${scope}:${agent.id}`} consent={active ? consent : ''} active={active} />}
-              {showStage && <form className="pane-actions stage-actions" onSubmit={(e) => { e.preventDefault(); void send(agent, 'instruction'); }}>
-                <p className="zone-label">Stage relay · Send to {agent.label}</p>
-                <label className="sr-only" htmlFor={`instruction-${agent.id}`}>Instruction to {agent.label}</label>
-                <div className="command-line"><textarea id={`instruction-${agent.id}`} autoComplete="off" rows={3} value={text} disabled={stageBlocked} maxLength={1900} onChange={(e) => setStageDrafts((drafts) => ({ ...drafts, [agent.id]: e.target.value }))}
-                  onPaste={(e) => { if (Array.from(e.clipboardData.files).some((file) => file.type.startsWith('image/'))) setMessage('Stage relay sends text only; its frozen protocol carries no images. Attach images to Send or committed work on a task branch, or in a terminal.'); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(agent, 'instruction'); } }} placeholder="Instruction or optional review context. ⌘/Ctrl+Enter sends." />
-                  <button className="primary" disabled={stageBlocked || !stageReady || !text.trim()}>Send {agent.label}</button>
-                  <button type="button" disabled={stageBlocked || !stageReady || !text.trim()} onClick={() => void send(agent, 'instruction', true)}>Send {agent.label} &amp; stage-relay to {state.sessions.find((session) => pair?.sessions.includes(session.id) && session.id !== agent.id)?.label} ↗</button>
-                  <button type="button" disabled={stageBlocked || !stageReady} onClick={() => void send(agent, 'relay')}>Stage-relay review by {agent.label} ↗</button></div>
-                {active ? <Acknowledgement label="Ready to send" checked={ready} disabled={stageBlocked} onChange={setReady} lines={override?.lines ?? []}>
-                  I checked that all participants are settled, have no background writers, use their standard Git index, and will remain under controller ownership for this run. Replace any unsent text in {agent.label}’s terminal prompt with this command. Each relay handoff also replaces the recipient’s unsent text.</Acknowledgement>
-                  : <p className="fine">Select {agent.label} to confirm readiness and send.</p>}
-                {!busy && (sharedReason || cardReason(agent)) && <p className="fine" role="status">{sharedReason || cardReason(agent)}</p>}
-              </form>}
+              {actionable && !inputRun && <PaneActions {...common} onSent={() => { if (taskStage) setTaskStage(false); showActiveTerminal(); }} group={pair} agent={agent} settings={implementationSettings} blockedReason={implementationReason || cardReason(agent)} viewEpoch={viewEpoch} draftKey={`draft:${scope}:${agent.id}`} consent={active ? consent : ''} active={active} />}
             </section>;
           })}</div>
-          {showStage && pair && <label className="readiness auto"><input type="checkbox" aria-label="Auto-relay" checked={autoContinue} disabled={busy || owned.length > 0} onChange={(e) => { setAutoContinue(e.target.checked); try { localStorage.setItem(PREFERENCE, String(e.target.checked)); } catch { /* preference only */ } }} />
-            Prefer automatic continuation for the next explicitly started run of group &quot;{pair.name}&quot;. Plain Send never relays; Send &amp; stage-relay requests one review even when this preference is off, and only if the worker changed the worktree.</label>}
-          {showStage && pair && <label className="readiness turn-limit">Maximum automatic turns per run
-            <input type="number" inputMode="numeric" aria-label="Maximum automatic turns" min={1} max={200} step={1} value={turnLimit} disabled={busy || owned.length > 0} aria-invalid={!limitValid}
-              onChange={(e) => { setTurnLimit(e.target.value); try { localStorage.setItem(TURN_LIMIT, e.target.value); } catch { /* preference only */ } }} />
-            <span className="muted">1–200, default {DEFAULT_TURN_LIMIT}; frozen into the run when it starts.</span></label>}
         </section>}
           </div>
         </section>
@@ -1016,7 +1025,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           {!project ? <p>No checkout is selected. Choose a worktree in Projects.</p>
             : !projectSessions.length ? <p>No agents are in this checkout. Launch agents or start coding CLIs there from Projects, then Recheck.</p>
             : <ul className="agent-inventory" aria-label="Agents in the selected checkout">{projectSessions.map((s) => { const status = statuses.get(s.id); return <li key={s.id}>
-              <div><Icon badge={status?.badge ?? 'unknown'} /> <strong>{s.label}</strong> <span className="muted">{s.agentType} · {status?.badge ?? 'unknown'}</span></div>
+              <div><Icon badge={status?.badge ?? 'unknown'} /> <strong>{s.label}</strong> <span className="muted">{s.agentType} · {badgeText(status?.badge ?? 'unknown')}</span></div>
               {status?.detail && <p className="fine">{status.detail}</p>}
               <button type="button" className="quiet" onClick={() => showAgentTerminal(s.id)}>Show {s.label} in Console</button></li>; })}</ul>}
           <div className="pane-buttons"><button type="button" className="quiet" onClick={() => showTab('workspaces')}>Choose another worktree in Projects</button></div>
@@ -1040,11 +1049,9 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       </div>
       <section className="panel about" aria-label="How this works" hidden={helperSection !== 'guide'}>
         <div className="section-heading"><h2>How this works</h2></div>
-        <p>AltCLI is a host-resident console for coding agents running in tmux panes. You can start CLIs yourself or explicitly preview and confirm profile launches when the host enables that feature. The console coordinates their turns.</p>
-        <p>The Agent selector above the terminals chooses both the terminal shown and the Control pane's recipient; it starts on a working agent. In <strong>Focus</strong> it then follows whichever agent starts working, for the terminal and Control alike; in <strong>Parallel</strong> all agent controls appear side by side on wide screens and stacked on phones, with separate drafts. Selecting a card activates its readiness check and clears the previous confirmation. Outside Plan, the <strong>Terminal / Control</strong> switch shows one or the other in the same frame, and an accepted command from Control switches back to the terminals. Plan setup addresses the whole group and keeps its own section. The worktree group's <strong>Agents</strong> toggle, beside its local <strong>Settings</strong> toggle, shows agent status. Local Settings remain available in Stage relay; they configure Plan and committed work. Every action has one readiness check beside it; while something holds the checkout (a controller run, an uncertain delivery or request, manual terminal input) the check lists each consequence and the action clears those holds before it runs. <strong>Control access</strong>, beside the worktree selector in Console, explains what holds this worktree and offers Take control, typing stops and recovery; nothing there is required first. The keyboard emoji reports active input connections and the shared automation hold. Each terminal has a <strong>Terminal / Display</strong> toggle: Terminal types in that pane and stays writable when you focus another; Display only watches, and toggling again resets a failed connection. Send delivers an instruction; After send can add one handoff commit, or a commit and one review by the named peer. Current changes snapshots work as it stands, and Committed review asks this agent to review a committed range. Every action names its recipients and needs a fresh readiness confirmation.</p>
-        <p>The server owns every run, validates and deduplicates correlated completions, and pauses on unknown background work. No effect in this page sends commands. A completed chain is not final task acceptance.</p>
-        <p>Viewing another worktree never changes a running relay. Pause a run before manual terminal takeover. Locking this view or disconnecting your phone does not interrupt workers.</p>
-        <p className="fine">Plan produces documents and an approval checkpoint; Implementation runs committed handoffs on a task branch. Integration branches are starting points only. The detailed design lives in the repository’s README, docs/WORKFLOWS.md and the ADRs.</p>
+        <p>Choose a worktree and agent in Console. <strong>Plan</strong> prepares a document for approval. In <strong>Implementation</strong>, confirm readiness and send an instruction or request a review.</p>
+        <p>On main or the default branch, <strong>Stage-relay review</strong> reviews uncommitted changes. You make the final commit. On a task branch, two peers can choose Stage relay or review a handoff commit.</p>
+        <p>Switching views never sends a command. If a run pauses, inspect the agents in <strong>Control access</strong> before continuing or taking control. Closing the browser leaves the workers running.</p>
       </section>
       </div>
       <div hidden={agentKind !== 'background'}>

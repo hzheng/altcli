@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { AttentionFeed, AttentionItem } from '../src/contracts/attention';
 import { BACKGROUND_LIMITS, type BackgroundView } from '../src/contracts/background';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { openAgents } from './ui';
+import { openAgents, resetPreferences } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 const MAIN = { branch: 'main', head: 'a'.repeat(40) };
@@ -24,6 +24,7 @@ function effects(page: Page) {
   return sent;
 }
 test.beforeEach(async ({ request }) => {
+  await resetPreferences(request);
   // Supported API operations only: end owned runs, then register the simulated main checkout's two agents.
   const current = await state(request);
   for (const run of current.runs.filter((r) => ['running', 'waiting', 'paused'].includes(r.status))) await post(request, 'runs', { runId: run.id, action: 'takeover', confirmReady: true });
@@ -49,10 +50,10 @@ test('a run paused on unknown background work becomes one Attention item; Mark s
   await unlock(page); const sent = effects(page);
   const discovery = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   const other = discovery.projects!.find(p => p.name === 'other')!;
-  await page.getByRole('combobox', { name: 'Switch project' }).selectOption(other.id);
+  await page.getByRole('combobox', { name: 'Switch worktree' }).selectOption(other.worktrees[0]!.id);
   await expect(page.locator('.context-bar')).toContainText('/demo/other');
   // The heading entry, on every tab, counts items not yet seen and opens the list.
-  const entry = page.locator('.page-heading').getByRole('button', { name: /^Attention · \d+ not seen$/ });
+  const entry = page.locator('.topbar').getByRole('button', { name: /^Attention · \d+ not seen$/ });
   await expect(entry).toBeVisible(); await entry.click();
   await expect(page.getByRole('navigation', { name: 'Agent kinds' }).getByRole('button', { name: /^Background assistant/ })).toHaveAttribute('aria-pressed', 'true');
   const list = page.getByRole('region', { name: 'Attention', exact: true });
@@ -70,7 +71,7 @@ test('a run paused on unknown background work becomes one Attention item; Mark s
   await expect(page.getByRole('region', { name: 'Control access', exact: true })).toBeVisible();
   await expect(page.locator('.access-scope')).toContainText('/demo/project');
   await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
-  await page.getByRole('combobox', { name: 'Switch project' }).selectOption(other.id);
+  await page.getByRole('combobox', { name: 'Switch worktree' }).selectOption(other.worktrees[0]!.id);
   await expect(page.getByRole('region', { name: 'Control access', exact: true })).toBeHidden();
   expect(sent).toEqual([]);
   expect((await state(request)).runs.find((r) => r.id === requestId)!.status).toBe('paused');

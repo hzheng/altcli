@@ -71,6 +71,9 @@ export type PlanCapture = { captured: CapturedPlanResult; error?: never } | { er
 export interface PlanTurn { identity: PlanIdentity; resultPath: string; captured?: CapturedPlanResult }
 export interface FrozenPlan {
   transitionId: string;
+  /** The Plan checkpoint command whose decision won. Absent on records frozen before it was kept; such a record cannot prove a
+   * repeated approval. */
+  checkpointCommandId?: string;
   authorizedAt: string;
   authority: 'human' | 'automatic' | 'background';
   backgroundAuthorization?: import('./background-actions.ts').BackgroundAuthorization;

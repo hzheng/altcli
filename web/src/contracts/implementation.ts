@@ -189,6 +189,7 @@ export interface CommitAssignment {
   /** Write the result object here, outside the checkout, before finishing the turn. */
   resultPath: string;
   instruction: string;
+  /** The frozen shared brief for a Plan-entered run, otherwise the start text. */
   task: string;
   findings: string | null;
   /** The human's relay note for the peer, on review turns of a handoff that carried one; null otherwise. */

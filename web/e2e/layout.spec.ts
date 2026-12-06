@@ -1,12 +1,13 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
-import type { WorkflowState } from '../src/contracts/workflow';
-import { observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface } from './ui';
+import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
+import { observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
 }
 test.beforeEach(async ({ request, page }) => {
+  await resetPreferences(request);
   await page.route('**/api/v1/implementation/preview', async (route) => {
     const input = route.request().postDataJSON();
     await route.fulfill({ json: { base: input.base ?? 'b'.repeat(40), baseSubject: 'Baseline change', head: input.head, since: input.base ? 'explicit' : 'task', commits: [{ sha: input.head, subject: 'Latest changes' }], candidates: [{ sha: input.base ?? 'b'.repeat(40), subject: 'Baseline change' }] } });
@@ -46,6 +47,7 @@ function mutations(page: Page) {
   });
   return sent;
 }
+// On main or the default branch the agent card's check is Ready to send: no committed implementation is offered there.
 test('a typed instruction explains the disabled Send and readiness enables it without claiming keyboard', async ({ page, request }, info) => {
   const group = await post(request, 'groups', { name: 'Send readiness hint', members: ['codex','claude'] });
   await openGroup(page, group);
@@ -55,28 +57,28 @@ test('a typed instruction explains the disabled Send and readiness enables it wi
   await expect(hint).toHaveCount(0);
   await draft.fill('Explain the change.'); await expect(send).toBeDisabled();
   await expect(hint).toContainText('Send Codex is disabled.');
-  await expect(hint).toContainText('Ready for implementation” above');
-  await expect(send).toHaveAccessibleDescription(/Ready for implementation” above/);
-  await expect(page.locator('.page-heading').getByRole('img', { name: 'Input: 0 active', exact: true })).toBeVisible();
+  await expect(hint).toContainText('Ready to send” above');
+  await expect(send).toHaveAccessibleDescription(/Ready to send” above/);
+  await expect(page.locator('.topbar').getByRole('img', { name: 'Input: 0 active', exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath('disabled-send-hint.png'), fullPage: true });
   await draft.fill('   '); await expect(hint).toHaveCount(0);
   await draft.fill('Explain the change.');
   // The check is beside the action; nothing in Control access is needed.
   await expect(hint.getByRole('button', { name: 'Go to Control access', exact: true })).toHaveCount(0);
-  const ready = actions.getByLabel('Ready for implementation', { exact: true });
+  const ready = actions.getByLabel('Ready to send', { exact: true });
   await expect(ready).toBeVisible(); await expect(ready).not.toBeChecked();
-  await expect(ready.locator('..')).toContainText('Ready for implementation'); // The name is visible, not just an accessibility label.
+  await expect(ready.locator('..')).toContainText('Ready to send'); // The name is visible, not just an accessibility label.
   await expect(send).toBeDisabled(); await expect(draft).toHaveValue('Explain the change.');
   await ready.check();
   await expect(send).toBeEnabled(); await expect(hint).toHaveCount(0); await expect(ready).toBeChecked();
   await expect(page.getByRole('region', { name: 'Control access', exact: true })).toBeHidden();
   await expect(draft).toHaveValue('Explain the change.');
-  await expect(page.locator('.page-heading').getByRole('img', { name: 'Input: 0 active', exact: true })).toBeVisible();
+  await expect(page.locator('.topbar').getByRole('img', { name: 'Input: 0 active', exact: true })).toBeVisible();
   expect(sent).toEqual([]);
 });
 test('worktree recovery sits beside its selector while the heading keeps host status', async ({ page }, info) => {
   await unlock(page);
-  const heading = page.locator('.page-heading'), context = page.locator('.context-bar');
+  const heading = page.locator('.topbar'), context = page.locator('.context-bar');
   const entry = context.getByRole('button', { name: /^Control access · / }), keyboard = heading.getByRole('img', { name: /^Input: / });
   await expect(entry).toBeVisible(); await expect(keyboard).toBeVisible();
   await expect(heading.getByRole('button', { name: /^Control access/ })).toHaveCount(0);
@@ -118,7 +120,7 @@ for (const mode of ['send', 'stage'] as const) test(`Parallel Control shows both
   if (mode === 'send') await taskBranch(page);
   await openGroup(page, group); await page.getByRole('button', { name: 'Parallel', exact: true }).click();
   if (mode === 'send') await openCard(page, 'Codex'); else await showSurface(page, 'Control');
-  const draft = (name: string) => page.getByLabel(`${mode === 'send' ? 'Instruction for' : 'Instruction to'} ${name}`, { exact: true });
+  const draft = (name: string) => page.getByLabel(`Instruction for ${name}`, { exact: true });
   const codex = draft('Codex'), claude = draft('Claude');
   await expect(codex).toBeVisible(); await expect(claude).toBeVisible();
   const a = (await codex.boundingBox())!, b = (await claude.boundingBox())!;
@@ -254,7 +256,7 @@ test('one control pane keeps per-target drafts; After send maps to a plain Send,
   await expect.poll(() => starts.length).toBe(3);
   expect(starts[2]).toMatchObject({ agentId: 'claude', workerId: 'claude', policy: 'worker_reviewer', kind: 'work', handoff: true, autoContinue: false });
 });
-test('on main After send offers only Nothing and Stage relay, even with a new branch prepared', async ({ page, request }) => {
+test('on main After send offers only Nothing and Stage relay, and the settings offer no implementation branch', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'From main', members: ['codex','claude'] });
   const starts: ImplementationStart[] = []; let sent = 0;
   await page.route('**/api/v1/implementation', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
@@ -274,7 +276,7 @@ test('on main After send offers only Nothing and Stage relay, even with a new br
   await after.selectOption('nothing'); await expect(ready).not.toBeChecked();
   await ready.check(); await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeEnabled();
   await toggle.click();
-  await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/from-send');
+  await expect(page.getByLabel('Implementation branch')).toHaveCount(0); await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage');
   await expect(after.locator('option')).toHaveText(['Nothing', 'Stage relay']);
   await ready.check(); await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect.poll(() => sent).toBe(1); expect(starts).toEqual([]);
@@ -345,14 +347,16 @@ test('drafts, choices and disclosures survive tab, layout, phase, section and wo
   await expect(page.getByLabel('New task branch')).toHaveValue('feature/draft');
   expect(sent).toEqual([]);
 });
-test('Lock forgets drafts and settings within the same document and revokes terminal connections', async ({ page, request }) => {
+test('Lock forgets drafts and page settings within the same document, keeps saved Collaboration settings, and revokes terminal connections', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Lock drafts', members: ['codex','claude'] });
+  await taskBranch(page); // the implementation-branch fields belong to a task branch
   const sent = mutations(page);
   await openGroup(page, group);
   await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/locked-away');
-  await page.getByLabel('Pause on a reviewer objection').check();
+  // Collaboration settings are saved for the project on the host, as one explicit write per change.
+  await page.getByLabel('Pause on a reviewer objection').check(); await expect.poll(() => sent).toEqual(['POST /api/v1/projects/preferences']);
   const codex = await openCard(page, 'Codex');
-  await codex.getByLabel('Instruction for Codex').fill('Secret draft'); await codex.getByLabel('After send').selectOption('stage_relay');
+  await codex.getByLabel('Instruction for Codex').fill('Secret draft'); await codex.getByLabel('After send').selectOption('commit');
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   // Unlock in the same document, without navigating or reloading: hooks that stay mounted must not keep the old values.
   await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
@@ -361,9 +365,77 @@ test('Lock forgets drafts and settings within the same document and revokes term
   const back = await openCard(page, 'Codex');
   await expect(back.getByLabel('Instruction for Codex')).toHaveValue(''); await expect(back.getByLabel('After send')).toHaveValue('nothing');
   await editSettings(page);
-  await expect(page.getByLabel('Implementation branch')).toHaveValue(''); await expect(page.getByLabel('New branch name')).toHaveCount(0);
-  await expect(page.getByLabel('Pause on a reviewer objection')).not.toBeChecked();
-  expect(sent).toEqual(['POST /api/v1/terminals/revoke']);
+  await expect(page.getByLabel('Implementation branch')).toHaveValue('stay'); await expect(page.getByLabel('New branch name')).toHaveCount(0);
+  await expect(page.getByLabel('Pause on a reviewer objection')).toBeChecked();
+  expect(sent).toEqual(['POST /api/v1/projects/preferences', 'POST /api/v1/terminals/revoke']);
+});
+test('Collaboration settings are saved for the project: reloads, Lock and another page show them, and a stale save conflicts', async ({ page, context, request }) => {
+  const group = await post(request, 'groups', { name: 'Saved settings', members: ['codex','claude'] });
+  const automatic = (p: Page) => p.getByLabel('Automatic collaboration after the initial review'), turns = (p: Page) => p.getByLabel('Maximum automatic implementation turns');
+  // A second page whose discovery stays at what it first showed, so its next save names an old revision.
+  const stale = await context.newPage(); let shown: unknown = null;
+  await stale.route('**/api/v1/workspaces', async (route) => { shown ??= await (await route.fetch()).json(); await route.fulfill({ json: shown }); });
+  await openGroup(stale, group); await editSettings(stale); await expect(automatic(stale)).toBeChecked();
+  await openGroup(page, group); await editSettings(page);
+  const sent = mutations(page);
+  await automatic(page).uncheck(); await turns(page).fill('7'); await turns(page).press('Enter');
+  await expect.poll(() => sent).toEqual(['POST /api/v1/projects/preferences', 'POST /api/v1/projects/preferences']);
+  // Manual Stage relay stops after one review and a paused run keeps the checkout.
+  await expect(page.getByRole('region', { name: 'Implementation settings' })).toContainText('One review, then stop · 7 turns');
+  await expect(page.getByRole('region', { name: 'Collaboration settings', exact: true })).toContainText('use Take control before starting another review');
+  await page.reload(); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
+  await editSettings(page); await expect(automatic(page)).not.toBeChecked(); await expect(turns(page)).toHaveValue('7');
+  await page.getByRole('button', { name: 'Lock', exact: true }).click(); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
+  await editSettings(page); await expect(automatic(page)).not.toBeChecked(); await expect(turns(page)).toHaveValue('7');
+  // The stale page's save is refused; it then shows the saved values instead of its own.
+  await turns(stale).fill('12'); await turns(stale).press('Enter');
+  await expect(stale.locator('.feedback[role="status"]:visible')).toContainText('changed in another window');
+  await stale.unroute('**/api/v1/workspaces');
+  await expect(turns(stale)).toHaveValue('7', { timeout: 10000 }); await expect(automatic(stale)).not.toBeChecked();
+  await stale.close();
+});
+test('a queued settings edit is checked against the revision it was made from and never overwrites a save made meanwhile', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Queued settings', members: ['codex','claude'] });
+  await openGroup(page, group); await editSettings(page);
+  const automatic = page.getByLabel('Automatic collaboration after the initial review'), turns = page.getByLabel('Maximum automatic implementation turns');
+  const project = async () => ((await (await request.get('/api/v1/workspaces', { headers })).json()) as WorkspaceDiscovery).projects!.find((p) => p.worktrees.some((w) => w.path === '/demo/project'))!;
+  // Hold this page's first save in flight; the next edit queues behind it, built on its unsaved values.
+  let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; }); const posted: unknown[] = [];
+  await page.route('**/api/v1/projects/preferences', async (route) => { posted.push(route.request().postDataJSON()); if (posted.length === 1) await held; await route.continue(); });
+  await automatic.uncheck(); await expect.poll(() => posted.length).toBe(1);
+  await turns.fill('7'); await turns.press('Enter');
+  // Another window saves meanwhile, and this page's discovery poll sees that newer revision before the held save returns.
+  const before = await project(), other = { ...DEFAULT_PREFERENCES, turnLimit: 33 };
+  expect((await request.post('/api/v1/projects/preferences', { headers, data: { projectId: before.id, expectedRevision: before.preferences?.revision ?? 0, plan: DEFAULT_PREFERENCES, implementation: other } })).ok()).toBe(true);
+  await page.waitForResponse((response) => response.url().endsWith('/api/v1/workspaces'));
+  release();
+  // The held save names its own revision and conflicts; the edit built on it is not sent. The other window's save stands.
+  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('changed in another window');
+  await expect(turns).toHaveValue('33', { timeout: 10000 }); await expect(automatic).toBeChecked();
+  expect(posted).toHaveLength(1);
+  expect((await project()).preferences).toMatchObject({ revision: (before.preferences?.revision ?? 0) + 1, implementation: other });
+});
+test('a settings save that finishes while the user is typing preserves the newer draft', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Settings draft', members: ['codex','claude'] });
+  await openGroup(page, group); await editSettings(page);
+  const turns = page.getByLabel('Maximum automatic implementation turns');
+  const preferences = '**/api/v1/projects/preferences';
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(preferences, async (route) => {
+    await reply;
+    await route.fulfill({ status: 409, json: { error: { code: 'PREFERENCES_CHANGED', message: 'Settings changed in another window.' } } });
+  }, { times: 1 });
+  await turns.fill('7');
+  try {
+    await Promise.all([page.waitForRequest(preferences), turns.press('Enter')]);
+    await turns.fill('12');
+  } finally { release(); }
+  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Settings changed in another window.');
+  await expect(turns).toHaveValue('12');
+  const [saved] = await Promise.all([page.waitForResponse(preferences), turns.press('Enter')]);
+  expect(saved.ok()).toBe(true);
+  expect((await saved.json()).implementation.turnLimit).toBe(12);
 });
 test('Settings shows the effective host configuration and the console preference; Helper holds the general explanation', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Tabs', members: ['codex','claude'] });
@@ -389,7 +461,7 @@ test('Settings shows the effective host configuration and the console preference
   await expect(host).not.toContainText('a'.repeat(64)); // the token never reaches the page
   await subtabs.getByRole('button', { name: 'Console preferences', exact: true }).click();
   const preferences = page.getByRole('region', { name: 'Console preferences' });
-  await expect(preferences.getByLabel('Staging fallback', { exact: true })).toHaveCount(0); // Stage relay is offered in Control on main, not as a preference
+  await expect(preferences.getByLabel('Staging fallback', { exact: true })).toHaveCount(0); // Stage relay is offered in the agent card on main, not as a preference
   // Settings keeps no profile editor: each kind's profiles live under Agents, which the preferences link to.
   await expect(preferences.getByRole('region', { name: 'Launch profiles' })).toHaveCount(0);
   await expect(preferences.getByRole('button', { name: /^Agents → / })).toHaveText(['Agents → Workspace agents → Profiles', 'Agents → Helper → Profiles', 'Agents → Background assistant → Profiles']);
@@ -404,10 +476,10 @@ test('Settings shows the effective host configuration and the console preference
   await expect(helper.getByRole('button')).toHaveText(['Chat', 'Session', 'Profiles', 'Evidence', 'Guide']);
   await expect(helper.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await helper.getByRole('button', { name: 'Guide', exact: true }).click();
-  await expect(page.getByRole('region', { name: 'How this works' })).toContainText('No effect in this page sends commands');
+  await expect(page.getByRole('region', { name: 'How this works' })).toContainText('Switching views never sends a command');
   await expect(page.getByRole('button', { name: /^Control access/ })).toHaveCount(0);
   await sections.getByRole('button', { name: 'Console', exact: true }).click(); await showSurface(page, 'Control');
-  await expect(page.getByRole('region', { name: 'Stage relay', exact: true })).toBeVisible(); // main's default Control action
+  await expect(page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeVisible(); // main's Stage relay action in the card
 });
 test('Stay unlocked is an explicit preference: reopening skips the token, Lock forgets it, a refused token is dropped', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Stay unlocked', members: ['codex','claude'] });
@@ -484,18 +556,18 @@ test('terminal captures are taller, grow with the window, and stand apart from s
   await openGroup(page, group);
   const height = (name: string) => page.getByLabel(`${name} output`).evaluate((el) => el.clientHeight);
   const background = (element: Locator) => element.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const stage = page.locator('.terminal-stage');
-  await expect(stage.getByRole('heading', { name: /^Native terminals/ })).toBeVisible(); // the e2e hosts enable ALTCLI_ENABLE_TERMINAL
-  await expect(stage.getByRole('navigation', { name: 'Agent' })).toBeVisible();
+  const stage = page.locator('.terminal-stage'), agents = page.locator('.workbench-toolbar').getByRole('navigation', { name: 'Agent' });
+  await expect(stage.getByRole('heading', { name: 'Terminals', exact: true })).toHaveCount(1); // named for assistive technology; the toolbar above carries the controls
+  await expect(agents).toBeVisible();
   // Guards only: the watch, command and settings surfaces differ; exact colours are a design choice.
   expect(await background(stage)).not.toBe(await background(page.getByRole('region', { name: 'Implementation settings' })));
   for (const name of ['Codex', 'Claude']) {
-    await stage.getByRole('navigation', { name: 'Agent' }).getByRole('button', { name, exact: true }).click(); await showSurface(page, 'Terminal');
+    await agents.getByRole('button', { name, exact: true }).click(); await showSurface(page, 'Terminal');
     await page.getByRole('region',{name:`${name} terminal`,exact:true}).getByRole('button',{name:'Captured text',exact:true}).click();
     expect(await height(name), `${name} capture at 1440×900`).toBeGreaterThanOrEqual(252);
     const actions = await openCard(page, name);
     expect(await background(page.getByLabel(`${name} output`))).not.toBe(await background(actions));
-    await expect(actions.locator('.zone-label')).toHaveText(`⌨️ Command · Send to ${name}`);
+    await expect(actions.locator('.zone-label')).toHaveCount(0); // the card's heading names its agent
   }
   await showSurface(page, 'Terminal'); const parallel = await height('Codex');
   await page.getByRole('button', { name: 'Focus', exact: true }).click();
@@ -522,7 +594,7 @@ test('terminal tool help starts at its control and stays inside the pane', async
     expect(bubble.x + bubble.width, `${name} bubble fits the pane`).toBeLessThanOrEqual(card.x + card.width);
   }
 });
-test('Plan setup sits below the terminal stage, behind a command divider', async ({ page, request }, info) => {
+test('Plan setup sits below the terminal stage as the command zone', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'The Plan screenshot is taken on a desktop window.');
   await page.setViewportSize({ width: 1440, height: 900 });
   const group = await post(request, 'groups', { name: 'Plan divider', members: ['codex','claude'] });
@@ -534,17 +606,15 @@ test('Plan setup sits below the terminal stage, behind a command divider', async
   expect(await setup.evaluate((el) => ({
     outside: !el.closest('.terminal-stage'),
     after: !!(document.querySelector('.terminal-stage')!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
-    divider: !!el.previousElementSibling?.matches('.command-divider[aria-hidden="true"]'),
     zone: el.classList.contains('command-zone'),
-  }))).toEqual({ outside: true, after: true, divider: true, zone: true });
+  }))).toEqual({ outside: true, after: true, zone: true });
   await page.screenshot({ path: info.outputPath('console-plan-1440x900.png') });
 });
 test('the settings row wraps inside its panel at intermediate widths, with the Settings toggle reachable', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'Intermediate widths are resized from the desktop project.');
-  const group = await post(request, 'groups', { name: 'Narrow desktop', members: ['codex','claude'] });
-  // On the integration branch with no implementation branch chosen, the row also carries its warning badge once Send options is chosen.
+  // One agent on the integration branch: Stage relay needs two, so with no implementation branch chosen the row carries its warning badge.
+  const group = await post(request, 'groups', { name: 'Narrow desktop', members: ['codex'] });
   await openGroup(page, group); await showSurface(page, 'Control');
-  await page.getByRole('group', { name: 'Relay mode' }).getByRole('button', { name: 'Send options', exact: true }).click();
   const settings = page.getByRole('region', { name: 'Implementation settings' });
   await expect(settings).toContainText('Choose the implementation branch in settings.');
   for (const width of [1100, 900, 800, 761]) {
@@ -652,15 +722,15 @@ test('Agents sits left of local Settings, including Stage relay, and lists this 
   await openGroup(page, group);
   const sections = page.getByRole('navigation', { name: 'Sections' });
   await expect(sections.getByRole('button')).toHaveText(['Console', 'Projects', 'Agents', 'Settings']);
-  const path = page.locator('.context-project > .mono');
+  const path = page.locator('.context-line .path');
   await expect(path).toHaveText('~/project'); await expect(path).toHaveAttribute('title', '/demo/project');
   const sent = mutations(page), local = page.getByRole('region', { name: 'Implementation settings', exact: true });
   const toggle = local.getByRole('button', { name: 'Agents', exact: true }), settings = local.getByRole('button', { name: 'Settings', exact: true });
   await expect(local.locator('.row-toggles button')).toHaveText(['▸ Agents', '▸ Settings']);
   expect((await toggle.boundingBox())!.x).toBeLessThan((await settings.boundingBox())!.x);
-  // Stage relay used to hide the local Settings toggle entirely.
-  await expect(local).toContainText('Stage relay:'); await settings.click();
-  await expect(page.getByLabel('Implementation branch')).toBeVisible();
+  // On main the settings are Stage relay's: the summary names it and the editor offers its continuation and turn limit only.
+  await expect(local).toContainText('Stage relay on main'); await settings.click();
+  await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage'); await expect(page.getByLabel('Implementation branch')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Collaboration settings', exact: true })).toBeVisible();
   await settings.click();
   await expect(page.getByRole('heading', { name: 'Agents in this checkout' })).toHaveCount(0);

@@ -2,7 +2,7 @@ import type { BranchConsent, CollaborationPolicy, ImplementationStart, Standalon
 import type { StartInput } from "../contracts/workflow.ts";
 
 /** One click in an agent card. The card names the action explicitly instead of inferring it from kind and handoff. */
-export type PaneAction = "send" | "send_stage_relay" | "send_commit" | "send_commit_relay" | "commit" | "commit_relay" | "relay";
+export type PaneAction = "send" | "send_stage_relay" | "stage_review" | "send_commit" | "send_commit_relay" | "commit" | "commit_relay" | "relay";
 /** What happens after the card's agent finishes a sent instruction. */
 export type AfterSend = "nothing" | "stage_relay" | "commit" | "commit_relay";
 export const sendAction = (after: AfterSend): PaneAction => after === "stage_relay" ? "send_stage_relay" : after === "commit" ? "send_commit" : after === "commit_relay" ? "send_commit_relay" : "send";
@@ -17,7 +17,7 @@ export interface PaneRequestInput {
   agentId: string;
   policy: CollaborationPolicy;
   workerId?: string;
-  /** The instruction for a Send, or the review context for a clean review; empty for a snapshot. */
+  /** The instruction for a Send, or the review context for a review; empty for a snapshot. */
   text: string;
   /** The human's note for the peer when a relay is involved; delivered with the peer's review assignment. */
   reviewNote?: string;
@@ -43,6 +43,10 @@ export function paneRequest(input: PaneRequestInput): PaneRequest {
   const attachments = IMAGE_ACTIONS.includes(action) && input.attachments?.length ? { attachments: input.attachments } : {};
   if (action === "send") return { path: "instructions", body: { requestId, groupId, groupRevision, registrations, agentId, text, policy, ...worker, ...attachments, replaceDraft: true, confirmReady: true } };
   if (action === "send_stage_relay") return { path: "commands", body: { requestId, agentId, pairId: groupId, kind: "instruction", text, handoff: true,
+    stage: { branch: input.branch.branch!, head: input.branch.head }, autoContinue: input.automatic, turnLimit: input.turnLimit,
+    registrations, replaceDraft: true, confirmReady: true } };
+  // A Stage relay review of this checkout's uncommitted changes, with optional context: the same branch-bound staging contract.
+  if (action === "stage_review") return { path: "commands", body: { requestId, agentId, pairId: groupId, kind: "relay", ...(text ? { text } : {}), handoff: false,
     stage: { branch: input.branch.branch!, head: input.branch.head }, autoContinue: input.automatic, turnLimit: input.turnLimit,
     registrations, replaceDraft: true, confirmReady: true } };
   const kind = action === "send_commit" || action === "send_commit_relay" ? "work" : action === "relay" ? "review" : "commit";

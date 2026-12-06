@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { GitChange, Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
-import { observationTransport, expandWorktree, editSettings, expand, handOff, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl } from './ui';
+import { observationTransport, expandWorktree, editSettings, expand, handOff, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 
 /** UI fixture for a validated proposal held by input elsewhere; actual publication and checkpoint checks live in implementation.test.ts. */
@@ -116,6 +116,7 @@ async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
 }
 test.beforeEach(async ({ request, page }) => {
+  await resetPreferences(request);
   await page.route('**/api/v1/implementation/preview', async (route) => {
     const input = route.request().postDataJSON();
     await route.fulfill({ json: { base: input.base ?? 'b'.repeat(40), baseSubject: 'Baseline change', head: input.head, since: input.base ? 'explicit' : 'recipient', commits: [{ sha: input.head, subject: 'Latest changes' }], candidates: [{ sha: input.base ?? 'b'.repeat(40), subject: 'Baseline change' }] } });
@@ -277,8 +278,7 @@ test('a log-only derived range has a disabled reason but recent commits can stil
   await page.route('**/api/v1/implementation/preview', async (route) => {
     await route.fulfill({ status: 409, json: { error: { message: 'This range contains no project proposal to review.' } } });
   });
-  await openGroup(page, group);
-  await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/review');
+  await taskBranch(page); await openGroup(page, group); // Committed review belongs to task branches
   const claude = await openCard(page, 'Claude'); await expand(claude, 'Committed review');
   await (await readiness(page)).check();
   const relay = claude.getByRole('button', { name: 'Relay Claude', exact: true });
@@ -323,6 +323,14 @@ async function openGroup(page: Page, group: Group) {
   await page.getByRole('button', { name: `Project ${group.repository.split('/').pop()}`, exact: true }).click();
   await expandWorktree(page, group.repository.split('/').pop()!); await page.getByRole('button', { name: `Open ${group.cwd!.split('/').pop()}`, exact: true }).click();
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true }).click();
+}
+/** A clean task branch, where committed work and Committed review apply and Stage relay does not. */
+async function taskBranch(page: Page) {
+  await page.route('**/api/v1/workspaces', async (route) => {
+    const response = await route.fetch(); const data = await response.json();
+    for (const workspace of data.workspaces) Object.assign(workspace.git, { branch: 'task/current', integration: false, stageRelay: { eligible: false, reason: 'A task branch uses committed handoffs.' }, taskBase: 'b'.repeat(40) });
+    await route.fulfill({ json: data });
+  });
 }
 async function snapshotAvailable(page: Page, task = true) {
   await page.route('**/api/v1/workspaces', async (route) => {
@@ -441,13 +449,14 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`${policy} relay
 });
 test('an integration branch is a starting point only: no continue option, and the task-branch path is explained', async ({ page, request }) => {
   await snapshotAvailable(page, false);
-  const group = await post(request, 'groups', { name: 'On main', members: ['codex', 'claude'] }); let payload: ImplementationStart | null = null;
+  // A one-agent group: Stage relay needs two, so the committed-work settings (and their integration-branch guidance) apply.
+  const group = await post(request, 'groups', { name: 'On main', members: ['codex'] }); let payload: ImplementationStart | null = null;
   await page.route('**/api/v1/implementation', async (route) => { payload = route.request().postDataJSON(); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group); await editSettings(page);
   const picker = page.getByLabel('Implementation branch', { exact: true });
   await expect(picker).toHaveValue(''); await expect(picker.locator('option[value="stay"]')).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Implementation settings' })).toContainText('main is an integration branch');
-  await expect(page.getByRole('region', { name: 'Implementation settings' })).toContainText('separate squash merge or pull request');
+  await expect(page.locator('#implementation-settings-editor')).toContainText('main is an integration branch');
+  await expect(page.locator('#implementation-settings-editor')).toContainText('separate squash merge or pull request');
   const codex = await openCard(page, 'Codex');
   await expect(codex.getByLabel('After send').locator('option')).toHaveText(['Nothing', 'Stage relay']);
   await picker.selectOption('new'); await page.getByLabel('New branch name').fill('task/from-main');
@@ -548,7 +557,7 @@ test('a changed branch tip invalidates the displayed readiness confirmation', as
   await page.route('**/api/v1/workspaces', async (route) => { const response = await route.fetch(); const data = await response.json();
     for (const workspace of data.workspaces) workspace.git.head = head;
     await route.fulfill({ json: data }); });
-  await openGroup(page, group); await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/tip-check');
+  await openGroup(page, group);
   const codex = await openCard(page, 'Codex'); await codex.getByLabel('Instruction for Codex').fill('Check the tip.');
   const ready = (await readiness(page)); const send = codex.getByRole('button', { name: 'Send Codex', exact: true });
   await ready.check(); await expect(send).toBeEnabled(); head = 'b'.repeat(40);
@@ -596,7 +605,7 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
     await expect(files).toContainText('new <script>.txt'); await expect(files).toContainText('old name.ts → new name.ts');
     await expect(warning.locator('script')).toHaveCount(0);
     await expect(warning).toContainText('Creating a branch alone does not make the checkout clean');
-    await expect(warning).toContainText('choose a Review baseline and use Relay'); await expect(warning).toContainText('use Stage relay in Implementation');
+    await expect(warning).toContainText('choose a Review baseline and use Relay'); await expect(warning).toContainText('After send → Stage relay');
   } else await expect(warning).toHaveCount(0);
   await expect(page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true })).toBeEnabled();
   await expect(page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implementation', exact: true })).toBeEnabled();
@@ -628,13 +637,13 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
   await ready.check(); await start.click(); await expect.poll(() => starts).toBe(1);
   dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
   if (phase === 'Plan') await expect(warning).toBeVisible(); else await expect(warning).toHaveCount(0);
-  // On main, Implementation's Control offers Stage relay directly: no Settings detour.
+  // On main, Implementation's one card offers Stage relay directly: no mode switch and no Settings detour.
   task = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
   await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implementation', exact: true }).click(); await showSurface(page, 'Control');
-  await page.getByRole('group', { name: 'Relay mode' }).getByRole('button', { name: 'Stage relay', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Relay mode' })).toHaveCount(0);
   await expect((await readiness(page, 'Ready to send'))).toBeEnabled(); expect(starts).toBe(1);
-  // Stage relay offers a separate composer for each agent in the shared Control frame.
-  await expect(page.getByRole('region', { name: 'Stage relay', exact: true }).locator('.stage-actions')).toHaveCount(2);
+  // Each agent's card in the shared Control frame offers its own Stage-relay review.
+  await expect(page.getByRole('region', { name: 'Control', exact: true }).getByRole('button', { name: /^Stage-relay review by / })).toHaveCount(2);
 });
 test('failed Git recheck blocks cached clean consent until a successful read and fresh confirmation', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Read failure', members: ['codex', 'claude'] }); let failure = false;
@@ -642,7 +651,7 @@ test('failed Git recheck blocks cached clean consent until a successful read and
     if (failure) await route.fulfill({ status: 503, json: { error: { message: 'Workspace inspection unavailable' } } });
     else await route.continue();
   });
-  await openGroup(page, group); await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/read-failure');
+  await openGroup(page, group);
   const codex = await openCard(page, 'Codex'); await codex.getByLabel('Instruction for Codex').fill('Wait for reliable Git state.');
   const ready = (await readiness(page)); await ready.check(); failure = true;
   await page.getByRole('button', { name: 'Recheck', exact: true }).click();
@@ -658,8 +667,8 @@ for (const automatic of [false, true]) test(`After send offers Stage relay on ma
   await page.route('**/api/v1/commands', async route => { starts.push(route.request().postDataJSON()); await route.continue(); });
   await page.route('**/api/v1/implementation', async route => { committed++; await route.abort(); });
   await openGroup(page, group);
-  await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new');
-  await page.getByLabel('New branch name').fill('task/not-created-by-stage');
+  // On main the settings are Stage relay's: no implementation branch can be prepared, only continuation and the turn limit.
+  await editSettings(page); await expect(page.getByLabel('Implementation branch')).toHaveCount(0);
   await page.getByLabel('Automatic collaboration after the initial review').setChecked(automatic);
   await page.getByLabel('Maximum automatic implementation turns').fill('7');
   const codex = await openCard(page, 'Codex'); const after = codex.getByLabel('After send');
@@ -675,7 +684,8 @@ for (const automatic of [false, true]) test(`After send offers Stage relay on ma
   await expect(send).toHaveAttribute('title', /accepted changes are staged/);
   await expect(codex).toContainText('main at aaaaaaa');
   expect(starts).toEqual([]); await page.screenshot({ path: info.outputPath('stage-after-send.png'), fullPage: true });
-  await send.click(); await expect.poll(() => starts.length).toBe(1);
+  const [response] = await Promise.all([page.waitForResponse('**/api/v1/commands'), send.click()]);
+  expect(response.ok()).toBe(true); expect(starts).toHaveLength(1);
   expect(starts[0]).toMatchObject({ agentId: 'codex', pairId: group.id, kind: 'instruction', text: 'Fix the main checkout without committing.',
     handoff: true, autoContinue: automatic, turnLimit: 7, stage: { branch: 'main', head: 'a'.repeat(40) }, confirmReady: true });
   expect(starts[0]).not.toHaveProperty('branch'); expect(starts[0]).not.toHaveProperty('keyboardSettlement'); expect(committed).toBe(0);
@@ -705,6 +715,8 @@ test('task peers explicitly choose Stage relay for one run, then return to Commi
   await expect(card.getByLabel('After send')).toHaveValue('nothing');
   await (await readiness(page)).check();
   await modes.getByRole('button', { name: 'Stage relay' }).click();
+  await expect(card.getByLabel('After send')).toHaveValue('stage_relay');
+  await expect(card.getByText('Committed review', { exact: true })).toHaveCount(0);
   const ready = await readiness(page, 'Ready to send');
   await expect(ready).not.toBeChecked();
   const review = page.getByRole('button', { name: 'Stage-relay review by Codex ↗' });
@@ -747,7 +759,7 @@ test('After send follows the checked-out default branch and preserves Stage rela
   await codex.getByLabel('Instruction for Codex').fill('Make the requested change.');
   await after.selectOption('commit_relay'); const ready = await readiness(page); await ready.check();
   branch = 'develop'; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
-  await expect(page.locator('.context-bar')).toContainText('Branch develop');
+  await expect(page.getByRole('combobox', { name: 'Switch worktree' }).locator('option:checked')).toContainText('develop');
   await openCard(page, 'Codex');
   await expect(after.locator('option')).toHaveText(['Nothing', 'Stage relay']); await expect(after).toHaveValue('nothing'); await expect(ready).not.toBeChecked();
   await after.selectOption('stage_relay'); const send = codex.getByRole('button', { name: 'Send Codex & stage-relay to Claude', exact: true });
@@ -755,9 +767,9 @@ test('After send follows the checked-out default branch and preserves Stage rela
   enabled = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
   await expect(send).toBeDisabled(); await expect(codex.getByRole('status')).toContainText('Stage relay is disabled on this host');
   enabled = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expect(ready).not.toBeChecked();
-  await editSettings(page); await page.getByLabel('Collaboration', { exact: true }).selectOption('worker_reviewer');
-  await ready.check(); await expect(send).toBeDisabled(); await expect(codex.getByRole('status')).toContainText('Choose Peer relay in settings');
-  await page.getByLabel('Collaboration', { exact: true }).selectOption('peer');
+  // Stage relay is the only relay on the default branch: the Collaboration field names it and offers no other policy.
+  await editSettings(page); await expect(page.getByLabel('Collaboration', { exact: true })).toBeDisabled(); await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage');
+  await expect(page.getByLabel('Implementation branch')).toHaveCount(0); await expect(page.getByLabel('Pause on a reviewer objection')).toHaveCount(0);
   await page.getByLabel('Maximum automatic implementation turns').fill('201');
   await ready.check(); await expect(send).toBeDisabled(); await expect(codex.getByRole('status')).toContainText('1 to 200');
   await page.getByLabel('Maximum automatic implementation turns').fill('7'); await expect(ready).not.toBeChecked();
@@ -765,11 +777,31 @@ test('After send follows the checked-out default branch and preserves Stage rela
   expect(starts[0]).toMatchObject({ kind: 'instruction', handoff: true, stage: { branch: 'develop', head: 'c'.repeat(40) }, turnLimit: 7 });
   // Leaving the default branch drops a saved Stage choice, as reaching it drops a commit choice, and committed review returns.
   branch = 'task/current'; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
-  await expect(page.locator('.context-bar')).toContainText('Branch task/current'); await openCard(page, 'Codex');
+  await expect(page.getByRole('combobox', { name: 'Switch worktree' }).locator('option:checked')).toContainText('task/current'); await openCard(page, 'Codex');
   await expect(after.locator('option')).toHaveText(['Nothing', 'Commit', 'Commit & relay']); await expect(after).toHaveValue('nothing');
   await expect(codex.getByText('Committed review', { exact: true })).toBeVisible();
 });
 
+test('Stage-relay review in the card sends the staging review with optional context; ⌘/Ctrl+Enter sends only what the button could', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Card review', members: ['codex', 'claude'] });
+  const starts: Record<string, unknown>[] = []; const sent: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/commands', async route => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
+  await page.route('**/api/v1/instructions', async route => { sent.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
+  await openGroup(page, group);
+  // Stage relay's continuation and turn limit are the saved Collaboration settings.
+  await editSettings(page); const turns = page.getByLabel('Maximum automatic implementation turns'); await turns.fill('9'); await turns.press('Enter');
+  const codex = await openCard(page, 'Codex'); const draft = codex.getByLabel('Instruction for Codex');
+  await draft.fill('Focus on the retry path.');
+  await draft.press('ControlOrMeta+Enter'); await page.waitForTimeout(300); expect(sent).toEqual([]); expect(starts).toEqual([]);
+  const ready = await readiness(page, 'Ready to send'); await ready.check();
+  await codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  expect(starts[0]).toEqual({ requestId: expect.any(String), agentId: 'codex', pairId: group.id, kind: 'relay', text: 'Focus on the retry path.', handoff: false,
+    stage: { branch: 'main', head: 'a'.repeat(40) }, autoContinue: true, turnLimit: 9, registrations: expect.any(Object), replaceDraft: true, confirmReady: true });
+  await backToControl(page); await expect(draft).toHaveValue(''); // the review consumed its context
+  await draft.fill('Explain only.'); await ready.check(); await draft.press('ControlOrMeta+Enter');
+  await expect.poll(() => sent.length).toBe(1); expect(sent[0]).toMatchObject({ agentId: 'codex', text: 'Explain only.' }); expect(starts).toHaveLength(1);
+});
 test('Stage relay after Send requires two selected agents on main', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'One agent on main', members: ['codex'] });
   await openGroup(page, group); const codex = await openCard(page, 'Codex');
@@ -865,7 +897,8 @@ test('an active plain Send may dirty the checkout without displaying a clean-che
   await expect(update.getByRole('button', { name: 'Send update to Codex' })).toBeDisabled();
   await expect(update.getByLabel('After send')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('send-in-progress.png'), fullPage: true });
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  // The owned run sets the phase; the next-run phase switch returns once nothing owns the checkout.
+  await expect(page.getByRole('group', { name: 'Phase' })).toHaveCount(0); await expect(page.getByRole('group', { name: 'Controller run' })).toContainText('STANDALONE');
   await expect(page.getByRole('region', { name: 'Uncommitted changes', exact: true })).toHaveCount(0);
 });
 
@@ -948,7 +981,10 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`dirty Commit sn
   // With an instruction the button does that work first; only an empty instruction hands the changes off as they stand.
   await codex.getByLabel('Instruction for Codex').fill('Implement retry support later.');
   await expect(codex.getByRole('button', { name: 'Send & commit Codex', exact: true })).toBeVisible();
-  await handOff(codex, 'commit_relay'); await (await readiness(page)).check();
+  await handOff(codex, 'commit_relay');
+  // The loaded range is part of what readiness confirms; confirming before it arrives would be revoked.
+  await expect(codex.getByText(/^Relay Claude: 1 commit plus current changes after /)).toBeVisible();
+  await (await readiness(page)).check();
   await expect(page.getByRole('region', { name: 'Uncommitted changes', exact: true })).toHaveCount(0);
   await expect(codex.getByRole('button', { name: 'Commit current changes & relay Claude', exact: true })).toBeEnabled();
   await handOff(codex, 'commit'); await (await readiness(page)).check();

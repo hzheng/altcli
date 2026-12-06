@@ -41,7 +41,7 @@ branch**. Commit relay remains the workflow for task branches.
 | Binding | The run records that branch and commit. The server rereads them before **every** delivery (the first turn, relay continuations, objection corrections) and at each completion, before it schedules a successor or releases ownership. Any change pauses the run and keeps ownership. Nothing is sent, and the run never switches workflows. |
 | Older runs | A staging run without a binding predates this change. It records its correlated completion but never dispatches another turn; it is held for inspection and takeover. Upgrading requires a restart, which already pauses active runs. |
 | Host setting | `ALTCLI_ENABLE_LEGACY_RELAY` keeps its name; absent now means enabled. An explicit `false`, which older templates wrote, keeps new starts off, and the Console and Host configuration name the variable. A request ID that already exists returns its recorded result. |
-| Console | On an eligible checkout with a two-member group, Implementation's Control offers **Relay mode: Stage relay** (the default) or **Send options** with branch-specific After send choices. Committed handoffs need a task branch. The Settings preference is gone. Actions are named **Send [agent] & stage-relay to [peer]** and **Stage-relay review by [agent]**; the exact copy remains open. |
+| Console | On an eligible checkout with a two-member group, Implementation's Control offers **Relay mode: Stage relay** (the default) or **Send options** with branch-specific After send choices. Committed handoffs need a task branch. The Settings preference is gone. Actions are named **Send [agent] & stage-relay to [peer]** and **Stage-relay review by [agent]**; the exact copy remains open. The December 2026 UI follow-up below replaces this Relay mode and Send options layout. |
 | Final commit | Always a separate human action, or an explicit plain Send instruction. The controller never commits, and a finished chain is not permission to publish. Squash into a checkout owned by a Stage relay run is refused, as for any owned checkout. |
 
 The frozen protocol is untouched: the `review-handoff` skill, its four `RELAY-OUTCOME` values,
@@ -57,6 +57,18 @@ as the separate staging composer. It requires two peers, uses the displayed
 automatic-continuation preference and turn limit, and keeps the existing objection
 handling. Committed branch setup, journal and review-range settings do not apply.
 It cannot use the committed workflow's automatic native-keyboard handoff.
+
+December 2026 UI follow-up: each agent's card is the composer on every branch.
+On `main` or the recorded default it shows Stage relay directly. On a task branch
+two peers can switch from **Commit relay** to **Stage relay** for one run. An
+accepted start returns the task composer to **Commit relay**. The Stage controls
+offer **After send → Stage relay** and **Stage-relay review by [agent]** with optional
+review context. The readiness check reads **Ready to send**. While Stage relay applies,
+the **Collaboration** setting is fixed to **Stage relay**, and the project's saved
+Implementation settings supply automatic continuation and the turn limit.
+**Committed review** appears in Commit relay on eligible clean task branches.
+Request bodies, the branch/HEAD binding, the Stage action names and the frozen
+protocol are unchanged.
 
 ### Contextual pane actions (September 21, 2026)
 

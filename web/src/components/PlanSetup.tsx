@@ -9,6 +9,7 @@ import { isSha, type RunSettings } from './RunSettings';
 import { Acknowledgement, overrideKey, type Override } from './Holds';
 import { imagesBlocker, imagesKey } from '../client/attachments';
 import { AttachImageButton, AttachmentTray, IMAGE_LIMIT_NOTE, pasteImages, useImageTray } from './AttachmentTray';
+import { HelpTip } from './Hint';
 
 /** The last gate before Start Plan; its check is beside the button. */
 const NOT_READY = 'Check Ready for planning above. Changing the brief, a setting or the checkout clears an earlier confirmation.';
@@ -99,8 +100,8 @@ export function PlanSetup(p: {
     });
   }
   return <section className="composer implementation command-zone" aria-label="Plan setup">
-    <div className="section-heading"><h2>Plan</h2><span className="badge">PLAN DOCUMENTS · NO CODE EDITS</span></div>
-    <p className="muted">Each planner drafts independently, one at a time. Then refine one shared plan. Coding starts only after the separate approval and branch gates.</p>
+    <div className="section-heading"><h2>Plan</h2><span className="badge">DOCUMENTS ONLY</span></div>
+    <p className="muted">Each planner drafts on its own, then you refine one shared plan. Coding waits for approval and branch gates. <HelpTip label="About Plan" help="Plan documents are kept in AltCLI’s data directory, not in this checkout. No branch is created during Plan. Output permissions are cooperative and validated, not native CLI sandbox isolation. Initial peer drafts stay out of assignments until the complete-roster barrier. Opening this phase or changing a setting does not send work." /></p>
     {!p.blockedReason && git && !git.clean && <section className="notice workspace-changes" aria-label="Uncommitted changes">
       <h3>Plan needs a clean checkout</h3>
       <p>Resolve conflicts, then commit the intended changes on your task branch. Creating a branch alone does not make the checkout clean.</p>
@@ -111,14 +112,13 @@ export function PlanSetup(p: {
       {git.changeCount > git.changes.length && <p>Showing {git.changes.length} of {git.changeCount} changed paths. Inspect the full list locally with <code>git status</code>.</p>}
       <p>Plain Send can continue without a handoff commit. Commit snapshots the current changes without finishing pending requests. Then choose a Review baseline and use Relay in Implementation to request peer review.</p>
       <p>Keep unrelated work separate, or prepare another clean worktree yourself. Staged and unstaged changes may be different tasks; AltCLI will not combine, stage, commit, stash or discard them.</p>
-      {p.git?.stageRelay?.eligible && p.state.legacyEnabled && members.length === 2 && <p>To keep changes uncommitted on <span className="mono">{p.git.branch}</span>, use <strong>Stage relay</strong> in Implementation for supervised two-agent review.</p>}
+      {p.git?.stageRelay?.eligible && p.state.legacyEnabled && members.length === 2 && <p>To keep changes uncommitted on <span className="mono">{p.git.branch}</span>, use Implementation with <strong>After send → Stage relay</strong> or <strong>Stage-relay review</strong> for supervised two-agent review.</p>}
     </section>}
     {!group ? <p>Select at least one agent in Projects to start.</p> : members.length > 2 ? <p className="notice" role="status">Your group has {members.length} agents. Plan and Implementation currently execute with one or two agents; larger-group execution is not enabled yet. Your selection is saved. Choose one or two members to start a run.</p> : <>
-      <p className="fine">Plan documents are kept in AltCLI’s data directory, not in this checkout. No branch is created during Plan. Output permissions are cooperative and validated, not native CLI sandbox isolation.</p>
       <label htmlFor={briefId}>Shared task brief</label><textarea id={briefId} rows={3} value={text} disabled={p.busy} maxLength={1900} onChange={(e) => setText(e.target.value)}
         onPaste={(e) => { pasteImages(e, attachImages); }} />
       <div className="attach-row"><AttachImageButton label="Attach image to brief" className="quiet" disabled={p.busy} onFiles={attachImages} />
-        <small>Every planner and the approved implementation receive the brief’s images. {IMAGE_LIMIT_NOTE} Request changes stays text-only; a different image set needs a new Plan.</small></div>
+        <small>Images go to every planner and the approved implementation.</small><HelpTip label="Brief image limits" help={`${IMAGE_LIMIT_NOTE} Request changes stays text-only; a different image set needs a new Plan.`} /></div>
       <AttachmentTray label="Images for the shared brief" tray={images} onMessage={setImageNotice} />
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
       <div role="group" aria-label="Readiness for Plan">
@@ -129,7 +129,6 @@ export function PlanSetup(p: {
       <div className="register-actions"><button type="button" className="primary" title={`${reason ? `${reason} ` : ''}Start document-only planning.`} aria-describedby={reason ? reasonId : undefined} disabled={disabled || !ready || !text.trim()} onClick={() => void start()}>Start Plan</button></div>
       {startError && <p className="notice error" role="alert">{startError}</p>}
       {reason && <p className="fine" role="status" id={reasonId}>{reason}</p>}
-      <p className="fine">Opening this phase or changing a setting does not send work. Initial peer drafts stay out of assignments until the complete-roster barrier.</p>
     </>}
   </section>;
 }

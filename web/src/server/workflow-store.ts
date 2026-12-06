@@ -517,7 +517,7 @@ export class WorkflowStore {
       if (authority === 'automatic' && (run.restoredCheckpoint || !run.autoContinue || plan.request.requireApproval || !planAgreed(plan))) throw new AppError('APPROVAL_REQUIRED', 'This transition is not preauthorized.', 409);
       if (!planAgreed(plan) && !input.overrideReason?.trim()) throw new AppError('PLAN_DISAGREEMENT', 'Explicitly acknowledge the missing endorsements or objections before overriding plan judgment.', 409);
       if (authority !== 'human' && run.automaticTurns >= run.turnLimit) throw new AppError('TURN_LIMIT', 'Automatic turn budget reached before Implementation.', 409);
-      plan.frozen = { transitionId: implementation.request.requestId, authorizedAt: now(), authority, overrideReason: input.overrideReason ?? null,
+      plan.frozen = { transitionId: implementation.request.requestId, checkpointCommandId: input.expectedCommandId, authorizedAt: now(), authority, overrideReason: input.overrideReason ?? null,
         ...(delegated ? { backgroundAuthorization: delegated } : {}),
         epoch: plan.epoch, briefRevision: plan.briefRevision, policyRevision: plan.policyRevision, rosterRevision: plan.group.revision, baseline: plan.request.baseline.head,
         brief: plan.brief, planningGroup: plan.group, planners: plan.participants,

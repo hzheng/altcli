@@ -24,7 +24,7 @@ import { listDirectory } from './directories.ts';
 import { FinishCoordinator, tmuxFinishHost } from './finish.ts';
 import { messageOf } from '../core/errors.ts';
 import type { PlanCapture, PlanDecision, PlanningAssignment, PlanStart } from '../contracts/planning.ts';
-import { newPlanning, planAgreed } from './planning-state.ts';
+import { newPlanning, planAgreed, repeatsApproval, sameConsent } from './planning-state.ts';
 import { assertPlanArtifacts, assertPlanBaseline, capturePlanResult, planRoot } from './planning-documents.ts';
 import { ProjectCatalog, type SessionRenames } from './projects.ts';
 import { installedInside } from './cli-install.ts';
@@ -1122,24 +1122,38 @@ export class ControlPlane {
     if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
     const run = this.workflow.run(input.runId); const plan = run?.planning;
     if (!run || !plan) throw new AppError('NOT_FOUND', 'Planning run not found.', 404);
+    // Only an exact repeat of the decision that won is acknowledged; any other decision conflicts and leaves that record intact.
     if (run.implementation) {
-      const frozen = plan.frozen;
-      if (input.action === 'approve' && frozen?.plan.revision === input.expectedRevision && frozen.plan.hash === input.expectedHash && frozen.briefRevision === input.expectedBriefRevision && frozen.policyRevision === input.expectedPolicyRevision) return;
-      throw new AppError('PLAN_CHANGED', 'This run already entered Implementation.', 409);
+      if (this.repeatsFrozenApproval(input, authority)) return;
+      throw new AppError('PLAN_CHANGED', 'This run already entered Implementation with a different or unverifiable decision. Inspect the run.', 409);
     }
     if (run.status !== 'waiting' || !plan.current) throw new AppError('PLAN_BOUNDARY', 'Wait for a captured plan and a settled planning boundary.', 409);
-    await this.validateMembers(plan.participants, plan.cwd);
-    await assertPlanBaseline(plan); await assertPlanArtifacts(plan);
-    if (input.action === 'changes') { this.workflow.requestPlanChanges(input); await this.pump(run.id); return; }
-    const branch = input.branch ?? plan.request.implementation.branch;
-    if (!branch) throw new AppError('BRANCH_REQUIRED', 'The plan is ready. Confirm the Implementation branch separately before continuing.', 409);
-    if (branch.branch !== plan.request.baseline.branch || branch.head !== plan.request.baseline.head) throw new AppError('BRANCH_CHANGED', 'The branch choice must match the unchanged planning baseline.', 409);
-    const nextId = randomUUID();
-    const implInput: ImplementationStart = { ...plan.request.implementation, branch, requestId: nextId, kind: 'work', text: plan.request.text,
-      autoContinue: plan.request.implementation.policy !== 'solo' && run.autoContinue, turnLimit: run.turnLimit, confirmReady: true };
-    const { implementation } = await this.prepareImplementation(implInput);
-    const turn = this.workflow.beginImplementation(input, implementation, authority);
+    let turn: Execution;
+    // A concurrent identical decision may freeze the plan during any step below, and its branch setup then fails this caller's own
+    // baseline or branch checks. An exact repeat is acknowledged without a second setup or dispatch; anything else keeps its refusal.
+    try {
+      await this.validateMembers(plan.participants, plan.cwd);
+      await assertPlanBaseline(plan); await assertPlanArtifacts(plan);
+      if (input.action === 'changes') { this.workflow.requestPlanChanges(input); await this.pump(run.id); return; }
+      // A supplied branch fills consent deferred at Start; it never replaces consent recorded there.
+      if (input.branch && plan.request.implementation.branch && !sameConsent(input.branch, plan.request.implementation.branch))
+        throw new AppError('BRANCH_CHANGED', 'Branch consent was recorded at Start; an approval cannot replace it.', 409);
+      const branch = input.branch ?? plan.request.implementation.branch;
+      if (!branch) throw new AppError('BRANCH_REQUIRED', 'The plan is ready. Confirm the Implementation branch separately before continuing.', 409);
+      if (branch.branch !== plan.request.baseline.branch || branch.head !== plan.request.baseline.head) throw new AppError('BRANCH_CHANGED', 'The branch choice must match the unchanged planning baseline.', 409);
+      const nextId = randomUUID();
+      const implInput: ImplementationStart = { ...plan.request.implementation, branch, requestId: nextId, kind: 'work', text: plan.request.text,
+        autoContinue: plan.request.implementation.policy !== 'solo' && run.autoContinue, turnLimit: run.turnLimit, confirmReady: true };
+      const { implementation } = await this.prepareImplementation(implInput);
+      turn = this.workflow.beginImplementation(input, implementation, authority);
+    } catch (error) { if (this.repeatsFrozenApproval(input, authority)) return; throw error; }
     await this.setupImplementation(turn.runId); await this.pump(turn.runId);
+  }
+  /** Whether the run entered Implementation through exactly this decision, with the authority `beginImplementation` would record. */
+  private repeatsFrozenApproval(input: PlanDecision, authority: 'human' | 'automatic'): boolean {
+    const run = this.workflow.run(input.runId); const plan = run?.planning;
+    const effective = backgroundAuthorization()?.decision === 'policy' ? 'background' : authority;
+    return !!run?.implementation && !!plan?.frozen && repeatsApproval(plan.frozen, input, plan.request.implementation.branch, effective);
   }
   /** Exactly one caller can claim a planned turn; browsers never create continuation commands. */
   private async pump(runId: string): Promise<void> {
@@ -1196,7 +1210,8 @@ export class ControlPlane {
           if (run.implementation.logPath) await assertLogPath(run.repository, run.implementation.logPath);
           if (run.planning) await assertPlanArtifacts(run.planning);
           const assignment: CommitAssignment = { identity: turn.implementation.identity, branch: run.implementation.branch, cwd: run.implementation.cwd,
-            root: run.repository, logPath: run.implementation.logPath, resultPath: turn.implementation.resultPath, instruction: turn.input.text!, task: run.implementation.request.text ?? (run.implementation.request.kind === 'commit' ? 'Review the current changes; no claim of task completion.' : 'Review the explicitly assigned committed candidate.'), findings: run.implementation.findings,
+            // A Plan-entered run carries the approved shared brief, including every requested change; the Start text stays history.
+            root: run.repository, logPath: run.implementation.logPath, resultPath: turn.implementation.resultPath, instruction: turn.input.text!, task: run.planning?.frozen?.brief ?? run.implementation.request.text ?? (run.implementation.request.kind === 'commit' ? 'Review the current changes; no claim of task completion.' : 'Review the explicitly assigned committed candidate.'), findings: run.implementation.findings,
             note: turn.agentId !== run.implementation.request.agentId ? run.implementation.request.reviewNote ?? null : null,
             participant: { agentType: participant.agentType, label: participant.label }, ...(turn.implementation.identity.turn === 1 && run.implementation.request.kind === 'commit' ? { commitOnly: true as const } : {}), ...(initialWorktreeFingerprint ? { initialWorktreeFingerprint } : {}), ...(run.planning?.frozen ? { frozenPlan: run.planning.frozen } : {}),
             ...(run.attachments ? { attachments: run.attachments } : {}) };

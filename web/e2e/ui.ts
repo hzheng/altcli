@@ -1,8 +1,15 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import type { WorkspaceDiscovery } from '../src/contracts/workflow';
 /** Opens a disclosure by its summary text unless it is already open; a remembered open state must not be toggled closed. */
 export async function expand(scope: Page | Locator, summary: string | RegExp) {
   const toggle = scope.locator('summary').filter({ hasText: summary }).first();
   if (!await toggle.evaluate((element) => (element.parentElement as HTMLDetailsElement).open)) await toggle.click();
+}
+/** Chooses a worktree in the Console's one worktree selector by its directory (each option's title). Navigation only. */
+export async function chooseWorktree(page: Page, path: string) {
+  const select = page.getByRole('combobox', { name: 'Switch worktree' });
+  const value = await select.locator(`option[title="${path}"]`).first().getAttribute('value');
+  await select.selectOption(value!);
 }
 /** Opens a worktree's controls while preserving an already expanded card and its form state. */
 export async function expandWorktree(page: Page, name: string) {
@@ -15,24 +22,15 @@ export async function expandAgents(page: Page, name: string) {
   const card = page.getByRole('list', { name: 'Available worktrees' }).getByRole('listitem').filter({ has: page.getByLabel(`Worktree ${name}`, { exact: true }) });
   await card.getByRole('tab', { name: 'Agents', exact: true }).click();
 }
-/** Open the ordinary agent cards if Control is showing the separate Stage relay composer. */
-async function commitRelay(page: Page) {
-  const commit = page.getByRole('group', { name: 'Relay mode', includeHidden: true }).getByRole('button', { name: /^(Send options|Commit relay)$/, includeHidden: true });
-  // Membership updates can remove this optional control; read presence and state in the same DOM snapshot.
-  if (!await commit.evaluateAll(buttons => buttons.some(button => button.getAttribute('aria-pressed') === 'false'))) return;
-  await showSurface(page, 'Control'); await commit.click();
-}
 /** Opens the next run's settings editor for the phase on screen unless it is already open. */
 export async function editSettings(page: Page) {
-  await commitRelay(page);
   const toggle = page.getByRole('region', { name: /^(Implementation|Plan) settings$/ }).getByRole('button', { name: 'Settings', exact: true });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
 }
-/** Selects an agent, whom the single Control pane then addresses, and outside Plan switches the frame to Control. On main or the
- * default branch, where Control starts on Stage relay, it chooses Send options so the agent's actions are shown. This revokes readiness. */
+/** Selects an agent, whom the single Control pane then addresses, and outside Plan switches the frame to Control. This revokes readiness. */
 export async function openCard(page: Page, name: string) {
   await page.getByRole('navigation', { name: 'Agent' }).getByRole('button', { name, exact: true }).click();
-  await showSurface(page, 'Control'); await commitRelay(page);
+  await showSurface(page, 'Control');
   return page.getByRole('region', { name: `Actions for ${name}`, exact: true });
 }
 /** Outside Plan, shows the terminals or Control in the shared frame; in Plan there is no switch and both stay shown. */
@@ -63,10 +61,12 @@ export async function openAccess(page: Page) {
   return page.getByRole('region', { name: 'Control access', exact: true });
 }
 /** The readiness check for the action on screen: beside the selected card's actions in Control, which this shows. The same check
- * acknowledges every hold the action overrides. */
-export async function readiness(page: Page, label = 'Ready for implementation') {
+ * acknowledges every hold the action overrides. By default the agent card's check: Ready to send on main or the default branch, where no
+ * committed implementation is offered, and Ready for implementation elsewhere. */
+export async function readiness(page: Page, label?: string) {
   await showSurface(page, 'Control');
-  return page.getByRole('region', { name: 'Control', exact: true }).getByRole('checkbox', { name: label, exact: true });
+  const control = page.getByRole('region', { name: 'Control', exact: true });
+  return label ? control.getByRole('checkbox', { name: label, exact: true }) : control.getByRole('checkbox', { name: /^Ready (for implementation|to send)$/ });
 }
 /** Takes control in Control access: one confirmation that lists its steps, then those steps in order. */
 export async function takeControl(page: Page) {
@@ -76,8 +76,25 @@ export async function takeControl(page: Page) {
 }
 /** An agent's pane by attribute, so a pane hidden by Focus or the phone layout can still be asserted on. */
 export const pane = (page: Page, name: string) => page.locator(`article[aria-label="${name} pane"]`);
-/** Opens Control access, where the controller's run card, pause and takeover live; its entry always summarizes who holds control. */
-export const openController = openAccess;
+/** Opens Control access (takeover, recovery, the last run) and, while a run owns the checkout, the Run panel with its details and
+ * decisions; the run's status and next step stay in the toolbar. A run that just started appears with the next state poll. */
+export async function openController(page: Page) {
+  const access = await openAccess(page);
+  const details = page.getByRole('button', { name: 'Run details', exact: true });
+  await details.waitFor({ timeout: 3000 }).catch(() => {});
+  if (await details.count() && await details.getAttribute('aria-expanded') !== 'true') await details.click();
+  return access;
+}
+/** Saved Collaboration settings persist on the host across tests; each test starts from the defaults. */
+export const DEFAULT_PREFERENCES = { automatic: true, turnLimit: 20, pauseOnObjection: false, trackLog: false, logPath: 'RELAY-LOG.jsonl' };
+export async function resetPreferences(request: APIRequestContext) {
+  const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
+  const discovery = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
+  for (const project of discovery.projects ?? []) if (project.preferences) {
+    const response = await request.post('/api/v1/projects/preferences', { headers, data: { projectId: project.id, expectedRevision: project.preferences.revision, plan: DEFAULT_PREFERENCES, implementation: DEFAULT_PREFERENCES } });
+    expect(response.ok()).toBe(true);
+  }
+}
 /** Chooses the After-send follow-up in a card with the instruction left empty, so the primary button becomes the hand-off of the
  * current changes as they stand (Commit current changes …). */
 export async function handOff(card: Locator, mode: 'commit' | 'commit_relay') {

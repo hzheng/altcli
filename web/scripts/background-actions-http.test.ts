@@ -136,6 +136,7 @@ const ownerRoutes: Record<string, string[]> = {
   'planning/decision': ['POST'],
   'planning': ['POST'],
   'projects': ['POST'],
+  'projects/preferences': ['POST'],
   'projects/settings': ['POST'],
   'projects/worktrees/discard/finish': ['POST'],
   'projects/worktrees/discard/preview': ['POST'],

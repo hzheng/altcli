@@ -21,6 +21,14 @@ test("Stage relay uses the existing branch-bound staging contract without commit
   expect(parseStart(stage.body)).toEqual(stage.body);
   expect(request("send_stage_relay", { automatic: false }).body).toMatchObject({ handoff: true, autoContinue: false });
 });
+test("Stage-relay review starts a review of uncommitted changes with optional context and no images", () => {
+  const registrations = { codex: "22222222-2222-4222-8222-222222222222", claude: "33333333-3333-4333-8333-333333333333" };
+  const review = request("stage_review", { agentId: "claude", text: "  ", branch: { branch: "main", head: base.branch.head }, registrations, attachments: ["image-1"], automatic: false, turnLimit: 7 });
+  expect(review).toEqual({ path: "commands", body: { requestId: base.requestId, agentId: "claude", pairId: "g", kind: "relay", handoff: false,
+    stage: { branch: "main", head: base.branch.head }, autoContinue: false, turnLimit: 7, registrations, replaceDraft: true, confirmReady: true } });
+  expect(parseStart(review.body)).toEqual(review.body);
+  expect(request("stage_review", { branch: { branch: "main", head: base.branch.head }, registrations }).body).toMatchObject({ kind: "relay", text: "Do the task.", handoff: false });
+});
 test("new work never carries a review baseline; snapshot relay and review do", () => {
   for (const action of ["send_commit", "send_commit_relay"] as const) expect(request(action).body).not.toHaveProperty("reviewBase");
   expect(request("commit").body).not.toHaveProperty("reviewBase");

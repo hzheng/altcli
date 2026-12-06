@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { backToControl, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface } from './ui';
+import { backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
 const headers={Authorization:`Bearer ${'a'.repeat(64)}`};
 async function state(request:APIRequestContext):Promise<WorkflowState>{return (await request.get('/api/v1/state',{headers})).json();}
 async function post(request:APIRequestContext,path:string,data:unknown){const r=await request.post(`/api/v1/${path}`,{headers,data});expect(r.ok(),await r.text()).toBe(true);return r.json();}
@@ -37,7 +37,7 @@ async function chooseKeyboard(page:Page,name:string) {
 }
 async function takeKeyboard(page:Page,name='Codex') {await chooseKeyboard(page,name);await expect(badge(page.getByRole('region',{name:`${name} terminal`,exact:true}),'Typing enabled')).toBeVisible();}
 async function expectKeyboard(page:Page,_name:string) {
-  await expect(page.locator('.page-heading').getByRole('img',{name:'Input: 1 active · automation held',exact:true})).toBeVisible();
+  await expect(page.locator('.topbar').getByRole('img',{name:'Input: 1 active · automation held',exact:true})).toBeVisible();
 }
 /** A terminal card's state. Typing and plain viewing are shown by the mode toggle alone; other states by a status badge. */
 const badge=(card:Locator,name:string)=>name==='Typing enabled'||name==='Observing'
@@ -49,6 +49,7 @@ async function openKeyboard(page:Page) {
   await expect(badge(card,'Typing enabled')).toBeVisible();await expectKeyboard(page,'Codex');return card;
 }
 test.beforeEach(async({request})=>{
+  await resetPreferences(request);
   await stopFixtureRuns(request);
   await reconcileFixtureKeyboard(request);
   await post(request,'workspaces/reset',{repository:'/demo/project',confirmReady:true});await post(request,'sessions',{paneId:'%0',label:'Codex'});await post(request,'sessions',{paneId:'%1',label:'Claude'});
@@ -63,7 +64,7 @@ test('a worktree hold stays visible in status but does not enter another workspa
     await page.getByRole('button',{name:'Project other',exact:true}).click();await expandWorktree(page,'other');
     await page.getByRole('button',{name:'Open other',exact:true}).click();
     await expect(page.locator('.context-bar')).toContainText('/demo/other');
-    await expect(page.locator('.page-heading').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
+    await expect(page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
     await takeKeyboard(page,'Other Codex');
     await expect.poll(async()=>((await state(request)).manualSessions??[]).length).toBe(2);
     await chooseKeyboard(page,'Nobody (observe only)');
@@ -77,7 +78,7 @@ test('a worktree hold stays visible in status but does not enter another workspa
 });
 test('terminal status is informational; focus and keys in Display admit nothing, and the Terminal toggle starts a writer',async({page,request},info)=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  const status=page.locator('.page-heading').getByRole('img',{name:'Input: 0 active',exact:true});
+  const status=page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true});
   await expect(status).toBeVisible();await status.click();expect((await state(request)).manualSessions??[]).toHaveLength(0);
   const terminal=page.getByRole('region',{name:'Codex terminal',exact:true}),toggle=terminal.getByRole('button',{name:'Terminal mode',exact:true});
   await expect(terminal.getByRole('textbox',{name:'Codex terminal input'})).toHaveCount(0);
@@ -304,7 +305,7 @@ test('Clear context lists this checkout’s typing, stops and reconciles it, the
   await expect(receipt).toBeVisible();await expect(badge(card,'Typing enabled')).toHaveCount(0);
   await expect.poll(async()=>((await state(request)).manualSessions??[]).length).toBe(0);
   // The refreshed view no longer lists any hold; the receipt of this click stays.
-  await expect(page.locator('.page-heading').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
+  await expect(page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
   await expect(receipt).toBeVisible();expect(await sent()).toBe(before+1);
 });
 test('a copy-mode peer stays visible and blocks automated input without discarding the draft',async({page})=>{
@@ -347,7 +348,8 @@ for(const phase of ['implementation','planning'] as const)for(const mode of ['in
   } else {
     await openCard(page,'Codex');await control.getByLabel('Instruction for Codex').fill('Keep readiness tied to pane state.');await control.getByRole('region',{name:'Actions for Codex',exact:true}).getByLabel('After send').selectOption('nothing');
   }
-  const ready=await readiness(page,`Ready for ${phase}`);
+  // On main the agent card's check is Ready to send.
+  const ready=await readiness(page,phase==='planning'?'Ready for planning':'Ready to send');
   const send=control.getByRole('button',{name:phase==='planning'?'Start Plan':'Send Codex',exact:true});
   await ready.check();await expect(send).toBeEnabled();
   let blocked=true;
@@ -706,7 +708,7 @@ for(const leave of ['Lock','another workspace'] as const)for(const purpose of ['
     await update.getByRole('button',{name:purpose==='update'?'Send update to Codex':'Send answer',exact:true}).click();
     await expect.poll(()=>reconcileStatus,{message:'Manual input must reconcile before leaving the pending composer'}).toBe(200);
     if(leave==='Lock'){await page.getByRole('button',{name:'Lock',exact:true}).click();await expect(page.getByRole('button',{name:'Open console'})).toBeVisible();}
-    else {await page.getByRole('combobox',{name:'Switch project'}).selectOption({label:'other'});await expect(update).toHaveCount(0);}
+    else {await chooseWorktree(page,'/demo/other');await expect(update).toHaveCount(0);}
     release();
     // The acknowledged decision on manual input stands; only the pending input is dropped.
     await expect.poll(async()=>((await state(request)).manualSessions??[]).length).toBe(0);await page.waitForTimeout(500);
@@ -819,7 +821,7 @@ test('Helper → Profiles saves the model as the only launchable profile Chat pr
     const parts=page.getByRole('navigation',{name:'Helper sections'});
     await expect(parts.getByRole('button')).toHaveText(['Chat','Session','Profiles','Evidence','Guide']);
     await expect(parts.getByRole('button',{name:'Chat',exact:true})).toHaveAttribute('aria-pressed','true');
-    await expect(page.locator('.page-heading').getByRole('button',{name:/^Control access/})).toHaveCount(0);
+    await expect(page.locator('.topbar').getByRole('button',{name:/^Control access/})).toHaveCount(0);
     // Without a profile, Chat leads to Profiles.
     const start=page.getByRole('region',{name:'Start Helper'});
     await expect(start.getByText('No profile can launch Helper yet',{exact:false})).toBeVisible();
@@ -860,7 +862,7 @@ test('Helper → Profiles saves the model as the only launchable profile Chat pr
     await page.getByRole('region',{name:'Helper session'}).getByRole('button',{name:'Start one in Chat'}).click();await expect(select).toHaveValue(saved.id);
     await parts.getByRole('button',{name:'Evidence',exact:true}).click();await expect(page.getByRole('heading',{name:'Evidence, not another prompt'})).toBeVisible();
     await expect(page.getByRole('button',{name:'Inspect runs',exact:true})).toBeVisible();
-    await expect(page.locator('.page-heading').getByRole('button',{name:/^Control access/})).toHaveCount(0);
+    await expect(page.locator('.topbar').getByRole('button',{name:/^Control access/})).toHaveCount(0);
     // With a profile, Chat still links to Profiles.
     await parts.getByRole('button',{name:'Chat',exact:true}).click();
     await start.getByRole('button',{name:'Profiles',exact:true}).first().click();
@@ -1122,7 +1124,7 @@ for(const delayed of ['response','writer frame'] as const)test(`the Terminal tog
   else await page.routeWebSocket('**/api/v1/terminals/socket',socket=>{const server=socket.connectToServer();server.onMessage(async message=>{const frame=JSON.parse(String(message));if(frame.type==='keyboard'&&frame.writer){arrived();await gate;}socket.send(message);});});
   try {
     await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-    await page.getByRole('combobox',{name:'Switch project'}).selectOption({label:'project'});
+    await chooseWorktree(page,'/demo/project');
     const terminal=page.getByRole('region',{name:'Codex terminal',exact:true});
     await terminal.getByRole('button',{name:'Terminal mode',exact:true}).click();await captured;
     // Keys before the writer is ready reach nothing: xterm stays read-only until both the response and the writer frame arrive.
@@ -1134,7 +1136,7 @@ for(const delayed of ['response','writer frame'] as const)test(`the Terminal tog
 });
 test('Display mode offers no paste or soft keys and admits nothing; in Terminal mode a soft key types',async({page,request})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-    await page.getByRole('combobox',{name:'Switch project'}).selectOption({label:'project'});
+    await chooseWorktree(page,'/demo/project');
   const terminal=page.getByRole('region',{name:'Codex terminal',exact:true});await expect(badge(terminal,'Observing')).toBeVisible();
   await expect(terminal.getByRole('button',{name:'Paste text',exact:true})).toHaveCount(0);await expect(terminal.getByRole('button',{name:'↑',exact:true})).toHaveCount(0);
   const textarea=terminal.locator('.xterm-helper-textarea');
@@ -1158,7 +1160,7 @@ test('with mouse reporting, a click in Display grants nothing and a click in Ter
     socket.onMessage(message=>{const f=JSON.parse(String(message));if(f.type==='processed')f.processedBytes-=extra.get(f.generation)??0;server.send(JSON.stringify(f));});
   });
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-    await page.getByRole('combobox',{name:'Switch project'}).selectOption({label:'project'});
+    await chooseWorktree(page,'/demo/project');
   const card=page.getByRole('region',{name:'Codex terminal',exact:true}),surface=card.locator('.xterm-screen');
   await expect(badge(card,'Observing')).toBeVisible();await surface.click({position:{x:20,y:20}});await surface.click({position:{x:20,y:20}});
   await page.waitForTimeout(300);expect((await state(request)).manualSessions??[]).toEqual([]);

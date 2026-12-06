@@ -34,6 +34,8 @@ paths:
     post: {"operationId":"addProject","description":"Explicit canonical repository entry. Input must be enabled; no Git or tmux mutation.","responses":{"200":{"description":"Recorded result; never task readiness or acceptance","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProjectRecord"}}}},"409":{"description":"Changed, held or uncertain; inspect before proceeding","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"path":{"type":"string"},"expected":{"$ref":"#/components/schemas/ExpectedCheckout"}},"required":["path"],"additionalProperties":false}}}}}
   /api/v1/projects/settings:
     post: {"operationId":"configureRepository","description":"ADR-0024: explicitly confirm a repository's base checkout (any non-bare checkout of it, on any branch), existing local integration branch and default agent profiles. Compare-and-set on the settings revision; refused while a setup, launch or Finish branch operation owns the repository. Metadata only: no Git, tmux or checkout change.","responses":{"200":{"description":"The registered repository with its confirmed settings","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ProjectRecord"}}}},"403":{"description":"Host input is disabled","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},"409":{"description":"Changed, held, not this repository, or not a local branch; reload and confirm again","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/RepositorySettingsInput"}}}}}
+  /api/v1/projects/preferences:
+    post: {"operationId":"saveCollaborationPreferences","description":"Save a project's Collaboration settings (automatic continuation, turn limit, pause on objection, tracked journal) per phase as defaults for its next runs. Compare-and-set on the revision; never changes a run, which keeps the values its start carried. Metadata only: no Git, tmux or checkout change.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CollaborationPreferencesInput"}}}},"responses":{"200":{"description":"The saved preferences with the next revision","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CollaborationPreferences"}}}},"400":{"description":"Invalid settings","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},"403":{"description":"Host input disabled","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}},"409":{"description":"Unknown project, or the settings changed in another window","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/directories:
     post: {"operationId": "listDirectory", "description": "Read-only, bounded listing of one host directory (immediate folders only) plus Git's classification of that directory, for choosing a project's starting checkout. Creates and changes nothing.", "responses": {"200": {"description": "Recorded result; never task readiness or acceptance", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DirectoryListing"}}}}, "409": {"description": "Changed, held or uncertain; inspect before proceeding", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiError"}}}}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"path": {"type": "string", "description": "Absolute; defaults to the host home directory."}, "hidden": {"type": "boolean"}}, "additionalProperties": false}}}}}
   /api/v1/projects/worktrees/finish/preview:
@@ -139,7 +141,7 @@ paths:
   /api/v1/planning:
     post: {"operationId":"startPlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanStart"}}}},"responses":{"200":{"description":"Planning delivery recorded; not plan completion","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CommandRecord"}}}},"409":{"description":"Planning readiness, ignore, ownership or identity conflict","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/planning/decision:
-    post: {"operationId":"decidePlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanDecision"}}}},"responses":{"200":{"description":"Exact-version decision recorded; no duplicate transition","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Ok"}}}},"409":{"description":"Stale version, missing consent, unsafe state or unauthorized override","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
+    post: {"operationId":"decidePlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanDecision"}}}},"responses":{"200":{"description":"Exact-version decision recorded, or an exact repeat of the decision that won (same checkpoint, version, branch consent, override reason and authority) acknowledged without a second transition","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Ok"}}}},"409":{"description":"Stale version, missing consent, a supplied branch that differs from consent recorded at Start, a different or unverifiable decision on a run already in Implementation, unsafe state or unauthorized override","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/instructions:
     post:
       operationId: sendStandaloneInstruction
@@ -1921,6 +1923,38 @@ components:
           description: Recorded task workspaces, active, pending and retired.
           items:
             $ref: '#/components/schemas/ManagedWorkspace'
+        preferences: {$ref: '#/components/schemas/CollaborationPreferences'}
+    PhasePreferences:
+      type: object
+      description: Defaults for the next run of one phase. A start still sends, and its run freezes, its own values.
+      additionalProperties: false
+      required: [automatic, turnLimit, pauseOnObjection, trackLog, logPath]
+      properties:
+        automatic: {type: boolean}
+        turnLimit: {type: integer, minimum: 1, maximum: 200}
+        pauseOnObjection: {type: boolean}
+        trackLog: {type: boolean}
+        logPath: {type: string, maxLength: 200, description: Relative path of the tracked relay log; used only when trackLog is true.}
+    CollaborationPreferences:
+      type: object
+      description: A project's saved Collaboration settings, absent until the first save.
+      additionalProperties: false
+      required: [projectId, revision, plan, implementation, updatedAt]
+      properties:
+        projectId: {type: string}
+        revision: {type: integer, minimum: 1}
+        plan: {$ref: '#/components/schemas/PhasePreferences'}
+        implementation: {$ref: '#/components/schemas/PhasePreferences'}
+        updatedAt: {type: string, format: date-time}
+    CollaborationPreferencesInput:
+      type: object
+      additionalProperties: false
+      required: [projectId, expectedRevision, plan, implementation]
+      properties:
+        projectId: {type: string}
+        expectedRevision: {type: integer, minimum: 0, description: The revision the editor showed; 0 before the first save.}
+        plan: {$ref: '#/components/schemas/PhasePreferences'}
+        implementation: {$ref: '#/components/schemas/PhasePreferences'}
     ProjectWorktree:
       type: object
       required: [id, path, branch, head, main, identity, error]
@@ -3244,6 +3278,7 @@ components:
       type: object
       properties:
         transitionId: {"type":"string","format":"uuid"}
+        checkpointCommandId: {"type":"string","format":"uuid","description":"The Plan checkpoint command whose decision won. Absent on older records, which cannot prove a repeated approval."}
         authorizedAt: {"type":"string","format":"date-time"}
         authority: {"enum":["human","automatic","background"]}
         backgroundAuthorization: {"$ref":"#/components/schemas/BackgroundAuthorization"}

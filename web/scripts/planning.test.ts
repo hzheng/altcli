@@ -19,7 +19,7 @@ import { assertIdentity } from '../src/core/policy.ts';
 import type { SessionRegistration } from '../src/contracts/api.ts';
 import { consumePlan, newPlanning, planAgreed } from '../src/server/planning-state.ts';
 import { parsePlan, parsePlanDecision } from '../src/core/planning-validation.ts';
-import type { Group } from '../src/contracts/implementation.ts';
+import type { CommitAssignment, Group } from '../src/contracts/implementation.ts';
 import type { LaunchBatch } from '../src/contracts/launches.ts';
 import type { PlanDecision, PlanResult, PlanStart, PlanningAssignment } from '../src/contracts/planning.ts';
 import type { HookEvent, ManagedSession } from '../src/contracts/workflow.ts';
@@ -402,6 +402,103 @@ test('request changes creates a shared brief revision; stale approval is refused
   publish(revise, '# Plan v2\nRecovery included.\n'); await complete(revise);
   await assert.rejects(plane.decidePlan(old), /changed/); assert.equal(run(input.requestId).planning!.current!.revision, 2); assert.equal(sent.length, 2);
   await plane.decidePlan(decision(input.requestId)); assert.equal(sent.length, 3);
+});
+const commitAssignment = (id: string) => JSON.parse(readFileSync(join(plane.workflow.assignmentDirectory, `${id}.json`), 'utf8')) as CommitAssignment;
+test('every implementation turn of a Plan-entered run receives the frozen revised brief as its task', async () => {
+  const input = request(); await plane.submitPlan(input); await finishPlan(input.requestId);
+  // Longer than one composer message: the accumulated brief reaches assignments through the frozen record, not a start request.
+  const change = `Include failure recovery for every import path. ${'Keep this recovery requirement verbatim. '.repeat(60)}`;
+  await plane.decidePlan({ ...decision(input.requestId), action: 'changes', agentId: 'codex', text: change });
+  await finishPlan(input.requestId); assert.equal(run(input.requestId).status, 'waiting');
+  await plane.decidePlan(decision(input.requestId));
+  const frozen = run(input.requestId).planning!.frozen!; assert.ok(frozen.brief.includes(change)); assert.equal(frozen.briefRevision, 2);
+  const worker = run(input.requestId).currentCommandId;
+  assert.equal(commitAssignment(worker).task, frozen.brief); assert.equal(run(input.requestId).implementation!.request.text, input.text);
+  const { identity, resultPath } = plane.workflow.execution(worker)!.implementation!;
+  appendFileSync(join(root, 'app.txt'), 'implementation\n');
+  writeFileSync(resultPath, JSON.stringify({ ...identity, model: 'unknown', decision: null, reason: null, needsHuman: false, summary: 'Code proposal', checks: [] }));
+  git('add', 'app.txt'); git('commit', '-m', 'implementation proposal'); await complete(worker);
+  const reviewer = run(input.requestId).currentCommandId; assert.notEqual(reviewer, worker);
+  assert.equal(plane.workflow.execution(reviewer)!.implementation!.identity.action, 'review_and_improve');
+  assert.equal(commitAssignment(reviewer).task, frozen.brief); assert.deepEqual(commitAssignment(reviewer).frozenPlan, frozen);
+  assert.equal(run(input.requestId).implementation!.request.text, input.text);
+});
+test('a repeated approval is acknowledged only for the exact decision that won', async () => {
+  plane.removeGroup(group.id);
+  const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] }); const input = request({ groupId: solo.id });
+  input.implementation.branch = null; await plane.submitPlan(input); await finishPlan(input.requestId);
+  const approve = decision(input.requestId, { branch: { ...input.baseline, newBranch: 'task/winner' } });
+  await plane.decidePlan(approve);
+  const frozen = run(input.requestId).planning!.frozen!; const delivered = sent.length; const turns = run(input.requestId).automaticTurns;
+  assert.equal(frozen.checkpointCommandId, approve.expectedCommandId); assert.equal(frozen.authority, 'human');
+  // The exact decision repeats, including an empty override reason; nothing is set up or dispatched again.
+  await plane.decidePlan(approve); await plane.decidePlan({ ...approve, overrideReason: '   ' });
+  for (const changed of [{ branch: { ...input.baseline, newBranch: 'task/loser' } }, { overrideReason: 'Accept the risk.' }, { expectedCommandId: randomUUID() }, { branch: undefined }])
+    await assert.rejects(plane.decidePlan({ ...approve, ...changed }), /different or unverifiable decision/);
+  await assert.rejects(plane.decidePlan(approve, 'automatic'), /different or unverifiable decision/);
+  assert.deepEqual(run(input.requestId).planning!.frozen, frozen); assert.equal(sent.length, delivered); assert.equal(run(input.requestId).automaticTurns, turns);
+  assert.equal(git('branch', '--list', 'task/loser'), '');
+  // A record frozen before the checkpoint was kept cannot prove a repeat.
+  const stored = run(input.requestId); delete stored.planning!.frozen!.checkpointCommandId;
+  store.db.prepare('UPDATE workflow_runs SET value=? WHERE id=?').run(JSON.stringify(stored), input.requestId);
+  await assert.rejects(plane.decidePlan(approve), /different or unverifiable decision/); assert.equal(sent.length, delivered);
+});
+test('concurrent identical approvals freeze one transition and both callers see it', async () => {
+  plane.removeGroup(group.id);
+  const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] }); const input = request({ groupId: solo.id });
+  input.implementation.branch = null; await plane.submitPlan(input); await finishPlan(input.requestId); const delivered = sent.length;
+  const same = decision(input.requestId, { branch: { ...input.baseline, newBranch: 'task/same' } });
+  const results = await Promise.allSettled([plane.decidePlan(same), plane.decidePlan(same)]);
+  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'fulfilled']);
+  assert.equal(sent.length, delivered + 1); assert.equal(git('branch', '--show-current'), 'task/same'); assert.equal(run(input.requestId).automaticTurns, 0);
+  assert.equal(run(input.requestId).planning!.frozen!.checkpointCommandId, same.expectedCommandId);
+});
+test('concurrent approvals with different branches: one wins, the other conflicts and creates nothing', async () => {
+  plane.removeGroup(group.id);
+  const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] }); const input = request({ groupId: solo.id });
+  input.implementation.branch = null; await plane.submitPlan(input); await finishPlan(input.requestId); const delivered = sent.length;
+  const names = ['task/first', 'task/second'] as const;
+  const results = await Promise.allSettled(names.map((newBranch) => plane.decidePlan(decision(input.requestId, { branch: { ...input.baseline, newBranch } }))));
+  assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+  const won = names[results.findIndex((r) => r.status === 'fulfilled')]!, lost = names.find((name) => name !== won)!;
+  assert.equal(run(input.requestId).planning!.frozen!.implementation.branch!.newBranch, won);
+  assert.equal(git('branch', '--show-current'), won); assert.equal(git('branch', '--list', lost), ''); assert.equal(sent.length, delivered + 1);
+});
+for (const retry of ['identical', 'different'] as const) test(`an approval whose preflight overlaps the winning transition: ${retry === 'identical' ? 'an exact retry is acknowledged' : 'a different decision is refused'}`, async () => {
+  plane.removeGroup(group.id);
+  const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] }); const input = request({ groupId: solo.id });
+  input.implementation.branch = null; await plane.submitPlan(input); await finishPlan(input.requestId); const delivered = sent.length;
+  const winner = decision(input.requestId, { branch: { ...input.baseline, newBranch: 'task/raced' } });
+  const retried = retry === 'identical' ? winner : { ...winner, branch: { ...input.baseline, newBranch: 'task/other' } };
+  // The first caller pauses inside its preflight while the winner freezes the plan, creates its branch and dispatches; the paused
+  // caller's own baseline checks then see the new branch.
+  const target = plane as unknown as { validateMembers: (...args: unknown[]) => Promise<unknown> }; const validate = target.validateMembers.bind(plane);
+  let entered!: () => void, release!: () => void; const paused = new Promise<void>((resolve) => { entered = resolve; }), held = new Promise<void>((resolve) => { release = resolve; });
+  let first = true;
+  target.validateMembers = async (...args) => { if (first) { first = false; entered(); await held; } return validate(...args); };
+  const late = plane.decidePlan(retried); await paused;
+  await plane.decidePlan(winner); assert.equal(git('branch', '--show-current'), 'task/raced'); release();
+  if (retry === 'identical') await late; else await assert.rejects(late);
+  assert.equal(sent.length, delivered + 1); assert.equal(run(input.requestId).planning!.frozen!.implementation.branch!.newBranch, 'task/raced');
+  assert.equal(git('branch', '--list', 'task/other'), '');
+});
+test('an approval cannot replace branch consent recorded at Start', async () => {
+  const input = request(); await plane.submitPlan(input); await finishPlan(input.requestId); const delivered = sent.length;
+  await assert.rejects(plane.decidePlan(decision(input.requestId, { branch: { ...input.baseline, newBranch: 'task/replaced' } })), /recorded at Start/);
+  assert.equal(run(input.requestId).implementation, undefined); assert.equal(run(input.requestId).status, 'waiting'); assert.equal(sent.length, delivered);
+  assert.equal(git('branch', '--list', 'task/replaced'), '');
+  await plane.decidePlan(decision(input.requestId, { branch: { ...input.baseline } })); // restating the recorded consent is accepted
+  assert.ok(run(input.requestId).implementation); assert.equal(sent.length, delivered + 1);
+});
+test('a human approval after an automatic transition conflicts and leaves the automatic record', async () => {
+  const input = request({ requireApproval: false }); await plane.submitPlan(input); await finishPlan(input.requestId);
+  const frozen = run(input.requestId).planning!.frozen!; assert.equal(frozen.authority, 'automatic'); assert.ok(frozen.checkpointCommandId);
+  const delivered = sent.length;
+  const human: PlanDecision = { runId: input.requestId, expectedCommandId: frozen.checkpointCommandId!, expectedRevision: frozen.plan.revision, expectedHash: frozen.plan.hash,
+    expectedBriefRevision: frozen.briefRevision, expectedPolicyRevision: frozen.policyRevision, action: 'approve', confirmReady: true };
+  await assert.rejects(plane.decidePlan(human), /different or unverifiable decision/);
+  await plane.decidePlan(human, 'automatic'); // the automatic decision itself is the exact repeat
+  assert.deepEqual(run(input.requestId).planning!.frozen, frozen); assert.equal(sent.length, delivered);
 });
 test('objection waits for human direction; explicit override records risk, not agreement', async () => {
   const input = request({ requireApproval: false }); await plane.submitPlan(input);

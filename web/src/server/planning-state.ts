@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { Group } from '../contracts/implementation.ts';
-import type { CapturedPlanResult, PlanAction, PlanningRun, PlanStart } from '../contracts/planning.ts';
+import type { BranchConsent, Group } from '../contracts/implementation.ts';
+import type { CapturedPlanResult, FrozenPlan, PlanAction, PlanDecision, PlanningRun, PlanStart } from '../contracts/planning.ts';
 import type { ManagedSession } from '../contracts/workflow.ts';
 
 /** N-shaped state; the API's separate rollout guard limits selected groups to two. `plans` is the canonical plan-document
@@ -15,6 +15,19 @@ export function newPlanning(input: PlanStart, group: Group, participants: Manage
 }
 export function planAgreed(plan: PlanningRun): boolean {
   return !!plan.current && plan.current.briefRevision === plan.briefRevision && Object.keys(plan.objections).length === 0 && plan.required.every((id) => plan.endorsements[id] === plan.current!.revision);
+}
+export const sameConsent = (a: BranchConsent, b: BranchConsent) =>
+  a.branch === b.branch && a.head === b.head && (a.newBranch ?? null) === (b.newBranch ?? null) && (a.taskBase ?? null) === (b.taskBase ?? null);
+/** Whether an approval names exactly the decision that already froze this plan: its checkpoint, captured version, branch consent,
+ * override reason and authority. Omitted branch input means the consent recorded at Start. A record without its checkpoint cannot
+ * prove a repeat. */
+export function repeatsApproval(frozen: FrozenPlan, input: PlanDecision, startConsent: BranchConsent | null, authority: FrozenPlan['authority']): boolean {
+  const branch = input.branch ?? startConsent;
+  return input.action === 'approve' && !!frozen.checkpointCommandId && frozen.checkpointCommandId === input.expectedCommandId
+    && frozen.plan.revision === input.expectedRevision && frozen.plan.hash === input.expectedHash
+    && frozen.briefRevision === input.expectedBriefRevision && frozen.policyRevision === input.expectedPolicyRevision
+    && !!branch && !!frozen.implementation.branch && sameConsent(branch, frozen.implementation.branch)
+    && (input.overrideReason?.trim() || null) === (frozen.overrideReason?.trim() || null) && authority === frozen.authority;
 }
 /** Called only inside the workflow's correlated completion transaction. */
 export function consumePlan(plan: PlanningRun, captured: CapturedPlanResult): void {
