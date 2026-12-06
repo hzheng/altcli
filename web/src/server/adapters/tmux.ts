@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PaneState, SessionRegistration } from "../../contracts/api.ts";
 import { AppError } from "../../core/errors.ts";
 import { assertIdentity } from "../../core/policy.ts";
@@ -79,7 +80,7 @@ export class TmuxAdapter implements TerminalAdapter {
     await this.preflight(session);
     return this.run(["capture-pane", "-p", "-J", "-S", "-250", "-t", session.identity.paneId]);
   }
-  private async typePrompt(session: SessionRegistration, text: string): Promise<string> {
+  private async typePrompt(session: SessionRegistration, text: string) {
     await this.preflight(session);
     if (text.includes("\n")) {
       // A multi-line prompt arrives the way a terminal delivers a paste: one bracketed paste, which both CLIs insert
@@ -88,29 +89,49 @@ export class TmuxAdapter implements TerminalAdapter {
       await this.run(["load-buffer", "-b", buffer, "-"], promptText(text));
       await this.run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", validPaneId(session.identity.paneId)]);
     } else await this.run(inputArgs(session.identity.paneId, text));
-    await new Promise((resolve) => setTimeout(resolve, ENTER_SETTLE_MS));
+    await delay(ENTER_SETTLE_MS);
+    return this.inspectInput(session, text);
+  }
+  private async inspectInput(session: SessionRegistration, text: string) {
     // Do not submit text if the CLI exited while characters were being delivered.
     // This narrows but cannot eliminate the terminal check/use race.
     await this.preflight(session);
-    return this.run(["capture-pane", "-p", "-t", validPaneId(session.identity.paneId)]);
+    const pane = validPaneId(session.identity.paneId);
+    const capture = await this.run(["capture-pane", "-p", "-t", pane, ";", "display-message", "-p", "-t", pane, "#{cursor_x} #{cursor_y}"]);
+    const position = /\n(\d+) (\d+)\n$/.exec(capture);
+    if (!position) throw new AppError('INPUT_UNVERIFIED', 'Could not read the terminal cursor. Nothing was submitted.', 409);
+    const screen = capture.slice(0, position.index);
+    const cursor = { x: Number(position[1]), y: Number(position[2]) };
+    return { screen, found: inputAfterTyping(screen, text, cursor) };
   }
   async send(session: SessionRegistration, text: string, options: { replaceDraft?: boolean } = {}): Promise<void> {
-    const screen = await this.typePrompt(session, text);
+    const initial = await this.typePrompt(session, text);
     // Text someone left in the input area would be submitted with the command and change what the agent is asked. Submit only when the
     // input area visibly holds just this command. Otherwise nothing is submitted: a typed line that shows up next to other text is
     // erased character by character (the cursor sits right after it); a paste or an unreadable layout is left as it is, since
     // backspacing there could delete someone else's text.
-    let found = inputAfterTyping(screen, text);
+    let found = initial.found;
     if (found === "mixed" && options.replaceDraft === true && ['codex', 'claude'].includes(session.agentType)) {
-      const count = inputEraseCount(screen);
+      const count = inputEraseCount(initial.screen);
       if (count !== null && count <= 16384) {
-        // One human-confirmed replacement, before Enter has ever been sent. The cursor may be inside a multiline draft:
+        // One replacement before Enter. The cursor may be inside a multiline draft:
         // remove both sides with editing keys, then independently verify the complete new prompt. Never retry a submission.
         await this.preflight(session);
         await this.run(["send-keys", "-N", String(count), "-t", session.identity.paneId, "BSpace"]);
         await this.preflight(session);
         await this.run(["send-keys", "-N", String(count), "-t", session.identity.paneId, "DC"]);
-        found = inputAfterTyping(await this.typePrompt(session, text), text);
+        found = (await this.typePrompt(session, text)).found;
+        // Codex may still show the old draft or an empty prompt while draining the queued editing keys.
+        const deadline = performance.now() + 2000;
+        while (found !== 'only' && performance.now() < deadline) {
+          await delay(100);
+          found = (await this.inspectInput(session, text)).found;
+        }
+        // Start the paste-settle window from the visible replacement: queued keystrokes can reach the CLI late.
+        if (found === 'only') {
+          await delay(ENTER_SETTLE_MS);
+          found = (await this.inspectInput(session, text)).found;
+        }
         if (found !== 'only') throw new AppError('INPUT_UNVERIFIED', 'The confirmed draft replacement could not be verified. Nothing was submitted. Inspect the terminal before starting again.', 409);
       }
     }

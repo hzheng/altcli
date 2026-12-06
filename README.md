@@ -445,8 +445,8 @@ silently retried. Final task-level tests and review remain your responsibility.
 For a new Send, Commit or review, the Ready confirmation also authorizes replacing
 any unsent text in the selected recipient's terminal prompt. A recognized draft is
 cleared with editing keys and the exact new command is verified before Enter. This
-avoids another takeover just because text was left in the prompt. The permission
-applies only to that first delivery; automatic relay turns preserve other drafts.
+also applies when the controller hands off the next Stage relay, Plan or implementation
+assignment to its recipient.
 An unreadable prompt or failed replacement still stops without submitting.
 
 Once ownership is released, a restarted CLI in the same pane is

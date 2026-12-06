@@ -83,6 +83,14 @@ command must be verified. This authorizes neither interrupts nor retries after a
 possibly submitted command. Unreadable prompts and failed replacement retain
 uncertainty ownership. Plan starts and context resets keep their existing contracts.
 
+## December 5 amendment: draft replacement during relay
+
+Each Stage relay, Plan or implementation handoff replaces an unsent draft in the
+recipient’s terminal before submitting the assigned command. This applies to both
+automatic and operator-advanced handoffs. Initial deliveries still follow their
+Start consent. The same pre-submission verification and uncertainty rules apply.
+This supersedes the October 2 rule that later turns never inherit that consent.
+
 ## October 1 amendment: worktree-scoped manual input
 
 Status: accepted by the owner on October 1, 2026; implemented locally with store schema 21.

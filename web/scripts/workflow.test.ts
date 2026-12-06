@@ -53,7 +53,7 @@ async function complete(commandId: string, more: Partial<HookEvent> = {}) {
 }
 function stopped(runId: string) { plane.action(parseRunAction({ runId, action: 'takeover', confirmReady: true })); }
 
-test('Stage relay draft consent is exact to the initial request and never inherited by the peer', async () => {
+test('Stage relay replaces the peer draft and deduplicates the initial confirmed request', async () => {
   const options: boolean[] = [];
   adapter.send = async (session, text, consent) => { sent.push({ agent: session.id, text }); options.push(consent?.replaceDraft === true); };
   const input = start({ replaceDraft: true, autoContinue: true });
@@ -63,7 +63,7 @@ test('Stage relay draft consent is exact to the initial request and never inheri
   await assert.rejects(plane.submit({ ...input, replaceDraft: false }), /different work or policy/);
   assert.deepEqual(options, [true]);
   await complete(input.requestId);
-  assert.deepEqual(options, [true, false]);
+  assert.deepEqual(options, [true, true]);
 });
 
 for (const missing of [['codex'], ['claude'], ['codex', 'claude']]) test(`Stage relay binds discovered participants at explicit Start: ${missing.join(', ')}`, async () => {

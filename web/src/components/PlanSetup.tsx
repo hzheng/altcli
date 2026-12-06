@@ -123,7 +123,7 @@ export function PlanSetup(p: {
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
       <div role="group" aria-label="Readiness for Plan">
         <Acknowledgement label="Ready for planning" checked={ready} disabled={disabled} onChange={(checked) => p.setConsent(() => checked ? key : '')} lines={p.override?.lines ?? []}>
-          I checked every selected and unselected agent sharing this checkout: all are settled, prompts are empty, and no background writers remain. I authorize document-only planning and the displayed post-plan settings; any branch choice applies only after Plan finishes.</Acknowledgement>
+          I checked that every agent sharing this checkout is settled, the first planner’s prompt is empty, and no background writers remain. Each handoff replaces the recipient’s unsent prompt text. I authorize document-only planning and the displayed post-plan settings. Any branch choice applies after Plan finishes.</Acknowledgement>
         <p className="fine"><strong>Start Plan</strong> for {members.length} {members.length === 1 ? 'planner' : 'planners'}: document-only planning of the shared brief.{p.override && <> <button type="button" className="quiet inline-link" aria-controls="control-access" onClick={p.onOpenAccess}>Why? Control access</button></>}</p>
       </div>
       <div className="register-actions"><button type="button" className="primary" title={`${reason ? `${reason} ` : ''}Start document-only planning.`} aria-describedby={reason ? reasonId : undefined} disabled={disabled || !ready || !text.trim()} onClick={() => void start()}>Start Plan</button></div>

@@ -191,7 +191,7 @@ test("a multi-line prompt is delivered as one bracketed paste, then Enter; a sin
     const calls: { args: string[]; input?: string }[] = [];
     const footer = "\n\n  model · ~/repo\n  ? for shortcuts\n"; // Codex: its composer, one blank row, then a footer
     let screen = `› [Pasted text #1 +1 lines]${footer}`; // what the CLI shows in its input area before Enter
-    const run = async (args: string[], input?: string) => { calls.push({ args, input }); return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? screen : ""; };
+    const run = async (args: string[], input?: string) => { calls.push({ args, input }); return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? screen + "2 0\n" : ""; };
     const testSession = { ...session, repository: directory };
     await new TmuxAdapter(run).send(testSession, "line one; $(x)\nline two");
     assert.deepEqual(calls.map((c) => c.args[0]), ["display-message", "load-buffer", "paste-buffer", "display-message", "capture-pane", "send-keys"]);
@@ -351,13 +351,34 @@ test("pane preview is a bounded capture with a validated pane id and no identity
   assert.deepEqual(calls, [["capture-pane", "-p", "-J", "-S", "-12", "-t", "%7"]]);
   await assert.rejects(new TmuxAdapter(async () => "").peek("agent:0"), /exact pane ID/);
 });
+test("a relay waits for the replaced prompt to redraw and settle before its only Enter", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "altcli-redraw-"));
+  try {
+    const footer = "\n\n  model · ~/repo\n  ? for shortcuts\n2 0\n";
+    const screens = ["› draftrelay", "› Ask Codex to do anything", "› relay", "› relay"];
+    const captures: number[] = [], keys: string[][] = [];
+    const run = async (args: string[]) => {
+      if (args[0] === "capture-pane") {
+        captures.push(performance.now());
+        assert.ok(screens.length);
+        return screens.shift() + footer;
+      }
+      if (args[0] === "send-keys") keys.push(args);
+      return `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n`;
+    };
+    await new TmuxAdapter(run).send({ ...session, repository: directory }, "relay", { replaceDraft: true });
+    assert.equal(screens.length, 0);
+    assert.ok(captures[3]! - captures[2]! >= ENTER_SETTLE_MS - 5);
+    assert.deepEqual(keys.map(args => args[1] === '-H' ? 'type' : args.at(-1)), ['type', 'BSpace', 'DC', 'type', 'Enter']);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
 test("tmux send revalidates and sends text, waits out Codex's paste window, then presses Enter", async () => {
   const directory = await mkdtemp(join(tmpdir(), "altcli-smoke-"));
   try {
     const calls: { args: string[]; at: number }[] = [];
     const testSession = { ...session, repository: directory };
     const run = async (args: string[]) => { calls.push({ args, at: performance.now() });
-      return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? "› relay\n\n  model · ~/repo\n  ? for shortcuts\n" : ""; };
+      return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? "› relay\n\n  model · ~/repo\n  ? for shortcuts\n2 0\n" : ""; };
     await new TmuxAdapter(run).send(testSession, "relay");
     assert.deepEqual(calls.map((call) => call.args[0]), ["display-message", "send-keys", "display-message", "capture-pane", "send-keys"]);
     assert.deepEqual(calls.at(-1)!.args, ["send-keys", "-t", "%1", "Enter"]);
@@ -369,7 +390,7 @@ test("tmux send submits only an input line holding just the command; otherwise i
   try {
     const calls: string[][] = []; let screen = "";
     const run = async (args: string[]) => { calls.push(args);
-      return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? screen : ""; };
+      return args[0] === "display-message" ? `%1\t11\t22\t123\t/tmp/tmux-test\tcodex\t${directory}\t0\t0\t0\n` : args[0] === "capture-pane" ? screen + "2 0\n" : ""; };
     const send = (text: string, replaceDraft = false) => new TmuxAdapter(run).send({ ...session, repository: directory }, text, { replaceDraft });
     // Typed next to an unsent draft: erased character by character, never submitted.
     const footer = "\n\n  model · ~/repo\n  ? for shortcuts\n";

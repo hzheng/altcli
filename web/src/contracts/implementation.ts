@@ -79,7 +79,7 @@ export interface ImplementationStart {
   reviewNote?: string;
   /** Ordered uploaded images for new work (kind `work` only). Frozen into every assignment of the run. */
   attachments?: string[];
-  /** Human consent to replace the first recipient's unsent prompt text; never inherited by later turns. */
+  /** Consent for the first delivery. A relay handoff replaces the next recipient's unsent text. */
   replaceDraft?: boolean;
   confirmReady: true;
 }

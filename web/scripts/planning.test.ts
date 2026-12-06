@@ -83,6 +83,15 @@ async function waitFor(check: () => boolean, timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (!check()) { assert.ok(Date.now() < deadline, 'timed out waiting for the controller'); await new Promise(resolve => setTimeout(resolve, 10)); }
 }
+test('the initial Plan guards a draft and the handoff replaces the next planner’s draft', async () => {
+  const replacements: boolean[] = [];
+  adapter.send = async (_session, _text, options) => { replacements.push(options?.replaceDraft === true); };
+  const input = request();
+  await plane.submitPlan(input);
+  publish(input.requestId); await complete(input.requestId);
+  assert.deepEqual(replacements, [false, true]);
+});
+
 test('Claude Plan-to-Implementation acknowledges Stop before dispatch and waits for every reporting hook to exit', async () => {
   const input = request({ requireApproval: false }); input.implementation.agentId = 'claude';
   await plane.submitPlan(input);

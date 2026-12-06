@@ -15,6 +15,18 @@ test("only the command in the input area, plain or wrapped, is evidence that sub
   expect(inputAfterTyping(claude(...wrap(command, "❯ ")), command)).toBe("only");
   expect(inputAfterTyping(codex(...wrap(command, "› ")), command)).toBe("only");
 });
+test("Codex can wrap the insertion cursor onto its own row in an 80-column ruled composer", () => {
+  const border = "─".repeat(80), text = "x".repeat(77);
+  const screen = (...suffix: string[]) => [border, `› ${text}`, "", ...suffix, border, "  GPT · ~/repo"].join("\n");
+  const cursor = { x: 2, y: 2 };
+  expect(inputAfterTyping(screen(), text, cursor)).toBe("only");
+  expect(inputAfterTyping(screen(), text, { x: 78, y: 1 })).toBe("mixed");
+  expect(inputAfterTyping(screen(""), text, cursor)).toBe("mixed");
+  expect(inputAfterTyping(screen("  other text"), text, cursor)).toBe("mixed");
+  const multiline = [border, "› first", `  ${text}`, "", border, "  GPT · ~/repo"].join("\n");
+  expect(inputAfterTyping(multiline, `first\n${text}`, { x: 2, y: 3 })).toBe("only");
+  expect(inputAfterTyping(screen(), text + "\n", cursor)).toBe("only");
+});
 test("blank rows inside the input area belong to the draft in either layout", () => {
   // A multi-line command with an empty line is only itself.
   expect(inputAfterTyping(claude("❯ first", "", "  second"), "first\n\nsecond")).toBe("only");

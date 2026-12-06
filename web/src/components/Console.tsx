@@ -922,7 +922,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
                   <button type="button" disabled={stageBlocked || !stageReady || !text.trim()} onClick={() => void send(agent, 'instruction', true)}>Send {agent.label} &amp; stage-relay to {state.sessions.find((session) => pair?.sessions.includes(session.id) && session.id !== agent.id)?.label} ↗</button>
                   <button type="button" disabled={stageBlocked || !stageReady} onClick={() => void send(agent, 'relay')}>Stage-relay review by {agent.label} ↗</button></div>
                 {active ? <Acknowledgement label="Ready to send" checked={ready} disabled={stageBlocked} onChange={setReady} lines={override?.lines ?? []}>
-                  I checked that all participants are settled, have no background writers, use their standard Git index, and will remain under controller ownership for this run. Replace any unsent text in {agent.label}’s terminal prompt with this command.</Acknowledgement>
+                  I checked that all participants are settled, have no background writers, use their standard Git index, and will remain under controller ownership for this run. Replace any unsent text in {agent.label}’s terminal prompt with this command. Each relay handoff also replaces the recipient’s unsent text.</Acknowledgement>
                   : <p className="fine">Select {agent.label} to confirm readiness and send.</p>}
                 {!busy && (sharedReason || cardReason(agent)) && <p className="fine" role="status">{sharedReason || cardReason(agent)}</p>}
               </form>}

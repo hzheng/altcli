@@ -255,8 +255,9 @@ The shared Control frame keeps a separate composer for each agent:
   command only. Before Enter, a recognized mixed prompt can be cleared once with
   Backspace/Delete and replaced with the intended command; the complete input must
   then pass the usual exact-command check. Unreadable layouts, unverified replacement
-  and transport failures retain the existing uncertainty behavior. Successors, Plan
-  starts, context resets and API clients without this consent keep the draft guard.
+  and transport failures retain uncertainty. Stage relay, Plan and implementation
+  successors replace a recipient’s unsent draft on dispatch. The initial Plan, context
+  resets and initial API requests without draft consent keep the draft guard.
 - **Control access:** one nonmodal panel in the selected worktree's Console, opened beside the
   worktree selector and reachable even when that worktree has no agents. Projects, Settings
   and Helper do not show it. Its open state is remembered per worktree, and takeover names the

@@ -1175,7 +1175,9 @@ export class ControlPlane {
     const participant = run.participants.find((s) => s.id === turn.agentId)!;
     let baseline: ProcessRecord[] | null = null; let worktree: string | null = null;
     try {
-      const record = await this.transport.submit(turn.input, { wireText: turn.wireText, beforeSend: async () => {
+      // A handoff owns the recipient's unsent draft. Initial deliveries keep the consent recorded at Start.
+      const input = turn.continuation ? { ...turn.input, replaceDraft: true } : turn.input;
+      const record = await this.transport.submit(input, { wireText: turn.wireText, beforeSend: async () => {
         if (!run.implementation && !run.planning && !run.standalone) await this.assertStageBinding(run);
         if (run.standalone) await this.validateMembers(run.participants);
         // Frozen images must be unchanged at every dispatch; missing or changed bytes refuse delivery and pause with ownership retained.

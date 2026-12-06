@@ -77,7 +77,7 @@ async function complete(id: string, more: Partial<HookEvent> = {}) {
 }
 const run = (id: string) => plane.workflow.run(id)!;
 
-test('confirmed draft replacement belongs to the initial implementation delivery only and is never replayed', async () => {
+test('commit relay replaces the reviewer draft and never replays the initial delivery', async () => {
   const options: boolean[] = [];
   adapter.send = async (_session, text, consent) => { sent.push(text); options.push(consent?.replaceDraft === true); };
   const input = request({ replaceDraft: true });
@@ -88,7 +88,7 @@ test('confirmed draft replacement belongs to the initial implementation delivery
   await plane.submitImplementation(input); assert.deepEqual(options, [true]);
   await assert.rejects(plane.submitImplementation({ ...input, replaceDraft: false }), /another implementation request/);
   publish(first.id, true); await complete(first.id);
-  assert.deepEqual(options, [true, false]);
+  assert.deepEqual(options, [true, true]);
   assert.equal(plane.workflow.execution(run(first.id).currentCommandId)!.input.replaceDraft, undefined);
 });
 
