@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { GitChange, Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
-import { observationTransport, expandWorktree, editSettings, expand, handOff, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
+import { recheckConsole, observationTransport, expandWorktree, editSettings, expand, handOff, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 
 /** UI fixture for a validated proposal held by input elsewhere; actual publication and checkpoint checks live in implementation.test.ts. */
@@ -149,8 +149,8 @@ test('blocked handoff details require fresh inspection and an explicit recheck c
   // One click: the text beside it says what continuing attests, with no checkbox; nothing is sent before the click.
   await expect(panel.getByRole('checkbox')).toHaveCount(0); await expect(panel).toContainText('every checkout writer is settled');
   await expect(button).toBeEnabled(); expect(actions).toEqual([]);
-  revision = crypto.randomUUID(); await page.getByRole('button', { name: 'Recheck', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Recheck', exact: true })).toBeEnabled(); expect(actions).toEqual([]);
+  revision = crypto.randomUUID(); await recheckConsole(page);
+  await expect(page.getByRole('button', { name: 'Worktree details', exact: true })).toBeEnabled(); expect(actions).toEqual([]);
   await button.click();
   await expect.poll(() => actions.length).toBe(1);
   // The click carries the revision now on screen.
@@ -248,7 +248,7 @@ for (const dirty of [false, true]) test(`another baseline requires preview and c
   await expect((await openCard(page, 'Codex')).getByRole('button', {name:'Send Codex',exact:true})).toBeVisible();
   // A dirty checkout is snapshotted by Claude and relayed to Codex from Claude's card; a clean range is reviewed in Codex's own card.
   const scope = await openCard(page, dirty ? 'Claude' : 'Codex');
-  await expect(page.getByRole('region', {name:'Control',exact:true}).locator('.pane-actions')).toHaveCount(2);
+  await expect(page.locator('article.pane .control-agent .pane-actions')).toHaveCount(2);
   if (dirty) await handOff(scope, 'commit_relay'); else await expand(scope, 'Committed review');
   const send = scope.getByRole('button', { name: dirty ? 'Commit current changes & relay Codex' : 'Relay Codex', exact: true }); const baseline = scope.getByLabel('Review baseline', { exact: true });
   const ready = (await readiness(page));
@@ -351,7 +351,7 @@ test('committed implementation on a task branch takes explicit branch consent an
   });
   await openGroup(page, group);
   // Task branches open in Commit relay. Choosing fixed roles below limits this pair to committed handoffs.
-  await showSurface(page, 'Control'); const modes = page.getByRole('group', { name: 'Relay mode' });
+  await showSurface(page, 'Control'); const modes = page.locator('article.pane.active').getByRole('group', { name: 'Relay mode' });
   await expect(modes.getByRole('button', { name: 'Commit relay' })).toHaveAttribute('aria-pressed', 'true');
   const codex = await openCard(page, 'Codex'); await handOff(codex, 'commit');
   await expect(codex.getByRole('button', { name: 'Commit current changes Codex', exact: true })).toBeDisabled();
@@ -481,17 +481,17 @@ test('reconciliation discovers the restarted peer for the next Commit without a 
   page.on('request', (outgoing) => { if (outgoing.method() === 'POST' && outgoing.url().endsWith('/api/v1/workspaces/reset')) resets.push(outgoing.postDataJSON()); });
   await page.route('**/api/v1/implementation', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group);
-  await expect(page.getByRole('navigation', { name: 'Agent' }).getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  const warning = page.getByRole('region', { name: 'Agent identity changed' });
-  await expect(warning).toContainText('CLI identity changed for Claude');
-  await expect(warning).toContainText('rediscovered automatically, keeping names and group settings');
+  await expect(page.getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const warning = page.getByRole('button', { name: /^Details: CLI identity changed/ });
+  await expect(warning).toHaveAccessibleName(/CLI identity changed for Claude/); await warning.click();
+  await expect(page.locator('#access-item-identity')).toContainText('rediscovered');
   // The reset is offered once, in Control access, and stays blocked while the controller owns the checkout.
   await expect((await openAccess(page)).getByRole('group', { name: 'Workspace reset' }).getByRole('button', { name: 'Reset workspace…', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Pause the controller', exact: true }).click();
   await takeControl(page);
   await expect(page.getByRole('button', { name: /^(Pause the controller|Take control…)$/ })).toHaveCount(0);
   await expect(warning).toHaveCount(0);
-  await expect(pane(page, 'Claude').locator('.pane-status .state')).not.toHaveText('attention');
+  await expect(pane(page, 'Claude').locator('.activity-word')).not.toHaveText('attention');
   expect(starts).toEqual([]); expect(resets).toEqual([]);
   await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new');
   await page.getByLabel('New branch name').fill('task/after-recovery');
@@ -523,8 +523,8 @@ test('an unknown peer blocks sending and Recheck requires fresh readiness after 
   await ready.check(); await expect(send).toBeEnabled(); unknown = true;
   await expect(ready).toBeDisabled({ timeout: 10000 }); await expect(ready).not.toBeChecked();
   await expect(send).toHaveAttribute('title', /^The host cannot confirm the CLI process for Claude/);
-  await expect(page.getByRole('region', { name: 'Agent identity changed' })).toHaveCount(0);
-  unknown = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Details: CLI identity changed/ })).toHaveCount(0);
+  unknown = false; await recheckConsole(page);
   await expect(ready).toBeEnabled(); await expect(ready).not.toBeChecked(); await expect(send).toBeDisabled();
   await ready.check(); await expect(send).toBeEnabled();
 });
@@ -545,7 +545,7 @@ test('an existing task branch keeps its baseline: inferred values are confirmed,
   await expect.poll(() => payload).toMatchObject({ branch: { branch: 'task/existing', head: 'a'.repeat(40), taskBase: 'c'.repeat(40) } });
   await backToControl(page);
   // When no baseline can be inferred, relay waits for a full commit ID even after readiness is confirmed.
-  taskBase = null; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  taskBase = null; await recheckConsole(page);
   await ready.check();
   await expect(page.getByLabel('Task baseline commit')).toHaveValue(''); await expect(commit).toBeDisabled();
   await page.getByLabel('Task baseline commit').fill('d'.repeat(40)); await ready.check();
@@ -631,19 +631,21 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
   await expect(ready).toBeEnabled(); await expect(ready).not.toBeChecked();
   // A clean checkout has nothing to snapshot, so the Implementation card offers no Commit at all.
   if (phase === 'Plan') await expect(start).toBeDisabled(); else await expect(start).toHaveCount(0);
-  await ready.check(); await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await ready.check(); await recheckConsole(page);
   await expect(ready).toBeEnabled(); await expect(ready).not.toBeChecked(); expect(starts).toBe(0);
-  if (phase === 'Implementation') { dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expect(start).toBeVisible(); }
+  if (phase === 'Implementation') { dirty = true; await recheckConsole(page); await expect(start).toBeVisible(); }
   await ready.check(); await start.click(); await expect.poll(() => starts).toBe(1);
-  dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  dirty = true; await recheckConsole(page);
   if (phase === 'Plan') await expect(warning).toBeVisible(); else await expect(warning).toHaveCount(0);
   // On main, Implementation's one card offers Stage relay directly: no mode switch and no Settings detour.
-  task = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  task = false; await recheckConsole(page);
   await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implementation', exact: true }).click(); await showSurface(page, 'Control');
   await expect(page.getByRole('group', { name: 'Relay mode' })).toHaveCount(0);
   await expect((await readiness(page, 'Ready to send'))).toBeEnabled(); expect(starts).toBe(1);
-  // Each agent's card in the shared Control frame offers its own Stage-relay review.
-  await expect(page.getByRole('region', { name: 'Control', exact: true }).getByRole('button', { name: /^Stage-relay review by / })).toHaveCount(2);
+  for (const name of ['Codex', 'Claude']) {
+    const card = await openCard(page, name);
+    await expect(card.getByRole('button', { name: `Stage-relay review by ${name}` })).toBeVisible();
+  }
 });
 test('failed Git recheck blocks cached clean consent until a successful read and fresh confirmation', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Read failure', members: ['codex', 'claude'] }); let failure = false;
@@ -654,9 +656,9 @@ test('failed Git recheck blocks cached clean consent until a successful read and
   await openGroup(page, group);
   const codex = await openCard(page, 'Codex'); await codex.getByLabel('Instruction for Codex').fill('Wait for reliable Git state.');
   const ready = (await readiness(page)); await ready.check(); failure = true;
-  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
-  await expect(ready).toBeDisabled(); await expect(ready).not.toBeChecked(); await expect(page.getByRole('alert').filter({ hasText: 'Workspace inspection unavailable' })).toContainText('Recheck before starting');
-  failure = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await recheckConsole(page);
+  await expect(ready).toBeDisabled(); await expect(ready).not.toBeChecked(); await expect(page.getByRole('alert').filter({ hasText: 'Workspace inspection unavailable' }).getByRole('button', { name: 'Recheck' })).toBeEnabled();
+  failure = false; await recheckConsole(page);
   await expect(ready).toBeEnabled(); await expect(ready).not.toBeChecked(); await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeDisabled();
 });
 
@@ -709,7 +711,7 @@ test('task peers explicitly choose Stage relay for one run, then return to Commi
   });
   await openGroup(page, group);
   await showSurface(page, 'Control');
-  const modes = page.getByRole('group', { name: 'Relay mode' });
+  const modes = page.locator('article.pane.active').getByRole('group', { name: 'Relay mode' });
   await expect(modes.getByRole('button', { name: 'Commit relay' })).toHaveAttribute('aria-pressed', 'true');
   const card = await openCard(page, 'Codex');
   await expect(card.getByLabel('After send')).toHaveValue('nothing');
@@ -758,15 +760,15 @@ test('After send follows the checked-out default branch and preserves Stage rela
   await expect(after.locator('option')).toHaveText(['Nothing', 'Commit', 'Commit & relay']);
   await codex.getByLabel('Instruction for Codex').fill('Make the requested change.');
   await after.selectOption('commit_relay'); const ready = await readiness(page); await ready.check();
-  branch = 'develop'; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  branch = 'develop'; await recheckConsole(page);
   await expect(page.getByRole('combobox', { name: 'Switch worktree' }).locator('option:checked')).toContainText('develop');
   await openCard(page, 'Codex');
   await expect(after.locator('option')).toHaveText(['Nothing', 'Stage relay']); await expect(after).toHaveValue('nothing'); await expect(ready).not.toBeChecked();
   await after.selectOption('stage_relay'); const send = codex.getByRole('button', { name: 'Send Codex & stage-relay to Claude', exact: true });
   await ready.check(); await expect(send).toBeEnabled();
-  enabled = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  enabled = false; await recheckConsole(page);
   await expect(send).toBeDisabled(); await expect(codex.getByRole('status')).toContainText('Stage relay is disabled on this host');
-  enabled = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expect(ready).not.toBeChecked();
+  enabled = true; await recheckConsole(page); await expect(ready).not.toBeChecked();
   // Stage relay is the only relay on the default branch: the Collaboration field names it and offers no other policy.
   await editSettings(page); await expect(page.getByLabel('Collaboration', { exact: true })).toBeDisabled(); await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage');
   await expect(page.getByLabel('Implementation branch')).toHaveCount(0); await expect(page.getByLabel('Pause on a reviewer objection')).toHaveCount(0);
@@ -776,7 +778,7 @@ test('After send follows the checked-out default branch and preserves Stage rela
   await ready.check(); expect(starts).toEqual([]); await send.click(); await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ kind: 'instruction', handoff: true, stage: { branch: 'develop', head: 'c'.repeat(40) }, turnLimit: 7 });
   // Leaving the default branch drops a saved Stage choice, as reaching it drops a commit choice, and committed review returns.
-  branch = 'task/current'; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  branch = 'task/current'; await recheckConsole(page);
   await expect(page.getByRole('combobox', { name: 'Switch worktree' }).locator('option:checked')).toContainText('task/current'); await openCard(page, 'Codex');
   await expect(after.locator('option')).toHaveText(['Nothing', 'Commit', 'Commit & relay']); await expect(after).toHaveValue('nothing');
   await expect(codex.getByText('Committed review', { exact: true })).toBeVisible();
@@ -842,7 +844,13 @@ test('plain Send ignores branch setup and automation; every action explains its 
   await codex.getByLabel('After send').selectOption('nothing');
   const claude = await openCard(page, 'Claude'); await expand(claude, 'Committed review');
   await expect(claude.getByRole('button', { name: 'Relay Claude', exact: true })).toHaveAttribute('title', /every commit after the chosen baseline.*everything new to Claude/);
-  dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await expect(claude.getByText('Relay handoffs replace the recipient’s unsent prompt text. Further handoffs are automatic, up to 20 turns.', { exact: false })).toBeVisible();
+  // With automatic collaboration, Pause on objection still holds an objection for Next turn.
+  const pause = page.getByLabel('Pause on a reviewer objection');
+  await editSettings(page); await expect(page.getByLabel('Automatic collaboration after the initial review')).toBeChecked(); await pause.check();
+  await expect(claude.getByText('Further handoffs are automatic, up to 20 turns, except that a reviewer objection waits for Next turn.', { exact: false })).toBeVisible();
+  await pause.uncheck(); await expect(claude.getByText('Further handoffs are automatic, up to 20 turns.', { exact: false })).toBeVisible();
+  dirty = true; await recheckConsole(page);
   await handOff(await openCard(page, 'Codex'), 'commit');
   await expect(codex.getByRole('button', { name: 'Commit current changes Codex', exact: true })).toHaveAttribute('title', /Commit current changes Codex:.*local handoff commit with Git hooks disabled/);
   await editSettings(page);
@@ -852,7 +860,7 @@ test('plain Send ignores branch setup and automation; every action explains its 
   await expect(claude.getByRole('button', { name: 'Commit current changes Claude', exact: true })).toHaveAttribute('title', /Commit current changes Claude:/);
   // The fixed reviewer's card only reviews: no Send and no snapshot of its own.
   await expect(page.getByRole('region', { name: 'Actions for Codex' }).getByRole('button', { name: /^Send / })).toHaveCount(0);
-  dirty = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  dirty = false; await recheckConsole(page);
   const reviewer = await openCard(page, 'Codex'); await expand(reviewer, 'Committed review');
   await expect(reviewer.getByRole('button', { name: 'Relay Codex', exact: true })).toHaveAttribute('title', /reviewer reports without changing project content/);
   await page.getByLabel('Implementation branch').selectOption('new');
@@ -881,14 +889,16 @@ test('an active plain Send may dirty the checkout without displaying a clean-che
   await codex.getByLabel('Instruction for Codex').fill('Make the requested edits without committing.');
   await (await readiness(page)).check();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).click(); await backToControl(page);
-  await openController(page); await expect(page.getByRole('button', { name: 'Take control…', exact: true })).toBeVisible();
-  dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await openAccess(page); await expect(page.getByRole('button', { name: 'Take control…', exact: true })).toBeVisible();
+  dirty = true; await recheckConsole(page);
   await expect(page.locator('.context-bar')).toContainText('· 1 uncommitted');
+  await expect(page.getByRole('button', { name: 'Worktree details', exact: true })).toHaveAccessibleDescription(/· 1 uncommitted/);
   await expect(page.getByRole('region', { name: 'Uncommitted changes', exact: true })).toHaveCount(0);
   // Owned work has a contextual draft; starting a second assignment or changing follow-up is unavailable.
   const update = page.getByRole('region', { name: 'Input for Codex', exact: true });
-  // Parallel keeps both drafts visible, but only the run's current agent can receive input.
-  await expect(page.getByRole('region', {name:'Control',exact:true}).locator('.pane-actions')).toHaveCount(2);
+  // Open the peer's controls too. Only the run's current agent can receive input.
+  await openCard(page, 'Claude');
+  await expect(page.locator('article.pane .control-agent .pane-actions')).toHaveCount(2);
   const other = page.getByRole('region', { name: 'Input for Claude', exact: true });
   await expect(other).toBeVisible();
   await expect(other.getByRole('button', { name: 'Send update to Claude' })).toBeDisabled();
@@ -932,7 +942,7 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`Relay adapts to
   await expect(reviewer.getByText(new RegExp(`Relay ${peer}: 1 commit after cccccc`))).toBeVisible();
   expect(previews.at(-1)).toMatchObject({base:'c'.repeat(40),commitPending:false});
   await (await readiness(page)).check(); await expect(reviewer.getByRole('button', { name: `Relay ${peer}`, exact: true })).toBeEnabled();
-  dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  dirty = true; await recheckConsole(page);
   await expect((await readiness(page))).not.toBeChecked();
   // On a dirty checkout the worker's card snapshots the current changes, then relays them to the same peer.
   const author = await openCard(page, worker === 'codex' ? 'Codex' : 'Claude'); await handOff(author, 'commit_relay');
@@ -952,10 +962,10 @@ for (const policy of ['peer', 'worker_reviewer'] as const) test(`Relay adapts to
   await page.getByLabel('Automatic collaboration after the initial review').uncheck();
   await ready.check(); await expect(relay).toBeEnabled();
   // A clean/dirty transition revokes snapshot consent before changing the action back to a committed-range review.
-  dirty = false; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  dirty = false; await recheckConsole(page);
   await expect(relay).toHaveCount(0); await expect(ready).not.toBeChecked();
   await expect((await openCard(page, peer)).getByRole('button', { name: `Relay ${peer}`, exact: true })).toBeDisabled();
-  dirty = true; await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  dirty = true; await recheckConsole(page);
   await openCard(page, worker === 'codex' ? 'Codex' : 'Claude');
   await expect(relay).toBeDisabled(); await expect(baseline).toHaveValue('c'.repeat(40));
   await expect(author.getByText(new RegExp(`Relay ${peer}: 1 commit plus current changes after cccccc`))).toBeVisible();
@@ -1030,7 +1040,7 @@ test('a finished human objection explains disabled input beside its check and re
   await update.getByLabel('Add detail for Claude').fill('Use normal Git status behavior.');
   // The check sits beside the input; Take control is offered right there too, and in Control access.
   const check = update.getByRole('group', { name: 'Input check for Claude' });
-  await expect(page.getByRole('region', { name: 'Control', exact: true }).locator('details.take-control-here')).toHaveAttribute('open', '');
+  await expect(page.getByRole('article', { name: 'Claude pane', exact: true }).getByRole('tabpanel', { name: 'Control', exact: true }).locator('details.take-control-here')).toHaveAttribute('open', '');
   await expect(check.getByRole('checkbox')).toBeDisabled();
   await expect(check).toContainText('This run paused after an objection requiring human direction.');
   await expect(check).toContainText('Take control');
@@ -1041,7 +1051,7 @@ test('a finished human objection explains disabled input beside its check and re
   await expect(check.getByRole('checkbox')).toBeDisabled(); expect(writes).toEqual([]);
   await page.screenshot({ path: info.outputPath('objection-input-disabled.png'), fullPage: true });
   // Taking control needs no trip to Control access: one check beside the input lists what it ends.
-  const here = page.getByRole('region', { name: 'Control', exact: true }).locator('details.take-control-here');
+  const here = page.getByRole('article', { name: 'Claude pane', exact: true }).getByRole('tabpanel', { name: 'Control', exact: true }).locator('details.take-control-here');
   await expect(here.getByRole('list', { name: 'Consequences of proceeding' })).toContainText('paused run for');
   await expect(here.getByRole('button', { name: 'Take control', exact: true })).toBeDisabled();
   await here.getByRole('checkbox', { name: 'Take control here', exact: true }).check(); expect(writes).toEqual([]);
@@ -1069,6 +1079,7 @@ test('owned composer sends literal input only to the acknowledged holder and che
   // The inspection check for literal input is shown once, beside the selected agent's input.
   const inspected = update.getByRole('checkbox', { name: /I inspected Codex/ }); await expect(inspected).toBeEnabled({ timeout: 8000 });
   await inspected.check();
+  await openCard(page, 'Claude');
   const other = page.getByRole('region', { name: 'Input for Claude', exact: true });
   await other.getByLabel('Add detail for Claude').fill('Keep this separate draft.');
   await expect(inspected).toHaveCount(0);

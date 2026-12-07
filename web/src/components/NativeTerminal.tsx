@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useLayoutEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { TerminalConnection, TerminalFrame, TerminalTarget, KeyboardResult, ManualWriter } from '../contracts/terminals';
 import { api, HttpError } from '../client/api';
@@ -39,10 +39,44 @@ const TOOL_HELP = [
 type Queued = { bytes: Uint8Array; start: boolean; image?: undefined } | { image: { key: string; attachmentId: string }; start: true; bytes?: undefined };
 /** Refused by the server before anything was written: the image stays ready for a later, deliberate Insert. */
 class ImageRefused extends Error {}
+/** The slot gets whatever width is left after the primary tools. Measure the actual icons, including touch targets. */
+function SecondaryTerminalTools({ children }: { children: ReactNode }) {
+  const slot = useRef<HTMLDivElement>(null), row = useRef<HTMLDivElement>(null), toggle = useRef<HTMLButtonElement>(null);
+  const [compact, setCompact] = useState(false), [open, setOpen] = useState(false);
+  const id = useId();
+  useLayoutEffect(() => {
+    const space = slot.current!, tools = row.current!, popup = tools.parentElement!, pane = space.closest('article')!;
+    const measure = () => {
+      if (!space.clientWidth) return;
+      const narrow = tools.offsetWidth > space.clientWidth;
+      setCompact(narrow);
+      if (!narrow) { setOpen(false); return; }
+      const anchor = space.getBoundingClientRect(), bounds = pane.getBoundingClientRect();
+      const left = Math.max(bounds.left + 4, Math.min(anchor.left, bounds.right - popup.offsetWidth - 4));
+      popup.style.setProperty('--tools-left', `${left - anchor.left}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(space); observer.observe(tools); observer.observe(pane);
+    return () => observer.disconnect();
+  }, [compact, open]);
+  return <div className="secondary-slot" ref={slot}>
+    <div className={`tool-overflow${compact ? ' compact' : ''}`}
+      onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+      onKeyDown={e => { if (open && e.key === 'Escape') { e.stopPropagation(); setOpen(false); toggle.current?.focus(); } }}>
+      {compact && <button type="button" ref={toggle} className="icon-button" aria-label="More terminal tools" title="More terminal tools"
+        aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>⋯</button>}
+      <div id={id} className="extra-tools" inert={compact && !open}>
+        <div ref={row} className="secondary-tool-row">{children}</div>
+      </div>
+    </div>
+  </div>;
+}
 /** Workspace input starts only with the Terminal toggle. Independent app terminals start input on connection. */
-export function NativeTerminal({ ref, token, target, clientInstanceId, label, fallback, capturedAt, held, holder, cliChanged = false, refresh, viewEpoch = 0, inputEnabled = true, autoInput = false, workspace, imagesSupported = false }: {
+export function NativeTerminal({ ref, token, target, clientInstanceId, label, fallback, capturedAt, held, holder, cliChanged = false, refresh, viewEpoch = 0, inputEnabled = true, autoInput = false, workspace, imagesSupported = false, pane }: {
   ref?: Ref<NativeTerminalHandle>;
   token: string; target: TerminalTarget; clientInstanceId: string; label: string; fallback: ReactNode;
+  pane?: { heading: ReactNode; tabs: ReactNode; terminalPanelId?: string; control: boolean; attention: boolean; onWarning: (trigger: HTMLElement, keyboard: boolean) => void; tools: ReactNode; feedback: ReactNode; id: string };
   /** Canonical worktree root of this pane's workspace; images uploaded here belong to it. */
   workspace?: string;
   /** Image insertion is verified for this registered CLI (Claude Code or Codex). */
@@ -57,7 +91,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   /** An app terminal outside the manual-input barrier (Global AI): input starts once connected, with no Display/Terminal switch. */
   autoInput?: boolean;
 }) {
-  const mount = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), root = useRef<HTMLElement>(null);
+  const mount = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), body = useRef<HTMLDivElement>(null);
   // One input event may span several 4 KiB chunks; `start` marks each event's first chunk. `failed` makes the next toggle reconnect first.
   const live = useRef<{ id: string; bootId: string; paneId: string; sessionId: string; generation: string; writer: boolean; ready: boolean; failed: boolean; seq: number; queue: Queued[]; bytes: number; sending: boolean; draining: Promise<void> | null; ws: WebSocket } | null>(null);
   const [connected, setConnected] = useState(false), [native, setNative] = useState(false), [writer, setWriter] = useState(false);
@@ -110,8 +144,8 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   function focusControl() {
     clearModifiers();
     const visible = (el: HTMLElement | null | undefined) => el && el.getClientRects().length ? el : null;
-    const destination = visible(document.querySelector<HTMLElement>('.surface-switch button[aria-pressed=true]'))
-      ?? visible(document.querySelector<HTMLElement>('.access-entry'))
+    const destination = visible(body.current?.closest('article')?.querySelector<HTMLElement>('.pane-tabs [aria-selected=true]'))
+      ?? visible(document.querySelector<HTMLElement>('[aria-controls="control-access"]'))
       ?? mount.current?.closest('section')?.querySelector<HTMLButtonElement>('button');
     destination?.focus();
   }
@@ -156,7 +190,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   function enqueue(bytes: Uint8Array) {
     const c = live.current; if (!c?.writer || !c.ready) return;
     // A hidden terminal (Control shown, Focus, another tab) admits no new input event; one already queued still finishes draining.
-    if (!root.current?.getClientRects().length) return;
+    if (!body.current?.getClientRects().length) return;
     if (bytes.length + c.bytes > 256 * 1024) { loseInput('Paste exceeds the 256 KiB input limit. Inspect before reconnecting.'); return; }
     for (let i=0;i<bytes.length;i+=4096) c.queue.push({ bytes: bytes.slice(i,i+4096), start: i===0 });
     c.bytes += bytes.length; void drain();
@@ -182,7 +216,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   /** Attaches pasted or chosen images to this card's tray, only in Terminal mode on a visible card; nothing is uploaded otherwise. */
   function attachImages(files: File[]) {
     const c = live.current;
-    if (!enabled.current || !c?.ready || !root.current?.getClientRects().length) { setNotice('Switch this terminal to Terminal mode to attach images. Nothing was uploaded.'); return; }
+    if (!enabled.current || !c?.ready || !body.current?.getClientRects().length) { setNotice('Switch this terminal to Terminal mode to attach images. Nothing was uploaded.'); return; }
     if (!imagesSupported || !workspace) { setNotice('Image insertion is verified only for registered Claude Code and Codex terminals. Nothing was uploaded.'); return; }
     const problems = imagesRef.current.add(files);
     setNotice(problems.length ? `${problems.join(' ')}` : 'Image attached below. Choose Insert to add its reference to the prompt; nothing is inserted or submitted automatically.');
@@ -193,7 +227,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   /** One explicit insertion, frozen to this connection, generation and sequence, queued behind nothing: typed input must finish first. */
   function insertImage(item: ImageItem) {
     const c = live.current;
-    if (insertBlocked || !c?.ready || !c.writer || !item.receipt || !root.current?.getClientRects().length) { setNotice(insertBlocked || 'Switch to Terminal to insert an image.'); return; }
+    if (insertBlocked || !c?.ready || !c.writer || !item.receipt || !body.current?.getClientRects().length) { setNotice(insertBlocked || 'Switch to Terminal to insert an image.'); return; }
     if (c.queue.length || c.sending) { setNotice('Wait for typed input to finish sending, then insert the image.'); return; }
     clearModifiers(); imagesRef.current.setStatus(item.key, 'inserting');
     c.queue.push({ image: { key: item.key, attachmentId: item.receipt.id }, start: true }); void drain();
@@ -207,7 +241,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
     try {
       if(!navigator.clipboard?.readText)throw Error('Clipboard text is unavailable. Use the keyboard or system Paste action in the terminal.');
       const text=await navigator.clipboard.readText();
-      if(live.current!==c||!c.ready||c.generation!==generation||c.seq!==seq||revision!==transientRevision.current||document.activeElement!==focused||!root.current?.getClientRects().length){
+      if(live.current!==c||!c.ready||c.generation!==generation||c.seq!==seq||revision!==transientRevision.current||document.activeElement!==focused||!body.current?.getClientRects().length){
         setNotice('Clipboard text was not pasted because input, focus or the terminal mode changed. Paste again at the intended prompt.');return;
       }
       if(allowPaste(text)){clearModifiers();terminal.current?.paste(text);terminal.current?.focus();}
@@ -389,8 +423,19 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   }));
   const badge: keyof typeof BADGES = writer ? 'Typing enabled' : !connected ? 'Disconnected' : cliChanged ? 'Manual CLI/shell'
     : held ? (holder === 'unresolved' ? 'Observing · manual input unresolved' : 'Observing · manual input held') : 'Observing';
+  const keyboardWarning = badge === 'Observing · manual input unresolved' || badge === 'Observing · manual input held';
+  const paneWarning = pane && (keyboardWarning || badge === 'Manual CLI/shell');
   const softKey = (key: KeyboardEventInit) => { clearModifiers(); terminal.current?.textarea?.dispatchEvent(new KeyboardEvent('keydown', key)); terminal.current?.textarea?.dispatchEvent(new KeyboardEvent('keyup', key)); terminal.current?.focus(); };
-  return <section ref={root} className={`native-terminal${expanded?' expanded':''}`} data-expanded={expanded} aria-label={`${label} terminal`} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))clearTransient();}}
+  const statusLine = <p className={pane ? "pane-footer" : "fine"} role="status">{pane && <span className="mono">{pane.id} · </span>}{notice}{active && ` · ${active}`}{focused && ' · Ctrl+Shift+Esc: leave terminal focus'}</p>;
+  const secondaryTools = <>
+    <IconButton icon={capture ? '🖥️' : '📄'} label={capture ? 'Show terminal' : 'Captured text'} help="A readable, selectable snapshot with its timestamp, not the live terminal." aria-pressed={capture} onClick={()=>setCapture(x=>!x)} />
+    <IconButton icon="♿" label="Screen reader mode" help="Expose terminal output to assistive technology. Turn it off if a software keyboard cannot type; Captured text is the alternative." aria-pressed={screenReader} onClick={()=>{setScreenReader(!screenReader);if(terminal.current)terminal.current.options.screenReaderMode=!screenReader;}} />
+      <HelpTip label="Terminal tools help" help={autoInput ? 'Typing starts when Helper connects. Keys and paste go to Helper independently of workspace terminals. Reconnect restores input without replaying it.' : <>{TOOL_HELP.map(([icon, name, text]) => <span key={name} className="legend-line">{icon} <strong>{name}</strong>: {text}</span>)}</>} />
+  </>;
+  return <section className={`native-terminal${expanded?' expanded':''}`} data-expanded={expanded} aria-label={pane?.control ? undefined : `${label} terminal`} onBlurCapture={e => {
+    // The view tabs live inside this toolbar, but leaving for them still drops unsent input.
+    if (!e.currentTarget.contains(e.relatedTarget) || e.currentTarget.querySelector('.pane-tabs')?.contains(e.relatedTarget)) clearTransient();
+  }}
     onPasteCapture={event=>{
       if(!mount.current?.contains(event.target as Node))return;
       // Image files take a separate upload path; the same paste never also types text. Display mode uploads nothing and asks nothing.
@@ -400,11 +445,16 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       if(!allowPaste(text)){event.preventDefault();event.stopPropagation();}else clearModifiers();
     }}>
     {/* The mode toggle already shows typing or viewing; the status badge appears only for states the toggle cannot show. */}
-    <div className="terminal-tools">{!autoInput && (!inputEnabled || (badge !== 'Typing enabled' && badge !== 'Observing')) && <StatusIcon icon={BADGES[badge][0]} label={badge} help={BADGES[badge][1]} />}
+    <div className={pane ? "terminal-tools pane-header" : "terminal-tools"}>{pane?.heading}{pane?.tabs}
+      {!pane?.control && <div className="terminal-tool-buttons"><div className="primary-tools">
+      {paneWarning ? !pane.attention && <IconButton icon={BADGES[badge][0]} label={badge}
+        help={`${BADGES[badge][1]} Open details.`} onClick={e => pane.onWarning(e.currentTarget, keyboardWarning)} />
+        : !autoInput && (!inputEnabled || (badge !== 'Typing enabled' && badge !== 'Observing')) && <StatusIcon icon={BADGES[badge][0]} label={badge} help={BADGES[badge][1]} />}
       {inputEnabled && !autoInput && <IconButton icon={writer ? '⌨️' : '👁️'} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
         help={writer ? 'Terminal: typing goes to this pane. Press to switch to Display (view only); input already sent stays, and automation waits until manual input is reconciled.'
           : 'Display: view only. Press to switch to Terminal and type here. If the connection failed, this reconnects first.'}
         onClick={event=>{if(!event.isTrusted)return;void (writer ? enterDisplay() : enterTerminal());}} />}
+      {pane?.tools}
       {connected && writer && <IconButton icon="📋" label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)void pasteText();}} />}
       {connected && writer && imagesSupported && <AttachImageButton label="Attach image" icon="🖼️" help="Choose PNG or JPEG images for this pane. They upload to this host; Insert adds one reference to the prompt, never Enter." disabled={capture||!native}
         onOpen={() => { const c = live.current; if (!c?.ready) return false; pickerIntent.current = { connection: c, generation: c.generation, view: viewEpochRef.current, target: targetMemory }; return true; }}
@@ -414,16 +464,22 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       {(!connected || (autoInput && !writer)) && <IconButton icon={epoch ? '🔄' : '▶️'} label={epoch ? 'Reconnect' : 'Open terminal'} disabled={autoInput && busy}
         help={autoInput ? 'Reconnect to continue typing. Input already sent is never replayed.' : 'Watch this pane live. This does not start typing.'}
         onClick={() => reset(autoInput ? 'Reconnecting terminal input…' : 'Reconnecting as observer…', false)} />}
-      <IconButton icon={capture ? '🖥️' : '📄'} label={capture ? 'Show terminal' : 'Captured text'} help="A readable, selectable snapshot with its timestamp, not the live terminal." aria-pressed={capture} onClick={()=>setCapture(x=>!x)} />
       <IconButton icon={expanded ? '⤡' : '⤢'} label={expanded ? 'Collapse terminal' : 'Expand terminal'} help="Enlarge within the page. It does not reconnect or change the terminal mode." aria-expanded={expanded} onClick={()=>setExpanded(!expanded)} />
-      <IconButton icon="♿" label="Screen reader mode" help="Expose terminal output to assistive technology. Turn it off if a software keyboard cannot type; Captured text is the alternative." aria-pressed={screenReader} onClick={()=>{setScreenReader(!screenReader);if(terminal.current)terminal.current.options.screenReaderMode=!screenReader;}} />
-      <HelpTip label="Terminal tools help" help={autoInput ? 'Typing starts when Helper connects. Keys and paste go to Helper independently of workspace terminals. Reconnect restores input without replaying it.' : <>{TOOL_HELP.map(([icon, name, text]) => <span key={name} className="legend-line">{icon} <strong>{name}</strong>: {text}</span>)}</>} /></div>
+      </div>
+      {pane ? <SecondaryTerminalTools>{secondaryTools}</SecondaryTerminalTools> : secondaryTools}
+      </div>}
+    </div>
+    <div ref={body} role={pane?.terminalPanelId ? 'tabpanel' : undefined} id={pane?.terminalPanelId}
+      aria-labelledby={pane?.terminalPanelId && `${pane.terminalPanelId}-tab`} hidden={pane?.control}>
+    {pane?.feedback}
     {screenReader && <p className="fine">If your keyboard cannot enter text in this mode, turn it off. Captured text is also available for reading.</p>}
     <AttachmentTray label={`Images for ${label}`} tray={images} onMessage={setNotice} insert={{ onInsert: insertImage, blocked: insertBlocked }} />
     {images.items.length > 0 && <p className="fine">{IMAGE_LIMIT_NOTE} Images stay on this host; a submitted prompt may send them to the CLI’s provider.</p>}
-    <p className="fine" role="status">{notice}{active && ` · ${active}`}{focused && ' · Ctrl+Shift+Esc: leave terminal focus'}</p>
+    {!pane && statusLine}
     <div ref={mount} className="xterm-mount" hidden={capture || !native} aria-label={`${label} native output`} onFocus={() => setFocused(true)} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) { setFocused(false); leaving.current = false; } }} />
     {(capture || !native) && <><p className="fine">{capturedAt ? `Snapshot captured at ${new Date(capturedAt).toLocaleTimeString()}` : 'Snapshot only'}{connected && !native && ' · native observation unavailable'}{writer && !native ? autoInput ? ' · Waiting for the terminal screen' : ' · Terminal mode: this pane has no native screen here, switch to Display' : ''}</p>{fallback}</>}
+    {pane && statusLine}
     {connected && writer && <div className="terminal-keys" aria-label="Terminal keys">{(['ctrl','alt'] as const).map(key=><button type="button" key={key} aria-label={`${key==='ctrl'?'Ctrl':'Alt'} next key`} aria-pressed={modifierState[key]} onClick={()=>{modifiers.current={...modifiers.current,[key]:!modifiers.current[key]};setModifierState(modifiers.current);terminal.current?.focus();}}>{key==='ctrl'?'Ctrl':'Alt'}</button>)}{[['Esc','Escape',27],['Tab','Tab',9],['↑','ArrowUp',38],['↓','ArrowDown',40],['←','ArrowLeft',37],['→','ArrowRight',39],['Ctrl-C','c',67],['Enter','Enter',13]].map(([name,key,keyCode])=><button type="button" key={name} onClick={event=>{if(!event.isTrusted)return;softKey({key:String(key),keyCode:Number(keyCode),ctrlKey:name==='Ctrl-C'||modifiers.current.ctrl,altKey:modifiers.current.alt,bubbles:true,cancelable:true});}}>{name}</button>)}</div>}
+    </div>
   </section>;
 }

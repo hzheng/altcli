@@ -1,17 +1,17 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ClearContextInput, CommandRecord } from '../contracts/api';
 import type { AgentActivity, ManagedSession } from '../contracts/workflow';
+import { IconButton } from './Hint';
 import { api, HttpError } from '../client/api';
 import { clearContextCommand } from '../core/clear-context';
 import { overrideKey, useMounted, type Override } from './Holds';
 
 /** A deliberate per-agent conversation reset, separate from task instructions and Git/worktree cleanup. */
-export function ClearContext({ token, agent, activity, blocked, reasonShown, busy, viewKey, override, submit, refresh, onUncertain }: {
+export function ClearContext({ token, agent, activity, blocked, children, busy, viewKey, override, submit, refresh, onUncertain }: {
   token: string; agent: ManagedSession; activity?: AgentActivity; blocked: string; busy: boolean; viewKey: string;
   override: Override | null;
-  /** The pane already displays its input-mode blocker beside this action. */
-  reasonShown: boolean;
+  children: (button: ReactNode, feedback: ReactNode) => ReactNode;
   submit: (work: () => Promise<void>) => Promise<void>; refresh: () => Promise<void>; onUncertain: (id: string) => void;
 }) {
   const [confirmation, setConfirmation] = useState(''), [message, setMessage] = useState('');
@@ -24,7 +24,8 @@ export function ClearContext({ token, agent, activity, blocked, reasonShown, bus
   useEffect(() => { setConfirmation(''); }, [key]);
   // Releasing the holds changes the override: the receipt or partial-release report of this click must stay visible.
   useEffect(() => { setMessage(''); }, [intentKey]);
-  if (!command) return null;
+  const trigger = useRef<HTMLButtonElement>(null);
+  if (!command) return children(null, null);
   async function clear() {
     if (busy || reason || confirmation !== key) return;
     const input: ClearContextInput = { requestId: crypto.randomUUID(), agentId: agent.id, registrationId: agent.registrationId,
@@ -52,17 +53,21 @@ export function ClearContext({ token, agent, activity, blocked, reasonShown, bus
       } finally { await refresh(); }
     });
   }
-  return <div className="clear-context">
-    <button type="button" className="quiet" disabled={busy || !!reason} title={reason || 'Start a fresh conversation in this agent’s existing terminal.'}
-      aria-expanded={confirmation === key} onClick={() => { setMessage(''); setConfirmation(confirmation === key ? '' : key); }}>Clear context…</button>
-    {reason && !reasonShown && <span className="fine">{reason}</span>}
+  const blockedReason = reason || (busy ? 'Wait for the current action to finish.' : '');
+  const button = <IconButton ref={trigger} icon="🧹" label="Clear context…" className="clear-context" aria-disabled={!!blockedReason}
+    title={blockedReason || undefined} help={blockedReason || 'Start a fresh conversation in this agent’s existing terminal.'}
+    aria-expanded={confirmation === key} onClick={() => {
+      if (blockedReason) { setMessage(blockedReason); return; }
+      setMessage(''); setConfirmation(confirmation === key ? '' : key);
+    }} />;
+  return children(button, <>
     {confirmation === key && <section className="notice" aria-label={`Clear context for ${agent.label}`}>
       <p>Send <code>{command}</code> to <strong>{agent.label}</strong> in <code>{agent.cwd ?? agent.repository}</code> and start a fresh conversation? The agent will lose this conversation’s context. Files, commits and the tmux session stay in place.</p>
       <p>Confirm its prompt is empty and the agent and its background work have finished.</p>
       {!!override?.lines.length && <><p>Confirming also accepts:</p><ul className="consequences" aria-label="Consequences of clearing context">{override.lines.map(line => <li key={line}>{line}</li>)}</ul></>}
       <div className="pane-buttons"><button type="button" disabled={busy || !!reason} onClick={() => void clear()}>Clear {agent.label} context</button>
-        <button type="button" onClick={() => setConfirmation('')}>Cancel</button></div>
+        <button type="button" onClick={() => { setConfirmation(''); trigger.current?.focus(); }}>Cancel</button></div>
     </section>}
     {message && <p className="fine" role="status">{message}</p>}
-  </div>;
+  </>);
 }

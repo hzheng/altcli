@@ -195,7 +195,7 @@ by hand.
 The browser selects the viewed agent and Control recipient together; DOM focus and
 keyboard grants remain separate. Browser input remains bound to its original pane. Control-pane drafts, including the Plan brief, stay editable while
 a keyboard or manual barrier holds dispatch; only their actions are blocked, with
-the reason shown. Ctrl+Shift+Escape leaves terminal focus for the visible Terminal/Control switch
+the reason shown. Ctrl+Shift+Escape leaves terminal focus for that pane’s selected view tab
 (or the Control access entry); the terminal shows this hint while it has
 focus, and it never sends input or changes keyboard ownership. Focus moves on the
 shortcut's first key release, so xterm also sees that release and does not ignore the
@@ -212,36 +212,39 @@ for example it exited to a shell), **Observing · manual input unresolved** or *
 other exceptional states; ordinary **Typing enabled** and **Observing** badges are omitted while
 the toggle is available. Help text (on hover, keyboard focus and tap) says what it means and what to do;
 actionable failures stay visible in the status line. The page's connection indicator works the
-same way (🟢 Connected, 🔴 Not current, ⏳ Connecting); it is not agent activity or readiness. The status
-line shows the actual pane, foreground command and effective window size. If focus
+same way (🟢 Connected, 🔴 Not current, ⏳ Connecting); it is not agent activity or readiness. In a Console workspace pane, the status line below the output shows the actual pane, foreground command and effective window size. If focus
 moved elsewhere while a keyboard grant was pending, the terminal does not take
 focus back. The toggle queues no first input. With native terminals
 enabled, Settings also explains the worktree scope and global fallback and the terminal limits.
 
-The worktree group row keeps **Agents** immediately left of local **Settings**, including
-in Stage relay. Agents expands the checkout status table; Settings edits the phase’s
-branch and collaboration choices. Global Settings holds preferences and host configuration.
+The checkout row keeps **Agents (N)** immediately left of **Run settings**, including
+in Stage relay. Agents shows group membership, activity evidence and ownership.
+The activity word opens the corresponding agent’s row. When an agent needs attention,
+a single ⚠️ in its heading opens the matching run in Attention, or the agent’s
+activity details when there is no matching item. Its help also identifies a manual
+input hold on the checkout. **Activity details ▸** expands that agent’s evidence directly below its warning,
+above the next warning. It can stay open while you inspect Control access. Run settings edits the next
+run’s branch and collaboration choices. Worktree details, Agents, Run settings,
+Run details and Control access share one panel. Global Settings holds preferences and host configuration.
 
-The shared Control frame keeps a separate composer for each agent:
-- **Terminal / Control:** outside Plan the terminals and Control share one frame, and the switch
-  shows one of them (Terminal first, remembered per workspace until Lock). The run's actual phase
-  decides, so an owned Plan run keeps the Plan layout. The hidden surface stays mounted: terminals
-  keep their connections and keyboard generation, a hidden terminal admits no new input event (an
-  event already partly sent still drains), and Control keeps its drafts. Switching sends nothing and
-  revokes readiness; the selected agent's status stays in the frame header.
-- **Control below / Control beside** (Plan only): on windows at least 1280 px wide, the pane
-  can sit beside the terminal stage. The choice is remembered in this browser;
+Each Implementation pane has its own composer and terminal connection.
+
+- The **Terminal** and **Control** tabs stay in place in each agent’s toolbar. Use Left and Right
+  Arrow to switch tabs while the tab strip has focus. Terminal is the initial
+  view. Each agent’s choice is remembered in its workspace until Lock. The hidden terminal
+  stays connected and keeps its keyboard generation. It admits no new input event, and an event
+  already partly sent still drains. Control keeps its draft. Switching clears readiness and sends
+  nothing. An accepted send returns the recipient to Terminal. An owned Plan uses the Plan layout.
+- **Control below / Control beside** in the Plan control header chooses its placement on windows
+  at least 1280 px wide. The choice is remembered in this browser;
   narrower windows stack it below.
 - **Open control drawer** (Plan only): at phone widths, the same pane opens as a bottom
   drawer. Escape or **Close drawer** returns focus to the toggle.
-- **Agent selector:** the tabs above the terminals choose the terminal shown and the
-  control recipient together (Plan setup addresses the whole group). In Parallel,
-  clicking a card's heading or focusing its controls does the same. Parallel shows all agent
-  controls, side by side on wide screens and stacked on phones; Focus shows one. Each keeps
-  its own draft, and only the active card shows its readiness check, beside its actions.
-  Selection starts on a working agent. In Focus it
-  then follows the next agent that starts working; in Parallel it is held. Either way it
-  revokes readiness and sends nothing; it never selects the keyboard writer.
+- **Parallel / Focus** beside the phase switch controls which panes are visible. Parallel shows
+  panes side by side on wide screens or stacked on phones. Select an agent by its pane heading
+  or composer. Focus shows one agent and offers a picker in its pane heading. It follows the
+  next agent that starts working. Selection clears readiness and keeps keyboard input bound
+  to its pane. Plan setup addresses the whole group.
 - **Readiness:** each action's one check sits beside it and is offered only while the Console
   shows that action. While a controller run, an uncertain delivery or request, or manual input
   holds the checkout, the check lists each consequence and the action clears those holds in the
@@ -259,20 +262,26 @@ The shared Control frame keeps a separate composer for each agent:
   successors replace a recipient’s unsent draft on dispatch. The initial Plan, context
   resets and initial API requests without draft consent keep the draft guard.
 - **Control access:** one nonmodal panel in the selected worktree's Console, opened beside the
-  worktree selector and reachable even when that worktree has no agents. Projects, Settings
+  worktree selector and reachable even when that worktree has no agents. A checkout warning’s
+  **Details ▸** opens Control access at that warning. **Details ▾** collapses the panel.
+  Setup warnings open Projects for inspection. Projects, Settings
   and Helper do not show it. Its open state is remembered per worktree, and takeover names the
-  exact checkout. It explains that worktree's holds and holds typing stops, manual-input
-  reconciliation, the controller's run card with pause and one-click checkpoint or handoff
-  continuation, a list of what to notice, one **Take control…** confirmation (ending this
-  checkout's controller run, clearing an uncertain-request warning, releasing an older delivery
-  hold and recording the decision on earlier manual input, in that order), one-click **Mark
-  <agent> Ready** and workspace reset. Nothing there is required before an action; opening or
-  closing the panel changes nothing.
+  exact checkout. **Needs you** describes the holds that require attention. **Take control…**
+  confirms ending the checkout’s controller run, clearing an uncertain-request warning,
+  releasing an older delivery hold and recording the decision on earlier manual input, in that
+  order. **Mark <agent> Ready**, workspace reset and **Other notes** are in the same panel.
+  The checkout row shows the owned run’s next step and opens **Run details** for checkpoint
+  and queued-handoff inspection. Viewing these panels sends no command.
 
 Terminal tools are icon buttons that keep their full accessible names, with help on hover and
 focus, and a **?** legend that also works by tap: **Reconnect** 🔄 (observe only), **Captured text** 📄 / **Show terminal** 🖥️, **Expand terminal** ⤢ / **Collapse terminal** ⤡,
 **Screen reader mode** ♿, **Paste text** 📋 and **Attach image** 🖼️. **Expand terminal** enlarges the
 existing surface in the page without opening a new connection or changing keyboard ownership.
+In a workspace pane the mode toggle, **Clear context…** (🧹) and Expand share the
+agent heading. Paste and Attach image appear while typing. Captured text, Screen reader
+mode and the legend appear alongside them when they fit. In a narrow toolbar, **More
+terminal tools** (⋯) opens these three controls beside its button. Captured-only workspace
+panes retain Clear context and the snapshot timestamp. Helper keeps its own toolbar.
 The former visible focus-escape button is gone (September 25 decision); the shortcut and its
 on-focus hint remain. A focus outline identifies the active surface. Snapshot timestamps appear only alongside the captured-text fallback.
 Multiline paste into a terminal without bracketed-paste support requires a

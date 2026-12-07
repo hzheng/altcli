@@ -5,7 +5,7 @@ import type { AttachmentReceipt } from '../src/contracts/attachments';
 import type { PlanStart } from '../src/contracts/planning';
 import type { StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { openCard, readiness, showSurface } from './ui';
+import { selectAgent, openCard, readiness, showSurface } from './ui';
 
 // Real uploads to the mock host's private storage; browser start requests are intercepted where noted. Synthetic ClipboardEvents
 // prove the handlers only, not operating-system clipboard support.
@@ -28,7 +28,7 @@ test.beforeEach(async ({ request }) => {
 test.afterEach(async ({ page, request }) => { await page.unrouteAll({ behavior: 'wait' }); await reconcileKeyboard(request); });
 async function unlock(page: Page) { await page.goto('/'); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click(); }
 async function terminalMode(page: Page, name = 'Codex') {
-  await page.getByRole('navigation', { name: 'Agent' }).getByRole('button', { name, exact: true }).click(); await showSurface(page, 'Terminal');
+  await selectAgent(page, name); await showSurface(page, 'Terminal');
   const card = page.getByRole('region', { name: `${name} terminal`, exact: true });
   await card.getByRole('button', { name: 'Terminal mode', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Terminal mode', exact: true, pressed: true })).toBeVisible();

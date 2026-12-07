@@ -76,7 +76,7 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
       own records and need no model. Opening one shows the existing control; it approves, resumes or retries nothing.</p>
     {stale && <p className="notice" role="status">The console is not current; these items are the last reported state.</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
-    {!items.length ? <p>Nothing needs attention.</p> : <ul className="attention-items" aria-label="Open attention items">{items.map(item => <li key={item.id} className={unseen(item) ? 'unseen' : undefined}>
+    {!items.length ? <p>Nothing needs attention.</p> : <ul className="attention-items" aria-label="Open attention items">{items.map(item => <li key={item.id} id={`attention-item-${item.id}`} tabIndex={-1} className={unseen(item) ? 'unseen' : undefined}>
       <div className="attention-title"><span className="badge">{item.kind}</span><strong>{item.title}</strong>{unseen(item) && <span className="badge warning">Not seen</span>}</div>
       <p className="mono attention-subject" title={item.subject.type === 'helper' ? item.subject.instanceId : item.subject.repository}>{subjectOf(item)}</p>
       {item.detail && <p className="attention-detail">{item.detail}</p>}

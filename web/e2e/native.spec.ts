@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
+import { revealTerminalTools, selectAgent, activeControl, checkoutAgents, worktreeDetails, recheckConsole, backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
 const headers={Authorization:`Bearer ${'a'.repeat(64)}`};
 async function state(request:APIRequestContext):Promise<WorkflowState>{return (await request.get('/api/v1/state',{headers})).json();}
 async function post(request:APIRequestContext,path:string,data:unknown){const r=await request.post(`/api/v1/${path}`,{headers,data});expect(r.ok(),await r.text()).toBe(true);return r.json();}
@@ -16,7 +16,7 @@ async function reconcileFixtureKeyboard(request:APIRequestContext) {
 }
 /** The Terminal toggle admits the exact terminal; selecting or focusing it still grants nothing. */
 async function toggleTerminal(page:Page,name:string) {
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name,exact:true}).click();await showSurface(page,'Terminal');
+  await selectAgent(page, name);await showSurface(page,'Terminal');
   const terminal=page.getByRole('region',{name:`${name} terminal`,exact:true});
   const toggle=terminal.getByRole('button',{name:'Terminal mode',exact:true});await expect(toggle).toBeEnabled();await toggle.click();
   return terminal;
@@ -41,7 +41,7 @@ async function expectKeyboard(page:Page,_name:string) {
 }
 /** A terminal card's state. Typing and plain viewing are shown by the mode toggle alone; other states by a status badge. */
 const badge=(card:Locator,name:string)=>name==='Typing enabled'||name==='Observing'
-  ?card.getByRole('button',{name:'Terminal mode',exact:true,pressed:name==='Typing enabled'}):card.getByRole('img',{name,exact:true});
+  ?card.getByRole('button',{name:'Terminal mode',exact:true,pressed:name==='Typing enabled'}):card.getByRole(name==='Disconnected'?'img':'button',{name,exact:true});
 async function openKeyboard(page:Page) {
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
   const card=page.getByRole('region',{name:'Codex terminal',exact:true});
@@ -63,7 +63,7 @@ test('a worktree hold stays visible in status but does not enter another workspa
     await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Projects',exact:true}).click();
     await page.getByRole('button',{name:'Project other',exact:true}).click();await expandWorktree(page,'other');
     await page.getByRole('button',{name:'Open other',exact:true}).click();
-    await expect(page.locator('.context-bar')).toContainText('/demo/other');
+    await expect(await worktreeDetails(page)).toContainText('/demo/other');
     await expect(page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
     await takeKeyboard(page,'Other Codex');
     await expect.poll(async()=>((await state(request)).manualSessions??[]).length).toBe(2);
@@ -122,9 +122,9 @@ async function prepareKeyboardSend(page:Page,recipient='Codex') {
     await route.fulfill({response,json:body});
   });
   const terminal=await openKeyboard(page);
-  // Control replaces the terminals in the frame; the writer's terminal stays mounted and connected.
+  // Choosing the recipient's controls keeps the writer's terminal mounted and connected.
   await openCard(page,recipient);
-  const control=page.getByRole('region',{name:'Control',exact:true});
+  const control=activeControl(page);
   const draft=control.getByLabel(`Instruction for ${recipient}`);
   await draft.fill('Implement the acknowledged handoff.');
   await control.getByRole('region',{name:`Actions for ${recipient}`,exact:true}).getByLabel('After send').selectOption('commit');
@@ -170,14 +170,14 @@ for(const change of ['draft','restored draft','target','view','activity'] as con
         body.activities=body.activities.map((a:{agentId:string})=>a.agentId==='codex'?{...a,state:'working',detail:'New external work after settlement.'}:a);
         await route.fulfill({response,json:body});
       });
-      await expect(pane(page,'Codex')).toContainText('New external work after settlement.');
-    } else if(change==='target')await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Claude',exact:true}).click();
+      await expect((await checkoutAgents(page)).locator('#agent-detail-codex')).toContainText('New external work after settlement.');
+    } else if(change==='target')await selectAgent(page, 'Claude');
     else await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Projects',exact:true}).click();
     release();await done;
     if(change==='view')await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Console',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Recheck',exact:true}).first()).toBeEnabled();
+    await expect(page.getByRole('button',{name:'Worktree details',exact:true})).toBeEnabled();
     if(change!=='target')await expect(control.getByRole('alert')).toContainText('nothing was sent');
-    else await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Codex',exact:true}).click();
+    else await selectAgent(page, 'Codex');
     await expect(draft).toHaveValue(change==='draft'?'A newer draft must survive.':'Implement the acknowledged handoff.');
     // The acknowledged holds were cleared (that was consented to); only the send was cancelled.
     expect(starts).toEqual([]);expect((await state(request)).manualSessions).toEqual([]);
@@ -224,7 +224,7 @@ test('an uncertain acknowledgement step is never retried and sends nothing',asyn
   await send.click();
   await expect(control.getByRole('alert')).toContainText('The last step’s result is unknown');
   await expect(draft).toHaveValue('Implement the acknowledged handoff.');
-  await expect(page.getByRole('button',{name:'Recheck',exact:true}).first()).toBeEnabled();
+  await expect(page.getByRole('button',{name:'Worktree details',exact:true})).toBeEnabled();
   expect(starts).toEqual([]);expect(stops).toBe(1);
 });
 test('input arriving after the acknowledgement revokes it before anything is sent',async({page,request})=>{
@@ -233,7 +233,7 @@ test('input arriving after the acknowledgement revokes it before anything is sen
   // Another client types through this writer's connection after the check; the listed consequence changes, so the check is cleared.
   await post(request,`terminals/${writer.connectionId}/input`,{generation:writer.generation,seq:2,encoding:'utf8',data:'x'});
   await expect(await readiness(page)).not.toBeChecked();await expect(send).toBeDisabled();
-  await expect(page.getByRole('region',{name:'Control',exact:true}).getByRole('list',{name:'Consequences of proceeding'})).toContainText('4 bytes');
+  await expect(activeControl(page).getByRole('list',{name:'Consequences of proceeding'})).toContainText('4 bytes');
 });
 test('another browser’s typing is listed and stopped by the acknowledgement',async({page,request})=>{
   const {terminal}=await prepareKeyboardSend(page);
@@ -246,7 +246,7 @@ test('another browser’s typing is listed and stopped by the acknowledgement',a
     });
     const starts:string[]=[];await other.route('**/api/v1/implementation',async route=>{starts.push(route.request().url());await route.fulfill({json:{status:'delivered',error:null}});});
     await other.goto('/');await other.getByLabel('Host access token').fill('a'.repeat(64));await other.getByRole('button',{name:'Open console'}).click();
-    await openCard(other,'Codex');const control=other.getByRole('region',{name:'Control',exact:true});
+    await openCard(other,'Codex');const control=activeControl(other);
     await control.getByLabel('Instruction for Codex').fill('Send even though another browser is typing.');
     await control.getByRole('region',{name:'Actions for Codex',exact:true}).getByLabel('After send').selectOption('commit');
     await expect(control.getByRole('list',{name:'Consequences of proceeding'})).toContainText('Typing stops in Codex (another browser or tab)');
@@ -283,14 +283,14 @@ test('copy mode keeps the native terminal mounted and its keyboard generation in
     await route.fulfill({response,json:body});
   });
   const pane=page.getByRole('article',{name:'Codex pane',exact:true});
-  await expect(pane.getByText(/Tmux copy mode/)).toBeVisible();
+  await expect(pane.getByRole('status').filter({hasText:/Tmux copy mode/})).toBeVisible();
   await expect(pane.getByRole('button',{name:'Clear context…',exact:true})).toBeDisabled();
   await expect(pane.getByRole('button',{name:'Clear context…',exact:true})).toHaveAttribute('title',/Tmux copy mode/);
   await expect(badge(card,'Typing enabled')).toBeVisible();
   expect(((await state(request)).manualSessions??[])[0]!.writers.find(w=>w.live)!.generation).toBe(owner);
   expect(closes).toEqual([]);
   copyMode=false;
-  await expect(pane.getByText(/Tmux copy mode/)).toHaveCount(0);
+  await expect(pane.getByRole('status').filter({hasText:/Tmux copy mode/})).toHaveCount(0);
   await expect(badge(card,'Typing enabled')).toBeVisible();
   expect(closes).toEqual([]);
 });
@@ -317,14 +317,14 @@ test('a copy-mode peer stays visible and blocks automated input without discardi
     body.panes=body.panes.map((p:{identity:{paneId:string}})=>p.identity.paneId==='%1'?{...p,inMode:copyMode}:p);
     await route.fulfill({response,json:body});
   });
-  const control=page.getByRole('region',{name:'Control',exact:true});
+  const control=activeControl(page);
   await expect(control).toContainText('Tmux copy mode');
   await expect(control.getByRole('button',{name:'Send Codex',exact:true})).toBeDisabled();
   // Selecting the peer shows its terminal and addresses it; returning to Codex restores Codex's draft.
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Claude',exact:true}).click();
+  await selectAgent(page, 'Claude');
   await showSurface(page,'Terminal');await expect(page.getByRole('region',{name:'Claude terminal',exact:true})).toBeVisible();
   await showSurface(page,'Control');await expect(control).toContainText('Tmux copy mode');
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Codex',exact:true}).click();
+  await selectAgent(page, 'Codex');
   await expect(draft).toHaveValue('Keep this draft while the peer scrolls.');
   copyMode=false;
   await expect(control).not.toContainText('Tmux copy mode');
@@ -337,12 +337,12 @@ test('a copy-mode agent without a saved registration still shows its input block
     await route.fulfill({response,json:body});
   });
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  await expect(page.getByRole('article',{name:'Codex pane',exact:true}).getByText(/Tmux copy mode/)).toBeVisible();
-  await showSurface(page,'Control');await expect(page.getByRole('region',{name:'Control',exact:true})).toContainText('Tmux copy mode');
+  await expect(page.getByRole('article',{name:'Codex pane',exact:true}).getByRole('status').filter({hasText:/Tmux copy mode/})).toBeVisible();
+  await showSurface(page,'Control');await expect(activeControl(page)).toContainText('Tmux copy mode');
 });
 for(const phase of ['implementation','planning'] as const)for(const mode of ['inMode','synchronized'] as const)test(`${phase} readiness is revoked when ${mode} enters and clears between workspace polls`,async({page})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  const control=page.getByRole('region',{name:'Control',exact:true});
+  const control=activeControl(page);
   if(phase==='planning') {
     await page.getByRole('group',{name:'Phase'}).getByRole('button',{name:'Plan',exact:true}).click();await page.getByLabel('Shared task brief').fill('Plan this task.');
   } else {
@@ -483,7 +483,8 @@ test(`one Take control confirmation ends the controller run, then records the de
   const sent:string[]=[];page.on('request',r=>{if(r.method()==='POST'&&/\/api\/v1\/(runs|terminals\/reconcile)$/.test(r.url()))sent.push(new URL(r.url()).pathname);});
   const access=await openAccess(page);
   const notes=access.getByRole('list',{name:'What to notice'});
-  await expect(notes).toContainText('may still be working');await expect(notes).toContainText('may have run commands');
+  await expect(notes).toContainText('may have run commands');
+  await expand(access,/^Other notes/); await expect(access.locator('#access-item-workflow')).toContainText('may still be working');
   await expect(access.getByRole('checkbox')).toHaveCount(0);
   await access.getByRole('button',{name:'Take control…',exact:true}).click();
   const confirm=access.getByRole('region',{name:'Confirm take control'});
@@ -499,8 +500,8 @@ test(`one Take control confirmation ends the controller run, then records the de
     }
     if(fault.startsWith('reconcile'))await expect(feedback).toContainText("Already done: ended the controller's run");
     // A subsequent read neither repeats the decision nor sends later steps after a refusal or an unknown result.
-    await page.getByRole('button',{name:'Recheck',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Recheck',exact:true})).toBeEnabled();
+    await recheckConsole(page);
+    await expect((await worktreeDetails(page)).getByRole('button',{name:'Recheck',exact:true})).toBeEnabled();
     expect(sent).toEqual(fault.startsWith('takeover')?['/api/v1/runs']:['/api/v1/runs','/api/v1/terminals/reconcile']);
     const after=await state(request);
     expect(after.runs.find(r=>r.id===id)?.status).toBe(fault==='takeover refused'?'running':'stopped');
@@ -575,17 +576,20 @@ test('native paste warns before unbracketed multiline input; Ctrl+Shift+Escape l
   await paste('first\nsecond');
   await expect.poll(async()=>((await state(request)).manualSessions??[])[0]?.bytes).toBe(15);
   await paste('x');await expect.poll(async()=>((await state(request)).manualSessions??[])[0]?.bytes).toBe(16);
+  await revealTerminalTools(card);
   await card.getByRole('button',{name:'Screen reader mode',exact:true}).click();await expect(card.locator('.xterm-accessibility')).toHaveCount(1);
   await textarea.focus();await page.keyboard.press('z');await expect.poll(async()=>((await state(request)).manualSessions??[])[0]?.bytes).toBe(17);
+  await revealTerminalTools(card);
   await card.getByRole('button',{name:'Screen reader mode',exact:true}).click();await expect(card.locator('.xterm-accessibility')).toHaveCount(0);
   await textarea.focus();await page.keyboard.insertText('🙂');await expect.poll(async()=>((await state(request)).manualSessions??[])[0]?.bytes).toBe(21);
   await expect(card.getByText(/Snapshot captured at/)).toHaveCount(0);
+  await revealTerminalTools(card);
   await card.getByRole('button',{name:'Captured text',exact:true}).click();await expect(card.getByText(/Snapshot captured at/)).toBeVisible();
   await card.getByRole('button',{name:'Show terminal',exact:true}).click();
   await expect(card.getByRole('button',{name:'Focus AltCLI control'})).toHaveCount(0);
   await textarea.focus();await expect(card.getByRole('status')).toContainText('Ctrl+Shift+Esc: leave terminal focus');
   await page.keyboard.press('Control+Shift+Escape');
-  await expect(page.getByRole('group',{name:'Terminal or Control'}).getByRole('button',{name:'Terminal',exact:true})).toBeFocused();
+  await expect(card.getByRole('tablist',{name:'View for Codex'}).getByRole('tab',{name:'Terminal',exact:true})).toBeFocused();
   await (await openCard(page,'Codex')).getByLabel('Instruction for Codex').fill('A control draft never becomes terminal input.');
   expect(((await state(request)).manualSessions??[])[0]?.bytes).toBe(21);
 });
@@ -650,10 +654,15 @@ test('several browsers can type independently while unresolved input and replace
     await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.writers.filter(w=>w.live).length).toBe(2);
     await chooseKeyboard(page,'Nobody (observe only)');await expect(badge(remote,'Typing enabled')).toBeVisible();
     await chooseKeyboard(other,'Nobody (observe only)');
-    await expect(badge(remote,'Observing · manual input unresolved')).toBeVisible();
+    const unresolved=badge(remote,'Observing · manual input unresolved');
+    await expect(unresolved).toBeVisible();await unresolved.click();
+    await expect(other.getByRole('region',{name:'Control access',exact:true})).toBeVisible();
     await other.route('**/api/v1/state',async route=>{const response=await route.fetch(),body=await response.json();
-      await route.fulfill({response,json:{...body,instances:body.instances.map((i:{agentId:string})=>i.agentId==='codex'?{...i,status:'replaced'}:i)}});});
-    await expect(badge(remote,'Manual CLI/shell')).toBeVisible();
+      await route.fulfill({response,json:{...body,activities:body.activities.filter((a:{agentId:string})=>a.agentId!=='codex'),instances:body.instances.map((i:{agentId:string})=>i.agentId==='codex'?{...i,status:'replaced'}:i)}});});
+    const combined=remote.getByRole('button',{name:'Attention for Codex',exact:true});
+    await expect(combined).toHaveAccessibleDescription(/registered CLI was replaced.*Manual input/);
+    await expect(remote.getByRole('button',{name:'Observing · manual input unresolved'})).toHaveCount(0);
+    await combined.click();await expect(other.locator('#agent-detail-codex')).toBeFocused();
   } finally {await other.close();}
 });
 
@@ -664,7 +673,7 @@ test('moving focus while input is starting keeps the writer but never steals foc
   await page.route('**/api/v1/terminals/*/keyboard',async route=>{entered();await gate;await route.continue();},{times:1});
   try {
     await toggleTerminal(page,'Codex');await received;
-    const elsewhere=page.getByRole('button',{name:'Recheck',exact:true});await elsewhere.focus();release();
+    const elsewhere=page.getByRole('button',{name:'Worktree details',exact:true});await elsewhere.focus();release();
     await expect(badge(card,'Typing enabled')).toBeVisible();await expect(elsewhere).toBeFocused();
     expect((await state(request)).manualSessions![0]!.bytes).toBe(0);expect((await state(request)).manualSessions![0]!.live).toBe(true);
   } finally {release();}
@@ -678,7 +687,7 @@ test('a Terminal toggle that reconnects first keeps focus where the user moved i
   await page.route('**/api/v1/terminals',async route=>{entered();await gate;await route.continue();},{times:1});
   try {
     await toggle.click();await opening;
-    const elsewhere=page.getByRole('button',{name:'Recheck',exact:true});await elsewhere.focus();release();
+    const elsewhere=page.getByRole('button',{name:'Worktree details',exact:true});await elsewhere.focus();release();
     await expect(badge(card,'Typing enabled')).toBeVisible();await expect(elsewhere).toBeFocused();
   } finally {release();}
 });
@@ -732,10 +741,10 @@ test('local terminals retain independent writers and each Display toggle stops o
   await takeKeyboard(page,'Claude');
   await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.writers.filter(w=>w.live).length).toBe(2);
   expect((await state(request)).manualSessions![0]!.writers.find(w=>w.connectionId===original.connectionId)!.generation).toBe(original.generation);
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Codex',exact:true}).click();await expect(badge(card,'Typing enabled')).toBeVisible();
+  await selectAgent(page, 'Codex');await expect(badge(card,'Typing enabled')).toBeVisible();
   await badge(card,'Typing enabled').click();
   await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.writers.filter(w=>w.live).length).toBe(1);
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:'Claude',exact:true}).click();
+  await selectAgent(page, 'Claude');
   await badge(page.getByRole('region',{name:'Claude terminal',exact:true}),'Typing enabled').click();
   await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.live).toBe(false);
   expect((await state(request)).manualSessions![0]!.reconciliationRequired).toBe(true);
@@ -749,7 +758,7 @@ test('a terminal still connecting creates no authority; Terminal chosen meanwhil
     const card=page.getByRole('region',{name:'Codex terminal',exact:true});await expect(badge(card,'Disconnected')).toBeVisible();
     await card.getByRole('button',{name:'Terminal mode',exact:true}).click();await expect(card.getByRole('status')).toContainText('Connecting, then starting input');
     // Focus moved elsewhere while the connection opened: the later grant must not take it back.
-    const elsewhere=page.getByRole('button',{name:'Recheck',exact:true});await elsewhere.focus();
+    const elsewhere=page.getByRole('button',{name:'Worktree details',exact:true});await elsewhere.focus();
     expect((await state(request)).manualSessions??[]).toEqual([]);release();
     await expect(badge(card,'Typing enabled')).toBeVisible();await expect(elsewhere).toBeFocused();
     expect(((await state(request)).manualSessions??[]).flatMap(m=>m.writers.filter(w=>w.live))).toHaveLength(1);
@@ -1094,7 +1103,7 @@ for(const scenario of ['dead','missing','live','lost','polled'] as const)test(`l
   await expandAgents(page, name); await page.getByRole('button',{name:`Open ${name}`,exact:true}).click();
   const removedPane=page.locator(`article[aria-label="${removed.label} pane"]`),keptPane=page.locator(`article[aria-label="${kept.label} pane"]`);
   await expect(removedPane).toHaveCount(1);await expect(keptPane).toHaveCount(1);
-  await page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:removed.label,exact:true}).click();
+  await selectAgent(page, removed.label);
   await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Projects',exact:true}).click();
   const card=page.getByRole('group',{name:`Launch ${removed.label}`,exact:true});
   await expect(card.locator('strong').first()).toHaveText(`${removed.label} · last observed: running`);
@@ -1114,8 +1123,8 @@ for(const scenario of ['dead','missing','live','lost','polled'] as const)test(`l
   await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Console',exact:true}).click();
   await expect(keptPane).toHaveCount(1);
   await expect(removedPane).toHaveCount(0);
-  await expect(page.getByRole('region',{name:'Agent identity changed'})).toHaveCount(0);
-  await expect(page.getByRole('navigation',{name:'Agent'}).getByRole('button',{name:kept.label,exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('button',{name:/^Details: CLI identity changed/})).toHaveCount(0);
+  await expect(page.getByRole('button', { name: kept.label, exact: true })).toHaveAttribute('aria-pressed','true');
 });
 
 for(const delayed of ['response','writer frame'] as const)test(`the Terminal toggle waits for the ${delayed} before typing, then forwards Unicode once`,async({page,request})=>{

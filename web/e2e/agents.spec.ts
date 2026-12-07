@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { AttentionFeed, AttentionItem } from '../src/contracts/attention';
 import { BACKGROUND_LIMITS, type BackgroundView } from '../src/contracts/background';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { openAgents, resetPreferences } from './ui';
+import { worktreeDetails, openAgents, resetPreferences } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 const MAIN = { branch: 'main', head: 'a'.repeat(40) };
@@ -51,7 +51,7 @@ test('a run paused on unknown background work becomes one Attention item; Mark s
   const discovery = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   const other = discovery.projects!.find(p => p.name === 'other')!;
   await page.getByRole('combobox', { name: 'Switch worktree' }).selectOption(other.worktrees[0]!.id);
-  await expect(page.locator('.context-bar')).toContainText('/demo/other');
+  await expect(await worktreeDetails(page)).toContainText('/demo/other');
   // The heading entry, on every tab, counts items not yet seen and opens the list.
   const entry = page.locator('.topbar').getByRole('button', { name: /^Attention · \d+ not seen$/ });
   await expect(entry).toBeVisible(); await entry.click();

@@ -75,9 +75,8 @@ export function InteractionComposer({ token, state, run, agent, draftKey, disabl
     {turn?.status !== 'finished' && <p className="fine">After the current task: {run.implementation ? turn?.input.handoff ? 'publish the assigned result, then review with the peer' : 'publish the assigned result, then stop' : run.planning ? 'continue the configured planning workflow' : 'stop after the instruction'}. This update does not change that choice.</p>}
     {active ? <div role="group" aria-label={`Input check for ${agent.label}`}>
       <Acknowledgement label={`I inspected ${agent.label}’s terminal and intend this input`} checked={present} disabled={!!reason || busy} onChange={setPresent} lines={override?.lines ?? []}>
-        I inspected {agent.label}’s terminal and intend this input.</Acknowledgement>
+        I inspected {agent.label}’s terminal and intend to send updates, answers or keys to this run.</Acknowledgement>
       {reason && <p id={reasonId} className="fine" role="status">{reason}</p>}
-      <p className="fine">Applies to <strong>Send update</strong>, answers and keys for {agent.label} in this run.</p>
     </div> : <p className="fine">Select {agent.label} to confirm your inspection and send input.</p>}
     <button type="button" disabled={off || !text.trim()} onClick={() => void send('detail')}>Send update to {agent.label}</button>
     {/* The selected card explains a blocker beside its check; another card says it here. */}

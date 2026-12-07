@@ -114,6 +114,7 @@ export interface PaneActionsProps {
   active: boolean;
   /** Opens Control access for reference; nothing there is required before sending. */
   onOpenAccess: () => void;
+  onOpenSettings: () => void;
 }
 /** The actions under one agent pane. Every control's first delivery goes to this card's agent; nothing is sent from an effect. */
 export function PaneActions(p: PaneActionsProps) {
@@ -247,6 +248,10 @@ export function PaneActions(p: PaneActionsProps) {
   const showSendBlocker = !!text.trim() && !!sendReason;
   const sendLabel = handoffOnly ? after === 'commit_relay' ? `Commit current changes & relay ${peerName}` : `Commit current changes ${name}`
     : staging ? `Send ${name} & stage-relay to ${peerName}` : after === 'commit' ? `Send & commit ${name}` : after === 'commit_relay' ? `Send & commit ${name} → relay ${peerName}` : `Send ${name}`;
+  const stageContinuation = s.automatic ? `Further reviews are automatic, up to ${s.limit} turns.` : 'One review, then stop. Improvements or objections pause the run for takeover.';
+  // Pause on objection holds an objection for Next turn even under automatic continuation (WorkflowStore).
+  const handoffContinuation = s.automatic ? `Further handoffs are automatic, up to ${s.limit} turns${s.pauseOnObjection ? ', except that a reviewer objection waits for Next turn' : ''}.`
+    : 'Further handoffs wait for Next turn.';
   const stageHelp = `${name} carries out this instruction on ${git?.branch} at ${git?.head.slice(0, 7)}, then ${peerName} reviews the uncommitted changes if the worktree changed. In Stage relay, accepted changes are staged; commit the finished fix separately. Only automatic continuation and the turn limit apply from Collaboration settings; Stage relay keeps its existing objection handling. ${s.automatic ? `Later review turns continue automatically, within ${s.limit} automatic turns.` : MANUAL_STAGE_HELP}`;
   const noChange = `If ${name} changes nothing, it reports without ${s.logPath ? 'a project change (the tracked journal line is still committed)' : 'a commit'} and nothing is relayed.`;
   const sendHelp = handoffOnly ? after === 'commit_relay'
@@ -256,24 +261,21 @@ export function PaneActions(p: PaneActionsProps) {
     : staging ? stageHelp
     : `${name} carries out this instruction, then publishes one handoff commit on ${branchLabel}${dirty ? ', including the current uncommitted changes' : ''}${after === 'commit_relay' ? `; the controller then relays that commit to ${peerName} for review after validating publication and completion. ${peerName} reviews only what ${name} commits for this instruction` : ' and stops'}. ${noChange}`;
   const authorization = handoffOnly ? `${name} commits the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand on ${branchLabel}, without new work${after === 'commit_relay' ? `; ${peerName} then reviews the selected baseline through that snapshot` : ', then stops'}.`
-    : after === 'nothing' ? `${name} carries out this instruction only. No commit, branch change or relay.`
-    : staging ? stageHelp
+    : after === 'nothing' ? `${name} carries out this instruction only. No automatic commit, branch change or relay.`
+    : staging ? `${name} works on ${git?.branch} at ${git?.head.slice(0, 7)}. If changes remain, ${peerName} reviews them. Accepted changes are staged for you to commit. ${stageContinuation}`
     : `${name} carries out this instruction and publishes the result on ${branchLabel}${dirty ? `, including the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} already present` : ''}, then ${after === 'commit_relay' ? `${peerName} reviews only what ${name} commits (after ${git?.head.slice(0, 7)})` : 'stops'}. Changed project content is committed.`;
-  const relevant = after === 'nothing' ? s.stage ? [git?.branch, 'no commit or relay'] : [s.selectedPolicy === 'worker_reviewer' ? `worker ${name}` : s.selectedPolicy === 'solo' ? 'solo' : 'peer relay']
-    : staging ? [git?.branch, 'Stage relay', s.automatic ? 'automatic' : 'one review, then stop', `${s.limit} turns`] : [branchLabel, s.selectedPolicy === 'worker_reviewer' ? 'worker + reviewer' : s.selectedPolicy === 'solo' ? 'solo' : 'peer relay', `${s.limit} turns`];
   const stageReviewHelp = `Stage-relay review by ${name}: ${name} reviews the uncommitted changes in this checkout on ${git?.branch} at ${git?.head.slice(0, 7)}; accepted changes are staged and nothing is committed for you. The text box is optional review context. ${s.automatic ? `Later turns continue automatically, within ${s.limit} automatic turns.` : MANUAL_STAGE_HELP}`;
   const relayHelp = `Relay ${name}: review every commit after the chosen baseline through the displayed HEAD. The earliest baseline is everything new to ${name}; the latest is the last commit only. ${fixedRoles ? 'The reviewer reports without changing project content.' : 'The peer may improve accepted code.'}`;
   const title = (reason: string, help: string) => `${reason ? `${reason} ` : ''}${help}`;
-  const openSettings = () => { s.setOpen(true); document.getElementById('run-settings')?.scrollIntoView({ block: 'nearest' }); };
   const inputOff = !!common;
   const accessLink = <button type="button" className="quiet inline-link" aria-controls="control-access" onClick={p.onOpenAccess}>Why? Control access</button>;
   // Beside the actions of the selected card; the consent key and checked state remain this card's own. One check confirms readiness
   // and accepts every listed consequence of the holds this action overrides.
   const readiness = p.active ? <div role="group" aria-label={`Readiness for ${name}`}>
     <Acknowledgement label={readyLabel} checked={ready} disabled={inputOff} onChange={(checked) => p.setConsent(() => checked ? key : '')} lines={p.override?.lines ?? []}>
-      <strong>{readyLabel}</strong>. All agents in this checkout are settled, with no background writers.{stageMode && ' Each uses its standard Git index and stays under controller ownership for a Stage relay run.'} Replace any unsent text in {name}’s terminal prompt with this command. Each relay handoff also replaces the recipient’s unsent text. {canSend && <span className="muted">({relevant.join(' · ')})</span>}</Acknowledgement>
-    {/* The check names the action it confirms; the full authorization is stated under its button. */}
-    <p className="fine">{canSend ? <>Confirms <strong>{sendLabel}</strong>.</> : relayHelp}{p.override && <> {accessLink}</>}</p>
+      <strong>{readyLabel}</strong>. All agents here are settled, with no background writers. Replace any unsent text in {name}’s terminal prompt with this command.{(staging || after === 'commit_relay') && ' Each relay handoff replaces its recipient’s unsent prompt text.'}
+    </Acknowledgement>
+    {p.override && accessLink}
   </div> : <p className="fine">Select {name} to confirm readiness and send.</p>;
   return <section className="pane-actions" aria-label={`Actions for ${name}`}>
     {canSend && <>
@@ -303,16 +305,18 @@ export function PaneActions(p: PaneActionsProps) {
     <div className="ready-row">
       {canSend && <button type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => void start(sendChoice)}>{sendLabel}</button>}
       {/* Main and the default branch: a review of this checkout's uncommitted changes, with the text box as optional context. */}
-      {stageMode && canReview && p.state.legacyEnabled && <button type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} disabled={!!reasonFor('stage_review')} onClick={() => void start('stage_review')}>Stage-relay review by {name} ↗</button>}
+      {stageMode && canReview && p.state.legacyEnabled && <button type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => void start('stage_review')}>Stage-relay review by {name} ↗</button>}
     </div>
     {canSend && showSendBlocker && <p className="notice" id={`${ids}-blocked`} role="status"><strong>{sendLabel} is disabled.</strong> {sendReason}</p>}
-    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{!showSendBlocker && sendReason && sendReason !== NOT_READY ? sendReason : authorization}
+    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {after === 'commit_relay' && handoffContinuation}
+      {!showSendBlocker && sendReason && sendReason !== NOT_READY && <span> {sendReason}</span>}
       {/* A settings gap is fixed in the shared settings, so the reason opens them. */}
-      {sendReason && sendReason === s.branchReason && <button type="button" className="quiet inline-link" onClick={openSettings}>Settings</button>}</p>}
+      {sendReason && sendReason === s.branchReason && <button type="button" className="quiet inline-link" onClick={p.onOpenSettings}>Run settings</button>}</p>}
+    {stageMode && canReview && p.state.legacyEnabled && <p className="fine" id={`${ids}-stage-review`}>{name} reviews uncommitted changes on {git?.branch} at {git?.head.slice(0, 7)}. Accepted changes are staged for you to commit. Relay handoffs replace the recipient’s unsent text. {stageContinuation}</p>}
     {startError && <p className="notice error" role="alert">{startError}</p>}
     {canReview && clean && !stageMode && <details className="pane-disclosure" open={reviewOpen} onToggle={(e) => setReviewOpen(e.currentTarget.open)}>
       <summary>Committed review</summary>
-      <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range is not filtered by author.</p>
+      <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range is not filtered by author. Relay handoffs replace the recipient’s unsent prompt text. {handoffContinuation}</p>
       <label htmlFor={`${ids}-context`}>Review context for {name} (optional)</label>
       <textarea id={`${ids}-context`} rows={2} value={context} disabled={inputOff} maxLength={1900} onChange={(e) => setContext(e.target.value)} />
       <div className="pane-buttons"><button type="button" title={title(reasonFor('relay'), relayHelp)} disabled={!!reasonFor('relay')} onClick={() => void start('relay')}>Relay {name}</button></div>

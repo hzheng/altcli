@@ -345,7 +345,7 @@ input still needs explicit release and reconciliation before starting Stage rela
 
 Within one page, drafts, choices, open sections and scroll positions survive tab, view and workspace switches in page memory only (never browser storage; Lock clears them). Readiness and destructive confirmations do not survive a view switch. Browser preferences initialize choices only. Explicit roster, role, scope, gate, and budget changes are controller operations applied at safe boundaries. Tab switches, locks, reconnects, and extra devices do not change them.
 
-**Clear context…** beside each supported agent's terminal reuses that CLI after a
+**Clear context…** (🧹) in each supported agent's pane tools reuses that CLI after a
 task, including after squash integration on main or a task worktree. It previews
 the exact recipient, directory and native command (`/clear` for both Claude Code
 and Codex). Confirming acknowledges loss of conversation context and an empty prompt
@@ -381,29 +381,34 @@ In Projects, **Ask an agent to suggest batches** sends a standalone read-only ad
 
 ## Manual keyboard and launched sessions
 
-The selected worktree group row has **Agents** immediately left of local **Settings**.
-Agents expands this checkout’s status table; Settings expands the phase’s branch and
-collaboration editor, including in Stage relay, where those settings apply to Plan and
-committed work. Global Settings holds console preferences and host configuration.
+The checkout row shows the worktree, its commit and change count, Control access,
+and the current run or next phase. Select the commit state for the path, inspected
+branch and **Recheck**. **Agents (N)** lists every agent in the checkout, its group
+membership, activity evidence, observation time and controller ownership. Selecting
+a pane’s activity word opens its row. **Run settings** shows the next run’s policy
+and branch choices. **Run details** shows the owned run’s frozen policy and roster.
+These panels share one slot per worktree. Switching away from a recovery confirmation
+requires confirming it afresh. Global Settings holds console preferences and host configuration.
 
-One **Agent** selector chooses both the terminal shown and the active Control recipient;
-in Parallel, clicking a card's heading or focusing its controls does the same. It starts on a working agent. The
-**Parallel / Focus** switch applies to both surfaces: in Focus the selection, and with it the
-Control recipient, follows the next agent that starts working (a click holds until the working
-agent changes again); in Parallel it is held until you choose another. Parallel shows every
-agent's controls side by side on wide screens and stacked on phones, with separate drafts;
-Focus shows only the selected agent. Only the active card shows its readiness check, beside its
-actions. Selecting sends nothing
-and revokes readiness. Outside Plan, the **Terminal / Control** switch shows the terminals or
-Control in the same frame; switching also sends nothing and revokes readiness, and a command
-that Control starts successfully switches the frame back to the terminals. Plan is the exception: Plan setup addresses the whole group, so the selector only
-changes the terminal shown, and it stays below the terminals, beside them on wide windows
-(**Control beside**) or in a bottom drawer on phones (**Open control drawer**). **Control access**
-lists what to notice before you take control and then asks once: **Take control…** ends this
+In Implementation, each agent’s toolbar has two fixed icon tabs. The terminal prompt
+opens **Terminal** and the sliders open **Control**. Hover or focus either icon for its
+name and help. One agent can show terminal output while you draft an instruction for another. Switching
+a pane preserves its draft and terminal connection and clears readiness. A successful
+send returns only its recipient to Terminal.
+
+Beside **Plan / Implementation**, choose **Parallel** to see the panes side by side
+on wide screens or stacked on phones. Select an agent by its pane heading or by
+focusing its controls. **Focus** shows one pane. Choose an agent from the name
+in its heading. Focus also follows the next agent that starts working. Each pane
+keeps its view when you change layouts. Only the active card offers its readiness
+check. Selecting an agent sends nothing.
+
+Plan setup addresses the whole group. On wide windows, use **Control below** or
+**Control beside** in the Plan control header. On phones, **Open control drawer**
+opens it from the checkout toolbar. **Control access**
+lists decisions under **Needs you**, with routine guidance under **Other notes**. Takeover asks once: **Take control…** ends this
 checkout's controller run, clears an uncertain-request warning, releases an older delivery hold
-and records your decision on earlier manual input, stopping at the first refusal. Its global entry
-sits in the page heading's status row; it also holds typing stops, pause, one-click checkpoint
-or handoff continuation and **Mark <agent> Ready**, and explains every hold. It is never required
+and records your decision on earlier manual input, stopping at the first refusal. The checkout row and the global Attention entry lead to recovery. **Mark <agent> Ready** is in Control access. The current run’s next step stays in the checkout row. It is never required
 first: each action's readiness check beside it lists the consequences of any hold and clears those
 holds when the action runs. Terminal observation opens automatically. A terminal's **Terminal /
 Display** toggle enables or ends input on that connection, and toggling again resets a failed one;

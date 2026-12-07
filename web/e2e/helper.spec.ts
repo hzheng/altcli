@@ -47,6 +47,7 @@ for (const refused of [false, true]) test(`Helper always types without a mode sw
   });
   await page.goto('/global-ai'); await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
   const helper = page.getByRole('region', { name: 'Helper terminal', exact: true });
+  await expect(helper.getByRole('button', { name: 'Clear context…' })).toHaveCount(0);
   await expect.poll(() => acquires).toBe(1);
   await expect(helper.getByRole('button', { name: 'Terminal mode', exact: true })).toHaveCount(0);
   await expect(helper.getByRole('img', { name: /Observing/ })).toHaveCount(0);

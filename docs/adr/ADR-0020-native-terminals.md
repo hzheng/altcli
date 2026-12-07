@@ -67,10 +67,13 @@ Copy mode and synchronized input block automated dispatch without removing a liv
 verified CLI from its workspace group or unmounting its terminal. Keep the reason
 visible so the owner can use the native keyboard to leave copy mode. Process,
 instance and directory checks still apply; observation is not readiness.
-The shared Control frame retains separate drafts/composers per agent. Parallel shows
-them all and holds selection; Focus shows one and follows the next working agent.
-The Agent selector chooses the viewed agent and recipient together; selection
-revokes readiness and sends nothing. Plan setup addresses the whole group.
+Each Implementation pane has Terminal and Control tabs in its toolbar and retains
+its own draft and terminal connection. Parallel shows the panes together and holds
+selection. Focus shows one and follows the next working agent. A successful send
+returns only the recipient’s pane to Terminal.
+Parallel and Focus are available beside the phase switch. Select the active recipient
+from the pane heading or composer in Parallel and from the pane heading’s agent
+picker in Focus. Selection revokes readiness and sends nothing. Plan setup addresses the whole group.
 
 ## October 2 amendment: confirmed replacement of unsent prompt text
 

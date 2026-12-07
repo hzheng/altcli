@@ -1,5 +1,5 @@
 'use client';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import type { BranchConsent, CollaborationPolicy, WorkspaceGit } from '../contracts/implementation';
 import type { PhasePreferences } from '../contracts/projects';
 import type { ManagedSession } from '../contracts/workflow';
@@ -33,7 +33,6 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   const [branchName, setBranchName] = useRemembered(at('newBranch'), '', memory);
   const [baseline, setBaseline] = useRemembered<string | null>(at('taskBase'), null, memory);
   const [requireApproval, setRequireApproval] = useRemembered(at('requireApproval'), true, memory);
-  const [open, setOpen] = useRemembered(at('open'), false, memory);
   // Typed values not yet saved. What is displayed is what a start sends, so an unsaved draft still applies to the next start.
   const [limitDraft, setLimit] = useRemembered<string | null>(at('limitDraft'), null, memory);
   const [logDraft, setLog] = useRemembered<string | null>(at('logDraft'), null, memory);
@@ -56,15 +55,16 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   const limitValid = Number.isInteger(limit) && limit >= 1 && limit <= 200;
   // A new branch begins at the displayed head; an existing task branch reviews back to its confirmed baseline.
   const reviewTaskBase = branchChoice === 'new' ? git?.head ?? '' : taskBase.trim();
-  const limitReason = 'Set the maximum automatic turns to a whole number from 1 to 200.';
-  /** Why a committed action, Stage relay start or Start Plan cannot use these settings; empty when they are complete. */
-  const branchReason = !git ? 'Recheck the workspace Git state.'
-    : stage ? !limitValid ? limitReason : ''
-    : !planning && !branchChoice ? 'Choose the implementation branch in settings.'
-    : branchChoice === 'stay' && (!git.branch || git.integration) ? 'Choose a task branch in settings.'
-    : branchChoice === 'new' && !branchName.trim() ? 'Enter the new branch name in settings.'
-    : needsBaseline && !isSha(taskBase.trim()) ? 'Enter the full task baseline commit in settings.'
-    : !limitValid ? limitReason : '';
+  const limitIssue = { label: 'Check turn limit', reason: 'Set the maximum automatic turns to a whole number from 1 to 200.' };
+  // The toolbar shows the short label for the same condition that blocks the action.
+  const issue = !git ? { label: 'Recheck Git', reason: 'Recheck the workspace Git state.' }
+    : stage ? !limitValid ? limitIssue : null
+    : !planning && !branchChoice ? { label: 'Check branch settings', reason: 'Choose the implementation branch in settings.' }
+    : branchChoice === 'stay' && (!git.branch || git.integration) ? { label: 'Choose task branch', reason: 'Choose a task branch in settings.' }
+    : branchChoice === 'new' && !branchName.trim() ? { label: 'New branch needed', reason: 'Enter the new branch name in settings.' }
+    : needsBaseline && !isSha(taskBase.trim()) ? { label: 'Check baseline', reason: 'Enter the full task baseline commit in settings.' }
+    : !limitValid ? limitIssue : null;
+  const branchReason = issue?.reason ?? '';
   const branch = (): BranchConsent => ({ branch: git!.branch, head: git!.head, ...(branchChoice === 'new' ? { newBranch: branchName.trim() } : needsBaseline ? { taskBase: taskBase.trim() } : {}) });
   /** Every displayed value a confirmation depends on; a change, including one saved in another window, revokes readiness. */
   const consent = [phase, stage, selectedPolicy, workerId, planning ? actor : null, branchChoice, branchName, taskBase, automatic, requireApproval, limit, pauseOnObjection, logPath ?? null];
@@ -90,27 +90,46 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   };
   return { phase, planning, stage, policy, setPolicy, worker, setWorker, actor, setActor, choice, setChoice, branchName, setBranchName, baseline, setBaseline,
     trackLog, setTrackLog, log, setLog, commitLog, automatic, setAutomatic, limit, limitText, setLimit, commitLimit, pauseOnObjection, setPauseOnObjection,
-    requireApproval, setRequireApproval, open, setOpen, solo, selectedPolicy, workerId, logPath, branchChoice, needsBaseline, taskBase, limitValid, reviewTaskBase, branchReason, branch, consent };
+    requireApproval, setRequireApproval, solo, selectedPolicy, workerId, logPath, branchChoice, needsBaseline, taskBase, limitValid, reviewTaskBase, issue, branchReason, branch, consent };
 }
 export type RunSettings = ReturnType<typeof useRunSettings>;
 
 const policyName = (policy: CollaborationPolicy) => policy === 'solo' ? 'Solo work' : policy === 'peer' ? 'Peer relay' : 'Worker + reviewer';
 const commitOnEnter = (commit: () => void) => (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } };
 
-/** The workbench toolbar's settings group: the phase switch and a one-line summary of the next run while nothing owns this checkout,
- * then the Agents and Settings toggles. Who controls the checkout is shown by the run status and the Control access entry instead. */
-export function RunSettingsRow({ settings, git, sessions, notice, owned, agentsOpen, onAgentsToggle, onPhase }: {
-  settings: RunSettings; git?: WorkspaceGit; sessions: ManagedSession[];
-  /** Replaces the summary and editor when the group cannot run (none selected, or more members than execution supports). */
+export function RunSettingsRow({ children, settings: s, notice, owned, agentCount, agentsOpen, settingsOpen, onAgentsToggle, onSettingsToggle, onProjects, onPhase }: {
+  children: ReactNode; settings: RunSettings; notice: string; owned: boolean; agentCount: number; agentsOpen: boolean; settingsOpen: boolean;
+  onAgentsToggle: () => void; onSettingsToggle: () => void; onProjects: () => void; onPhase: (phase: Phase) => void;
+}) {
+  return <section className="run-settings" id="run-settings" aria-label={s.planning ? 'Plan settings' : 'Implementation settings'}>
+    {!owned && <div className="segmented" role="group" aria-label="Phase">
+      <button type="button" className={s.planning ? 'selected' : 'quiet'} aria-pressed={s.planning} onClick={() => onPhase('plan')}>Plan</button>
+      <button type="button" className={s.planning ? 'quiet' : 'selected'} aria-pressed={!s.planning} onClick={() => onPhase('implementation')}>Implementation</button>
+    </div>}
+    {children}
+    <span className="row-toggles">
+      <button id="checkout-agents-entry" type="button" className="quiet settings-toggle" aria-expanded={agentsOpen} aria-controls="checkout-agents" onClick={onAgentsToggle}>Agents ({agentCount})</button>
+      <button type="button" className="quiet settings-toggle" disabled={!!notice} title={notice || undefined} aria-expanded={!notice && settingsOpen}
+        aria-controls={`${s.phase}-settings-editor`} onClick={onSettingsToggle}>Run settings</button>
+    </span>
+    {!owned && (notice ? <span className="group-notice">{notice} <button className="inline-link" onClick={onProjects}>Choose agents</button></span>
+      : s.issue && <button className="quiet settings-warning" onClick={onSettingsToggle} title={s.issue.reason}>{s.issue.label}</button>)}
+  </section>;
+}
+
+/** The next run's settings, opened from the toolbar's Settings toggle. */
+export function RunSettingsEditor({ settings, git, members, sessions, displayed, disabled, notice, projectName, groupName, open }: {
+  settings: RunSettings; git?: WorkspaceGit; members: string[]; sessions: ManagedSession[];
+  /** The displayed pane's agent, the default first implementer. */
+  displayed?: string;
+  disabled: boolean;
   notice?: string;
-  /** A run owns this checkout: its status replaces the phase switch and next-run summary. */
-  owned: boolean;
-  agentsOpen: boolean;
-  onAgentsToggle: () => void;
-  onPhase: (phase: Phase) => void;
+  /** Where the Collaboration settings section is saved. */
+  projectName?: string; groupName?: string; open: boolean;
 }) {
   const s = settings; const planning = s.planning;
   const label = (id?: string) => sessions.find((session) => session.id === id)?.label ?? id ?? 'agent';
+  const off = disabled;
   // Manual Stage relay schedules no further turn after its first review.
   const automation = s.automatic ? planning ? 'Automatic across both phases' : 'Automatic after the initial review' : s.stage ? 'One review, then stop' : 'Manual Next turn';
   const branchSummary = s.branchChoice === 'stay' ? `Continue on ${git?.branch}` : s.branchChoice === 'new' ? `New branch ${s.branchName.trim() || '…'}` : planning ? 'Branch at the plan checkpoint' : 'No branch chosen';
@@ -123,36 +142,12 @@ export function RunSettingsRow({ settings, git, sessions, notice, owned, agentsO
     ...(planning ? [s.requireApproval ? 'Approval required' : 'Approval waived'] : []),
     ...(s.logPath ? [`Tracked log ${s.logPath}`] : []),
   ];
-  const warning = planning ? (s.branchReason && s.branchChoice ? s.branchReason : '') : s.branchReason;
-  return <section className="run-settings" id="run-settings" aria-label={planning ? 'Plan settings' : 'Implementation settings'}>
-    {!owned && <>
-      <div className="segmented" role="group" aria-label="Phase">
-        <button type="button" className={planning ? 'selected' : 'quiet'} aria-pressed={planning} onClick={() => onPhase('plan')}>Plan</button>
-        <button type="button" className={!planning ? 'selected' : 'quiet'} aria-pressed={!planning} onClick={() => onPhase('implementation')}>Implementation</button></div>
-      <HelpTip label="About Phase" help="Prepares the next run when nothing owns this checkout; an active run's phase is set by the server." />
-      {notice ? <span className="summary-text">{notice}</span> : <span className="summary-text" title={summary.join(' · ')}>{summary.join(' · ')}</span>}
-      {!notice && warning && <span className="badge warning" title={warning}>{warning}</span>}</>}
-    <span className="row-toggles">
-      <button type="button" className="quiet settings-toggle" aria-expanded={agentsOpen} aria-controls="checkout-agents" onClick={onAgentsToggle}><span aria-hidden="true">{agentsOpen ? '▾' : '▸'}</span> Agents</button>
-      <button type="button" className="quiet settings-toggle" disabled={!!notice} title={notice || undefined} aria-expanded={!notice && s.open} aria-controls={`${s.phase}-settings-editor`} onClick={() => s.setOpen(!s.open)}><span aria-hidden="true">{!notice && s.open ? '▾' : '▸'}</span> Settings</button></span>
-  </section>;
-}
-
-/** The next run's settings, opened from the toolbar's Settings toggle. */
-export function RunSettingsEditor({ settings, git, members, sessions, displayed, disabled, notice, projectName }: {
-  settings: RunSettings; git?: WorkspaceGit; members: string[]; sessions: ManagedSession[];
-  /** The displayed pane's agent, the default first implementer. */
-  displayed?: string;
-  disabled: boolean;
-  notice?: string;
-  /** Where the Collaboration settings section is saved. */
-  projectName?: string;
-}) {
-  const s = settings; const planning = s.planning;
-  const label = (id?: string) => sessions.find((session) => session.id === id)?.label ?? id ?? 'agent';
-  const off = disabled;
   if (notice) return null;
-  return <div className="settings-editor" id={`${s.phase}-settings-editor`} hidden={!s.open}>
+  return <div className="settings-editor" id={`${s.phase}-settings-editor`} hidden={!open}>
+    <h3>Next run <HelpTip label="About Phase" help="These settings prepare a future run. The current run keeps its agreed settings." /></h3>
+    <ul className="settings-facts">{summary.map(fact => <li key={fact}>{fact}</li>)}</ul>
+    <p className="fine">Group {groupName} · {members.map(label).join(' ⇄ ')}</p>
+    {s.branchReason && <p className="notice">{s.branchReason}</p>}
     {git?.integration && !s.stage && <p className="fine">{git.branch} is an integration branch: a starting point, not an implementation branch.</p>}
     <div className="register-grid">
       {planning && <p className="muted field-wide">Workspace group: {members.map(label).join(' ⇄ ')}. Every planner is required; the same group continues into Implementation.</p>}

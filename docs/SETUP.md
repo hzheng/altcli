@@ -384,8 +384,9 @@ A completed chain still needs final task-level verification.
 
 The handoff journal (turns, reviewed ranges, findings, reported checks, archived
 handoff patches) is AltCLI data under the controller data directory, not part
-of the repository. **Export history** in Command history downloads the current
-worktree's runs, turns and journal as JSON; keep such exports with your backups,
+of the repository. On the Console, expand **Command history** immediately above the agent panes
+and choose **Export history** to download the current worktree’s runs, turns
+and journal as JSON. Keep these exports with your backups,
 because cloning the repository cannot recover them. Removing a task worktree in
 Projects archives any handoff commit the journal has not archived yet before the
 checkout is deleted. Promote enduring knowledge into the repository's own

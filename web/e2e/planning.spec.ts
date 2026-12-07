@@ -4,7 +4,7 @@ import type { Group, ImplementationRun } from '../src/contracts/implementation';
 import type { PlanDecision, PlanStart } from '../src/contracts/planning';
 import type { RelayRun, WorkflowState } from '../src/contracts/workflow';
 import { newPlanning } from '../src/server/planning-state';
-import { observationTransport, expandWorktree, editSettings, openController, readiness, resetPreferences } from './ui';
+import { paneTabs, recheckConsole, observationTransport, expandWorktree, editSettings, openController, readiness, resetPreferences } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -42,6 +42,14 @@ test('Plan and Implementation are explicit readonly choices; Plan collects indep
   await page.getByLabel('Automatic collaboration across both phases').uncheck();
   await expect(page.getByLabel('Require my approval before implementation')).toBeChecked();
   await expect(page.getByLabel('Pause on a reviewer objection')).not.toBeChecked();
+  const approval = page.getByLabel('Require my approval before implementation');
+  await approval.uncheck();
+  const settings = page.getByRole('button', { name: 'Run settings', exact: true });
+  await settings.click();
+  const readinessGroup = page.getByRole('group', { name: 'Readiness for Plan' });
+  await expect(readinessGroup).toContainText('Implementation waits for your Next turn');
+  await editSettings(page); await approval.check(); await settings.click();
+  await expect(readinessGroup).toContainText('Implementation waits for your approval');
   await (await readiness(page, 'Ready for planning')).check();
   await page.screenshot({ path: info.outputPath('planning-setup.png'), fullPage: true });
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
@@ -78,7 +86,7 @@ test('a refused Start Plan shows the server reason beside its button and Recheck
   // The refusal appears beside Start Plan, not only in the console message below the history.
   await expect(setup.getByRole('alert')).toHaveText('Planning must preserve its clean branch and code baseline.');
   await expect(page.getByRole('status').filter({ hasText: 'Planning must preserve' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expect(setup.getByRole('alert')).toHaveCount(0);
+  await recheckConsole(page); await expect(setup.getByRole('alert')).toHaveCount(0);
 });
 test('solo Plan can preauthorize automatic Implementation without creating a second planner', async ({ page, request }) => {
   await post(request, 'sessions', { paneId: '%3', label: 'Solo worker' });
@@ -89,6 +97,10 @@ test('solo Plan can preauthorize automatic Implementation without creating a sec
   await editSettings(page); await page.getByLabel('Require my approval before implementation').uncheck();
   await page.getByLabel('Pause on a reviewer objection').check();
   await page.getByLabel('Implementation branch', { exact: true }).selectOption('new'); await page.getByLabel('New branch name').fill('task/after-plan');
+  await page.getByRole('button', { name: 'Run settings', exact: true }).click();
+  const effects = page.getByRole('group', { name: 'Readiness for Plan' });
+  await expect(effects).toContainText('Implementation may start automatically'); await expect(effects).toContainText('create task/after-plan');
+  await expect(effects).toContainText('20 automatic turns across both phases');
   await (await readiness(page, 'Ready for planning')).check(); await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   await expect.poll(() => start).toMatchObject({ autoContinue: true, requireApproval: false, pauseOnObjection: true, implementation: { policy: 'solo', branch: { newBranch: 'task/after-plan' } } });
 });
@@ -211,10 +223,14 @@ test('an owned run shows its phase in place of the selector, which then starts f
   const phase = page.getByRole('group', { name: 'Phase' }), status = page.getByRole('group', { name: 'Controller run' });
   const planButton = phase.getByRole('button', { name: 'Plan', exact: true }), implementationButton = phase.getByRole('button', { name: 'Implementation', exact: true });
   // While the run owns the checkout its status replaces the next-run phase switch, and the layout follows the run's actual phase.
-  const surface = page.getByRole('group', { name: 'Terminal or Control' });
+  const surface = paneTabs(page);
   await expect(status).toContainText('PLAN'); await expect(phase).toHaveCount(0); await expect(surface).toHaveCount(0);
   // Following the phase is view state only: it sends nothing.
   const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
+  const layout = page.getByRole('group', { name: 'Pane layout' });
+  await layout.getByRole('button', { name: 'Focus' }).click();
+  await expect(page.getByRole('combobox', { name: 'Focused agent' })).toBeVisible();
+  await layout.getByRole('button', { name: 'Parallel' }).click();
   current = implementing;
   await expect(status).toContainText('IMPLEMENTATION'); await expect(surface).toBeVisible();
   // Once nothing owns the checkout, the next run starts from the phase the run reached, and a later deliberate choice is not overridden.

@@ -1,5 +1,5 @@
 'use client';
-import { useId, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useId, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 
 /** Help text shown on hover, keyboard focus and tap. A native title alone is invisible on touch screens, so the text also
  * describes the control for assistive technology. `end` anchors the bubble to the right edge for controls near it. */
@@ -17,7 +17,7 @@ export function StatusIcon({ icon, label, help, align }: { icon: string; label: 
 }
 
 /** An icon-only button that keeps a full accessible name; its help appears on hover and keyboard focus. */
-export function IconButton({ icon, label, help, align, className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { icon: string; label: string; help: ReactNode; align?: 'start' | 'end' }) {
+export function IconButton({ icon, label, help, align, className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement>; icon: ReactNode; label: string; help: ReactNode; align?: 'start' | 'end' }) {
   const id = useId();
   return <span className="hint"><button type="button" {...props} className={`icon-button${className ? ` ${className}` : ''}`} aria-label={label} aria-describedby={id}>{icon}</button>
     <Bubble id={id} help={help} align={align} /></span>;

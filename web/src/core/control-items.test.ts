@@ -5,6 +5,19 @@ const base: ControlInput = { keyboard: null, manual: [], run: null, otherWorktre
   resetAgents: [], unknownAgents: [], unknownActivity: [], inputBlocks: [], agentReason: '', setupHeld: false, stale: false, checking: false, inputEnabled: true };
 
 describe('controlItems', () => {
+  it('gives each notice a short label and separate guidance', () => {
+    for (const status of ['running', 'waiting', 'paused']) {
+      const { items } = controlItems({ ...base, run: { status }, unknownRequest: true, transportHold: true, stale: true, checking: true,
+        inputEnabled: false, setupHeld: true, keyboard: { kind: 'other-browser', label: 'Claude' }, manual: [{ live: false, runs: 1 }],
+        otherWorktrees: ['/demo/other'], inputBlocks: [{ label: 'Codex', reason: 'Copy mode' }], resetAgents: ['Claude'],
+        unknownAgents: ['Codex'], unknownActivity: ['Claude'], agentReason: 'Recheck this agent.' });
+      for (const item of items) {
+        expect(item.short.trim()).not.toBe('');
+        expect(item.short).not.toMatch(/[.!?]/);
+        expect(item.short).not.toBe(item.text);
+      }
+    }
+  });
   it('reports you with nothing to decide when nobody else holds the checkout', () => {
     expect(controlItems(base)).toEqual({ summary: 'you', attention: false, items: [] });
   });
