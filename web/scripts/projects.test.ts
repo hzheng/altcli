@@ -534,9 +534,9 @@ test(`squash checks a ${mode} backend process after staging`, async () => {
   panes.push(host);
   adapter.foreground = async session => session.identity.paneId === host.identity.paneId ? '600' : '100';
   const rows = [
-    { pid: '500', ppid: '1', tty: 'fixture', command: '-zsh' },
-    { pid: '600', ppid: '500', tty: 'fixture', command: 'npm run start' },
-    { pid: '700', ppid: '600', tty: 'fixture', command: 'node' },
+    { pid: '500', ppid: '1', state: 'S', tty: 'fixture', command: '-zsh' },
+    { pid: '600', ppid: '500', state: 'S', tty: 'fixture', command: 'npm run start' },
+    { pid: '700', ppid: '600', state: 'S', tty: 'fixture', command: 'node' },
   ];
   let child: ChildProcess | undefined; let observed = false; let rechecked = false; let stagedReads = 0;
   adapter.hostProcesses = async pid => {
@@ -554,7 +554,7 @@ test(`squash checks a ${mode} backend process after staging`, async () => {
     }
     const live = child && child.exitCode === null;
     if (live) observed = true;
-    return hostProcessesForPane([...rows, ...(live ? [{ pid: String(child!.pid), ppid: mode === 'non-child' ? '500' : '700', tty: 'fixture', command: 'node' }] : [])], '500', '700', '600');
+    return hostProcessesForPane([...rows, ...(live ? [{ pid: String(child!.pid), ppid: mode === 'non-child' ? '500' : '700', state: 'S', tty: 'fixture', command: 'node' }] : [])], '500', '700', '600');
   };
   try {
     const preview = await plane.previewIntegration(target);
@@ -578,13 +578,13 @@ test('squash accepts Claude sleep prevention but still refuses a task under that
   const { target } = await taskFixture(); const { plane, adapter, panes, settle } = await squashPlane();
   panes[0]!.command = '2.1.283'; await settle(panes[0], 'clear');
   const rows = [
-    { pid: '10', ppid: '1', tty: 'fixture', command: 'zsh' },
-    { pid: '100', ppid: '10', tty: 'fixture', command: '/fixture/claude' },
-    { pid: '200', ppid: '100', tty: 'fixture', command: '/usr/bin/caffeinate', args: 'caffeinate -i -t 300' },
+    { pid: '10', ppid: '1', state: 'S', tty: 'fixture', command: 'zsh' },
+    { pid: '100', ppid: '10', state: 'S', tty: 'fixture', command: '/fixture/claude' },
+    { pid: '200', ppid: '100', state: 'S', tty: 'fixture', command: '/usr/bin/caffeinate', args: 'caffeinate -i -t 300' },
   ];
   adapter.processes = async () => processesForPane(rows, '10');
   const preview = await plane.previewIntegration(target);
-  rows.push({ pid: '201', ppid: '200', tty: 'fixture', command: 'node' });
+  rows.push({ pid: '201', ppid: '200', state: 'S', tty: 'fixture', command: 'node' });
   await assert.rejects(plane.previewIntegration(target), { code: 'INTEGRATION_WRITERS' }); rows.pop();
   assert.equal((await plane.integrateWorktree(confirmSquash(preview))).status, 'integrated');
 });

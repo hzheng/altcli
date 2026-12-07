@@ -14,6 +14,7 @@ import { ControlPlane } from '../src/server/control-plane.ts';
 import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
 import { loadConfig } from '../src/server/config.ts';
 import { resolveWorktree } from '../src/server/worktree.ts';
+import { paneProcesses } from '../src/server/processes.ts';
 import { planHash, validatePlanPaths } from '../src/server/planning-documents.ts';
 import { assertIdentity } from '../src/core/policy.ts';
 import type { SessionRegistration } from '../src/contracts/api.ts';
@@ -346,6 +347,57 @@ test('edited plan invalidates every old endorsement and reviews the captured new
   const final = run(input.requestId).currentCommandId; publish(final, '# Improved plan\n'); await complete(final);
   assert.ok(planAgreed(run(input.requestId).planning!)); assert.equal(run(input.requestId).status, 'waiting');
 });
+for (const snapshot of ['zombie only', 'zombie and live worker', 'missing pane', 'missing process state'] as const) {
+  test(`final Codex Plan review with ${snapshot}`, async () => {
+    plane.removeGroup(group.id);
+    group = await plane.createGroup({ name: 'Planners', members: ['claude', 'codex'] });
+    const input = request({ requireApproval: false });
+    await plane.submitPlan(input);
+    for (let i = 0; i < 3; i++) {
+      const id = run(input.requestId).currentCommandId;
+      publish(id); await complete(id);
+    }
+    const final = run(input.requestId).currentCommandId;
+    const result = publish(final);
+    assert.equal(result.identity.agentId, 'codex');
+    assert.equal(result.outcome, 'accept');
+    assert.equal(result.outputHash, result.identity.inputHash);
+
+    const rows = ['Z+ 200 10 fixture worker'];
+    if (snapshot !== 'missing pane') rows.unshift('S 10 1 fixture codex');
+    if (snapshot === 'zombie and live worker') rows.push('S 201 10 fixture <defunct>');
+    if (snapshot === 'missing process state') rows.push('  201 10 fixture worker');
+    writeFileSync(join(directory, 'ps'), `#!/bin/sh
+case "$2" in
+  stat=,pid=,ppid=,tty=,comm=) printf '%s\\n' '${rows.join('\n')}' ;;
+  pid=,args=) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    adapter.processes = session => paneProcesses(session.identity.panePid);
+    const originalPath = process.env.PATH;
+    try {
+      process.env.PATH = `${directory}:${originalPath}`;
+      await complete(final, { backgroundState: 'unknown' });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    const current = run(input.requestId);
+    if (snapshot === 'zombie only') {
+      assert.deepEqual(current.planning!.endorsements, { claude: 1, codex: 1 });
+      assert.equal(current.implementation!.turn, 1);
+      assert.equal(sent.length, 5);
+    } else {
+      assert.equal(current.status, 'paused');
+      assert.match(current.reason, snapshot === 'zombie and live worker' ? /remains active \(<defunct> pid 201\)/ : /background-work state is unknown/);
+      assert.deepEqual(current.planning!.endorsements, { claude: 1 });
+      assert.equal(plane.workflow.owner(`${root}/.git/index`), current.id);
+      assert.equal(sent.length, 4);
+    }
+  });
+}
 for (const automatic of [false, true]) for (const requireApproval of [false, true]) test(`solo Plan honors automatic=${automatic}, approval=${requireApproval} without fake consensus`, async () => {
   plane.removeGroup(group.id);
   const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] });

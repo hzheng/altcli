@@ -110,23 +110,24 @@ test("only Codex's own helper binaries are exempt from background-work evidence"
 });
 test("pane process evidence retains tty-attached work after its parent exits", () => {
   const rows = [
-    { pid: "10", ppid: "1", tty: "ttys001", command: "-zsh" },
-    { pid: "20", ppid: "10", tty: "ttys001", command: "codex" },
-    { pid: "30", ppid: "1", tty: "ttys001", command: "sleep" },
-    { pid: "40", ppid: "1", tty: "??", command: "unrelated" },
+    { pid: "10", ppid: "1", state: "S", tty: "ttys001", command: "-zsh" },
+    { pid: "20", ppid: "10", state: "S", tty: "ttys001", command: "codex" },
+    { pid: "30", ppid: "1", state: "S", tty: "ttys001", command: "sleep" },
+    { pid: "40", ppid: "1", state: "S", tty: "??", command: "unrelated" },
   ];
   assert.deepEqual(processesForPane(rows, "10"), [{ pid: "20", command: "codex" }, { pid: "30", command: "sleep" }]);
+  assert.throws(() => processesForPane(rows.map(row => row.pid === "10" ? { ...row, state: "Z" } : row), "10"), { code: "PS_FAILED" });
   // A root with no controlling terminal (Linux "?", macOS "??") keeps only its descendants; daemons are not its work.
   for (const none of ["?", "??"]) {
-    const detached = [{ pid: "10", ppid: "1", tty: none, command: "-zsh" }, { pid: "20", ppid: "10", tty: none, command: "codex" }, { pid: "50", ppid: "1", tty: none, command: "launchd-helper" }];
+    const detached = [{ pid: "10", ppid: "1", state: "S", tty: none, command: "-zsh" }, { pid: "20", ppid: "10", state: "S", tty: none, command: "codex" }, { pid: "50", ppid: "1", state: "S", tty: none, command: "launchd-helper" }];
     assert.deepEqual(processesForPane(detached, "10"), [{ pid: "20", command: "codex" }]);
   }
 });
 test('host pane evidence identifies the backend PID and retains every process outside its launch chain', () => {
   const rows = [
-    { pid: '10', ppid: '1', tty: 'host', command: '-zsh' },
-    { pid: '20', ppid: '10', tty: 'host', command: 'npm run start' },
-    { pid: '30', ppid: '20', tty: 'host', command: 'node' },
+    { pid: '10', ppid: '1', state: 'S', tty: 'host', command: '-zsh' },
+    { pid: '20', ppid: '10', state: 'S', tty: 'host', command: 'npm run start' },
+    { pid: '30', ppid: '20', state: 'S', tty: 'host', command: 'node' },
   ];
   assert.deepEqual(hostProcessesForPane(rows, '10', '30', '20')?.writers, []);
   assert.deepEqual(hostProcessesForPane([{ ...rows[2]!, ppid: '1' }], '30', '30', '30')?.writers, []);
@@ -139,11 +140,11 @@ test('host pane evidence identifies the backend PID and retains every process ou
     assert.throws(() => hostProcessesForPane(rows.map(p => p.pid === '20' ? { ...p, command } : p), '10', '30', '20'), /not verified/);
   }
   for (const ppid of ['10', '20', '30', '1']) for (const command of ['node', 'ps', 'codex-code-mode-host', '/usr/bin/caffeinate']) {
-    const writer = { pid: '40', ppid, tty: 'host', command };
+    const writer = { pid: '40', ppid, state: 'S', tty: 'host', command };
     assert.deepEqual(hostProcessesForPane([...rows, writer], '10', '30', '20')?.writers, [{ pid: '40', command }]);
     assert.deepEqual(hostProcessesForPane([...rows, writer], '10', '30', '20')?.backendChildren, ppid === '30' ? ['40'] : []);
   }
-  const detached = { pid: '40', ppid: '30', tty: '??', command: 'node' };
+  const detached = { pid: '40', ppid: '30', state: 'S', tty: '??', command: 'node' };
   assert.deepEqual(hostProcessesForPane([...rows, detached], '10', '30', '20')?.writers, [{ pid: '40', command: 'node' }]);
   assert.deepEqual(hostProcessesForPane([...rows, detached], '10', '30', '20')?.backendChildren, ['40']);
 });
@@ -151,15 +152,15 @@ test('persistent browser REPL infrastructure is excluded but its task workers re
   const app = '/Applications/ChatGPT.app/Contents/Resources';
   const codex = `${app}/codex`; const node = `${app}/cua_node/bin/node`;
   const rows = [
-    { pid: '1', ppid: '0', tty: 'ttys001', command: '-zsh' },
-    { pid: '2', ppid: '1', tty: 'ttys001', command: 'codex' },
-    { pid: '3', ppid: '2', tty: 'ttys001', command: `${app}/cua_node/bin/node_repl` },
-    { pid: '4', ppid: '3', tty: 'ttys001', command: codex, args: `${codex} app-server --listen stdio://` },
-    { pid: '5', ppid: '3', tty: 'ttys001', command: codex, args: `${codex} sandbox -c fixture=true -- ${node} --experimental-vm-modules /tmp/fixture/kernel.js` },
-    { pid: '6', ppid: '5', tty: 'ttys001', command: node, args: `${node} --experimental-vm-modules /tmp/fixture/kernel.js` },
-    { pid: '7', ppid: '6', tty: 'ttys001', command: 'sleep', args: 'sleep 100' },
-    { pid: '8', ppid: '3', tty: 'ttys001', command: codex, args: `${codex} exec actual-work` },
-    { pid: '9', ppid: '3', tty: 'ttys001', command: node, args: `${node} worker.js` },
+    { pid: '1', ppid: '0', state: 'S', tty: 'ttys001', command: '-zsh' },
+    { pid: '2', ppid: '1', state: 'S', tty: 'ttys001', command: 'codex' },
+    { pid: '3', ppid: '2', state: 'S', tty: 'ttys001', command: `${app}/cua_node/bin/node_repl` },
+    { pid: '4', ppid: '3', state: 'S', tty: 'ttys001', command: codex, args: `${codex} app-server --listen stdio://` },
+    { pid: '5', ppid: '3', state: 'S', tty: 'ttys001', command: codex, args: `${codex} sandbox -c fixture=true -- ${node} --experimental-vm-modules /tmp/fixture/kernel.js` },
+    { pid: '6', ppid: '5', state: 'S', tty: 'ttys001', command: node, args: `${node} --experimental-vm-modules /tmp/fixture/kernel.js` },
+    { pid: '7', ppid: '6', state: 'S', tty: 'ttys001', command: 'sleep', args: 'sleep 100' },
+    { pid: '8', ppid: '3', state: 'S', tty: 'ttys001', command: codex, args: `${codex} exec actual-work` },
+    { pid: '9', ppid: '3', state: 'S', tty: 'ttys001', command: node, args: `${node} worker.js` },
   ];
   const selected = processesForPane(rows, '1');
   assert.deepEqual(selected.map(p => p.pid), ['2', '3', '7', '8', '9']);
@@ -168,8 +169,8 @@ test('persistent browser REPL infrastructure is excluded but its task workers re
   assert.ok(processesForPane(rows.map(p => p.pid === '3' ? { ...p, command: 'node' } : p), '1').some(p => p.pid === '4'));
 });
 test('only the exact bounded caffeinate helper is excluded from task evidence', () => {
-  const root = { pid: '1', ppid: '0', tty: 'fixture', command: 'claude' };
-  const helper = { pid: '2', ppid: '1', tty: 'fixture', command: '/usr/bin/caffeinate', args: 'caffeinate -i -t 300' };
+  const root = { pid: '1', ppid: '0', state: 'S', tty: 'fixture', command: 'claude' };
+  const helper = { pid: '2', ppid: '1', state: 'S', tty: 'fixture', command: '/usr/bin/caffeinate', args: 'caffeinate -i -t 300' };
   assert.deepEqual(processesForPane([root, helper], '1'), []);
   assert.deepEqual(processesForPane([root, { ...helper, args: '/usr/bin/caffeinate -i -t 300' }], '1'), []);
   for (const change of [{ args: undefined }, { args: 'caffeinate -i -t 300 node writer.js' }, { args: 'caffeinate -i -t 301' },
@@ -178,7 +179,7 @@ test('only the exact bounded caffeinate helper is excluded from task evidence', 
     assert.deepEqual(processesForPane([root, row], '1'), [{ pid: row.pid, command: row.command }]);
   }
   // A worker remains visible even if it inherited the helper's parentage or terminal.
-  assert.deepEqual(processesForPane([root, helper, { pid: '3', ppid: '2', tty: 'fixture', command: 'node' }], '1'), [{ pid: '3', command: 'node' }]);
+  assert.deepEqual(processesForPane([root, helper, { pid: '3', ppid: '2', state: 'S', tty: 'fixture', command: 'node' }], '1'), [{ pid: '3', command: 'node' }]);
 });
 test("prompt text keeps line breaks, normalizes CRLF, and refuses other controls", () => {
   assert.equal(promptText("first\r\nsecond\rthird"), "first\nsecond\nthird");

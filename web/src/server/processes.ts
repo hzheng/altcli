@@ -5,17 +5,20 @@ import type { FinishProcess } from "../contracts/projects.ts";
 import { AppError } from "../core/errors.ts";
 import { observationProcess } from './observation.ts';
 import { spawnPath } from './config.ts';
-export interface ProcessTableRow { pid: string; ppid: string; tty: string; command: string; args?: string }
-/** One `ps` read of the host process table: pid, parent pid, controlling terminal and executable. */
+export interface ProcessTableRow { pid: string; ppid: string; tty: string; state: string; command: string; args?: string }
+/** Read state and identity in the same ps snapshot. A partial table cannot establish that a pane is clear. */
 function processTable(timeout = 5000): Promise<ProcessTableRow[]> {
   return new Promise((resolve, reject) => {
-    const probe = execFile(spawnPath("ps"), ["-axo", "pid=,ppid=,tty=,comm="], { encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, shell: false }, (error, stdout) => {
+    const probe = execFile(spawnPath("ps"), ["-axo", "stat=,pid=,ppid=,tty=,comm="], { encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, shell: false }, (error, stdout) => {
       if (error) return reject(new AppError("PS_FAILED", "Could not read the host process table.", 409));
-      resolve(stdout.split("\n").flatMap((line) => {
-        const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(line);
+      const rows: ProcessTableRow[] = [];
+      for (const line of stdout.trimEnd().split("\n")) {
+        const match = /^\s*([A-Za-z?]\S*)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(line);
+        if (!match) return reject(new AppError("PS_FAILED", "Could not parse the host process table.", 409));
         // Only this completed inspection is exempt, never other children of the server or other ps processes.
-        return match && match[1] !== String(probe.pid) ? [{ pid: match[1]!, ppid: match[2]!, tty: match[3]!, command: match[4]! }] : [];
-      }));
+        if (match[2] !== String(probe.pid)) rows.push({ state: match[1]!, pid: match[2]!, ppid: match[3]!, tty: match[4]!, command: match[5]! });
+      }
+      resolve(rows);
     });
   });
 }
@@ -98,8 +101,11 @@ function isSleepPrevention(row: ProcessTableRow): boolean {
  * background children after their short-lived parent exits and the OS reparents them. */
 export function processesForPane(rows: ProcessTableRow[], rootPid: string): ProcessRecord[] {
   const ids = paneMembers(rows, rootPid);
-  if (!ids) throw new AppError("PS_FAILED", "The pane process is no longer present.", 409);
-  return rows.filter((row) => ids.has(row.pid) && !isReplInfrastructure(row, rows) && !isSleepPrevention(row)).map(({ pid, command }) => ({ pid, command }));
+  if (!ids || rows.some(row => row.pid === rootPid && row.state.startsWith('Z'))) {
+    throw new AppError("PS_FAILED", "The pane process is no longer running.", 409);
+  }
+  return rows.filter(row => ids.has(row.pid) && !row.state.startsWith('Z') && !isReplInfrastructure(row, rows) && !isSleepPrevention(row))
+    .map(({ pid, command }) => ({ pid, command }));
 }
 function descendants(rows: ProcessTableRow[], rootPid: string): Set<string> {
   const ids = new Set<string>(); const queue = [rootPid];
