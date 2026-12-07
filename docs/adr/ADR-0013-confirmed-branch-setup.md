@@ -536,8 +536,9 @@ the published-copy refusal when history is rewritten, verification and uncertain
   links and the host's own checkout are not refused. Hidden index flags and stopped Git operations are.
 - **Names that follow (September 28, 2026 user revision; widened September 30, 2026).** Open tmux sessions AltCLI
   launched in the worktree take the name it gives the new branch (profile and branch, with any uniqueness number)
-  whatever branch their current name recalls, so a session left under an older name catches up; one already
-  named for the new branch keeps its name. They are listed in the preview's commands as `tmux rename-session`
+  whatever branch their current name recalls, so a session left under an older branch name catches up.
+  Sessions already named for the new branch and sessions explicitly matched to the saved agent name with
+  **Rename tmux to …** keep their names. The sessions that follow are listed in the preview's commands as `tmux rename-session`
   and renamed after the verified Git rename, each only while it is still that launch's verified session under
   its recorded name; its launch record follows. A saved agent name equal to its session's old name follows it;
   a chosen name stays. A saved group named after the old branch's last segment takes the new one, and a linked

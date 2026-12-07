@@ -14,7 +14,7 @@ import { classifyAgent } from '../core/workspaces.ts';
 import { isDirectCodexProfile, isGlobalAIProfileLabel, usesCodexCodeModeHost } from '../core/policy.ts';
 import { checkCodexFileRead } from './codex-file-read.ts';
 import { backgroundProfileArgs, helperProfileArgs } from './global-ai/service.ts';
-import { SESSION_NAME_LIMIT, uniqueSessionName } from '../core/session-names.ts';
+import { isTmuxAgentName, SESSION_NAME_LIMIT, TMUX_AGENT_NAME_HINT, uniqueSessionName } from '../core/session-names.ts';
 import { resolveExecutable, type Config } from './config.ts';
 import type { Store } from './store.ts';
 import type { ProjectCatalog } from './projects.ts';
@@ -288,10 +288,14 @@ export class LaunchService {
     if(!isDeepStrictEqual(pane.identity,identity)||ids.join('\t')!==[item.sessionId,item.windowId,item.id].join('\t')||pane.cwd!==item.worktree.root)throw new AppError('LAUNCH_CHANGED','The recorded launch identity, marker or directory changed. Nothing was adopted.',409);
     return pane;
   }
+  private branchRenameCandidates(worktreeId: string): LaunchInstance[] {
+    return this.batches().flatMap(batch => batch.items).filter(item => item.worktreeId === worktreeId &&
+      !item.closed && !item.cleanup && !item.agentNamed && item.sessionId && item.identity);
+  }
   /** Read-only: open sessions this app launched in a worktree, whatever branch their current name recalls, with the name each takes for `newBranch`.
-   * A session already named for `newBranch`, renamed by hand, gone or being cleaned up keeps its name. A confirmed branch rename lists these as its tmux commands. */
+   * A session already named for `newBranch`, matched to its agent's name, renamed by hand, gone or being cleaned up keeps its name. A confirmed branch rename lists these as its tmux commands. */
   async plannedRenames(worktreeId:string,newBranch:string):Promise<{from:string;to:string}[]> {
-    const items=this.batches().flatMap(b=>b.items).filter(i=>i.worktreeId===worktreeId&&!i.closed&&!i.cleanup&&i.sessionId&&i.identity);
+    const items=this.branchRenameCandidates(worktreeId);
     if(!items.length)return [];
     const live=await this.sessionNames(),taken=new Set([...live,...this.heldNames()]),planned:{from:string;to:string}[]=[];
     for(const item of items){
@@ -304,19 +308,63 @@ export class LaunchService {
   }
   /** Renames each confirmed session only while it is still this worktree's verified launched session under the confirmed name. Never retried. */
   async renameSessions(worktreeId:string,confirmed:{from:string;to:string}[]):Promise<{renamed:{from:string;to:string;identity:NonNullable<LaunchInstance['identity']>}[];failed:string[]}> {
-    const run=terminalRunner(this.config),renamed:{from:string;to:string;identity:NonNullable<LaunchInstance['identity']>}[]=[],failed:string[]=[];
+    const renamed:{from:string;to:string;identity:NonNullable<LaunchInstance['identity']>}[]=[],failed:string[]=[];
     for(const r of confirmed){
       try{
-        const found=this.batches().flatMap(batch=>batch.items.map(item=>({batch,item}))).find(({item})=>item.worktreeId===worktreeId&&!item.closed&&!item.cleanup&&item.sessionName===r.from);
-        if(!found)throw new Error('its launch record changed');
-        const pane=await this.verify(found.item);
-        const current=(await run(['display-message','-p','-t',found.item.sessionId!,'#{session_name}'])).trimEnd();
-        if(current!==r.from)throw new Error(`it is now named ${current}`);
-        await run(['rename-session','-t',found.item.sessionId!,r.to]);
-        this.update(found.batch,found.item,{sessionName:r.to});renamed.push({...r,identity:pane.identity});
+        const item = this.branchRenameCandidates(worktreeId).find(candidate => candidate.sessionName === r.from);
+        if (!item) throw new Error('its launch record changed');
+        await this.renameRecordedSession(item, r.from, r.to);
+        renamed.push({ ...r, identity: item.identity! });
       }catch(e){failed.push(`${r.from} (${messageOf(e)})`);}
     }
     return {renamed,failed};
+  }
+  async renameToAgent(id: string, value: unknown): Promise<LaunchInstance> {
+    if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'The host has disabled input.', 403);
+    const body = terminalFields(value, ['expectedSessionName', 'label']);
+    const from = terminalText(body.expectedSessionName), to = terminalText(body.label, 40);
+    const { item } = this.lookup(id);
+    const guard = () => {
+      this.assertAvailable(item.worktree);
+      const agent = this.store.sessions().find(s => s.repository === item.worktree.root && isDeepStrictEqual(s.identity, item.identity));
+      if (agent?.label !== to) throw new AppError('TARGET_CHANGED', 'The saved agent name changed. Recheck before renaming tmux.', 409);
+    };
+    return this.authority.automated(async () => {
+      guard();
+      return this.renameRecordedSession(item, from, to, guard);
+    }, scopesFor(item.worktree));
+  }
+  /** `guard` is given only when matching the agent's name; it rechecks that name just before tmux renames the session. */
+  private async renameRecordedSession(item: LaunchInstance, from: string, to: string, guard?: () => void): Promise<LaunchInstance> {
+    if (!isTmuxAgentName(to)) throw new AppError('INVALID_SESSION_NAME', TMUX_AGENT_NAME_HINT);
+    if (item.closed || item.cleanup || !item.identity || !item.sessionId || !item.windowId)
+      throw new AppError('LAUNCH_CHANGED', 'The recorded launch is unavailable for renaming.', 409);
+    const live = await this.sessionNames();
+    const run = terminalRunner(this.config);
+    if (this.config.mode !== 'mock') await this.verify(item);
+    const latest = this.lookup(item.id).item;
+    if (latest.closed || latest.cleanup || latest.agentNamed !== item.agentNamed || latest.sessionName !== item.sessionName || (this.config.mode === 'mock' && latest.sessionName !== from))
+      throw new AppError('LAUNCH_CHANGED', 'The launch changed. Recheck before renaming tmux.', 409);
+    if (from !== to && (live.has(to) || this.heldNames().has(to)))
+      throw new AppError('SESSION_NAME_TAKEN', `The tmux name “${to}” is already in use or reserved.`, 409);
+    guard?.();
+    if (this.config.mode !== 'mock') {
+      // tmux checks the name, process and launch marker in the same command queue as the rename.
+      const identity = item.identity;
+      const fields = { session_name: from, session_id: item.sessionId, window_id: item.windowId, pane_id: identity.paneId, pane_pid: identity.panePid,
+        pid: identity.serverPid, start_time: identity.serverStarted, '@altcli_launch': item.id };
+      const matches = Object.entries(fields)
+        .map(([key, val]) => `#{==:#{${key}},${val.replace(/[#},]/g, '#$&')}}`)
+        .reduce((a, b) => `#{&&:${a},${b}}`);
+      // Targets come from verified tmux IDs. Both rename paths produce literal letter/number/space/_/- names.
+      const response = await run(['if-shell', '-F', '-t', identity.paneId, matches,
+        `rename-session -t ${item.sessionId} -- '${to}' ; display-message -p -t ${item.sessionId} '#{session_name}'`]);
+      if (response !== to + '\n') throw new AppError('LAUNCH_CHANGED', 'The tmux session name or identity changed. Recheck before renaming it.', 409);
+    }
+    const current = this.lookup(item.id);
+    // A name matched to the agent is the user's choice, so later branch renames leave it.
+    this.update(current.batch, current.item, guard ? { sessionName: to, agentNamed: true } : { sessionName: to });
+    return current.item;
   }
   /** Records that a confirmed Finish branch closed this launch's session. History is kept; the launch is never a target again. */
   retire(id:string,finishId:string):void {const {batch,item}=this.lookup(id);if(!item.closed)this.update(batch,item,{closed:{finishId,at:new Date().toISOString()}});}

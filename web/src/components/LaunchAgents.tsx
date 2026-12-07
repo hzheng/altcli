@@ -1,16 +1,18 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionRegistration } from '../contracts/api';
-import type { FileReadDiagnostic, LaunchBatch, LaunchInstance, LaunchPreview, LaunchProfile } from '../contracts/launches';
+import type { FileReadDiagnostic, LaunchBatch, LaunchInstance, LaunchPreview, LaunchProfile, LaunchSessionRename } from '../contracts/launches';
+import type { Workspace } from '../contracts/workflow';
 import type { ProjectWorktree } from '../contracts/projects';
 import { api, HttpError } from '../client/api';
 import { useTildify } from '../client/home';
 import { isDirectCodexProfile, lacksCodexNoDaemon, usesCodexCodeModeHost } from '../core/policy';
+import { isTmuxAgentName, TMUX_AGENT_NAME_HINT } from '../core/session-names';
 import { LaunchCleanup } from './LaunchCleanup';
 import { prepared, useLatest, useMounted, useOverride, type Override } from './Holds';
 /** Only agent profiles launch worktree agents; Helper and Background assistant profiles never do. */
 const agentProfiles = (all: LaunchProfile[]) => all.filter(p => p.purpose === 'agent');
-export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled,override,onChanged,viewEpoch=0,requested=0,busy:outerBusy=false}:{token:string;projectId:string;tree:ProjectWorktree;sessions:SessionRegistration[];enabled:boolean;inputEnabled:boolean;override:Override|null;onChanged:(notice:string)=>Promise<void>;viewEpoch?:number;requested?:number;busy?:boolean}) {
+export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,inputEnabled,override,onChanged,viewEpoch=0,requested=0,busy:outerBusy=false}:{token:string;projectId:string;tree:ProjectWorktree;workspace?:Workspace;sessions:SessionRegistration[];enabled:boolean;inputEnabled:boolean;override:Override|null;onChanged:(notice:string)=>Promise<void>;viewEpoch?:number;requested?:number;busy?:boolean}) {
   const [open,setOpen]=useState(false),[profiles,setProfiles]=useState<LaunchProfile[]>([]),[agents,setAgents]=useState<{profileId:string}[]>([]),[preview,setPreview]=useState<LaunchPreview|null>(null),[batches,setBatches]=useState<LaunchBatch[]>([]);
   const [missing,setMissing]=useState<string[]>([]),[recreating,setRecreating]=useState<string[]|null>(null);
   // Manual input holds launches; one acknowledgement stops and records it before the preview and again before launching.
@@ -18,9 +20,10 @@ export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[unknown,setUnknown]=useState<string|null>(null),[inspectId,setInspectId]=useState<string|null>(null),[note,setNote]=useState('');
   const [inspections,setInspections]=useState<Record<string,{state:'checking'|'reading'|'done'|'error';message:string}>>({});
   const form=useRef<HTMLElement>(null),scrolledRequest=useRef(0),tilde=useTildify();
-  const labelOf=(item:LaunchInstance)=>sessions.find(s=>s.repository===item.worktree.root&&item.identity&&
+  const sessionOf=(item:LaunchInstance)=>sessions.find(s=>s.repository===item.worktree.root&&item.identity&&
     s.identity.socketPath===item.identity.socketPath&&s.identity.serverPid===item.identity.serverPid&&s.identity.serverStarted===item.identity.serverStarted&&
-    s.identity.paneId===item.identity.paneId&&s.identity.panePid===item.identity.panePid)?.label??item.sessionName;
+    s.identity.paneId===item.identity.paneId&&s.identity.panePid===item.identity.panePid);
+  const labelOf=(item:LaunchInstance)=>sessionOf(item)?.label??item.sessionName;
   const refresh=async()=>{setMissing([]);setBatches(await api<LaunchBatch[]>(token,'launches'));setMissing(await api<string[]>(token,'launches/missing'));};
   useEffect(()=>{if(requested){setOpen(true);setRecreating(null);setPreview(null);void api<LaunchProfile[]>(token,'launch-profiles').then(all=>setProfiles(agentProfiles(all))).catch(e=>setError(e.message));}},[requested,token]);
   // The explicit launch shortcut selects Agents before scrolling to its form.
@@ -58,7 +61,21 @@ export function LaunchAgents({token,projectId,tree,sessions,enabled,inputEnabled
   const recoveryPreview=preview?.items.some(i=>i.recreates)??false;
   return <div className="launch-agents" id={`launch-${tree.id}`}>
     {!!items.length&&<section className="worktree-agent-status" aria-label={`Agent status in ${tree.path}`}><h3>Agent status</h3>
-    {items.map(item=>{const inspection=inspections[item.id],label=labelOf(item);return <div className="notice" key={item.id} role="group" aria-label={`Launch ${label}`}><strong>{label} · last observed: {item.status}</strong>{label!==item.sessionName&&<p className="fine">tmux session: {item.sessionName}</p>}<p>{tilde(item.message)}</p><div className="row-tools launch-actions">
+    {items.map(item=>{
+      const inspection = inspections[item.id], session = sessionOf(item);
+      const label = session?.label ?? item.sessionName;
+      const agent = session && workspace?.agents.find(a => a.session?.id === session.id);
+      const tmuxName = agent ? agent.location.slice(0, agent.location.lastIndexOf(':')) : item.sessionName;
+      return <div className="notice" key={item.id} role="group" aria-label={`Launch ${label}`}><strong>{label} · last observed: {item.status}</strong>
+      {label!==tmuxName&&<div className="row-tools"><span className="fine">tmux session: {tmuxName}</span>
+        {agent && !item.cleanup && (isTmuxAgentName(label) ? <button type="button" className="quiet" disabled={!agent.eligible || !inputEnabled || busy || outerBusy}
+          onClick={() => void act(async () => {
+            const body: LaunchSessionRename = { expectedSessionName: tmuxName, label };
+            await api<LaunchInstance>(token, `launches/${item.id}/rename`, { body });
+            await refresh();
+            await onChanged(`Renamed tmux session “${tmuxName}” to “${label}”.`);
+          })}>Rename tmux to {label}</button> : <span className="fine">{TMUX_AGENT_NAME_HINT}</span>)}
+      </div>}<p>{tilde(item.message)}</p><div className="row-tools launch-actions">
       <button type="button" disabled={busy} onClick={()=>void inspect(item)}>{inspection?.state==='checking'?'Checking…':'Refresh launch status'}</button>
       {usesCodexCodeModeHost(item)&&<button type="button" disabled={!enabled||!inputEnabled||busy} onClick={()=>void checkFileRead(item)}>{inspection?.state==='reading'?'Checking file read…':'Check Codex file read'}</button>}
       <LaunchCleanup token={token} item={item} label={label} enabled={inputEnabled&&!busy&&!outerBusy} viewEpoch={viewEpoch} onChanged={async()=>{await refresh();await onChanged('Cleanup result recorded; launch history retained.');}} />

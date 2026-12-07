@@ -1045,6 +1045,11 @@ test('launch status refresh shows checking, unchanged results, changes and failu
     await expect(page.getByLabel('Workspace group members')).toContainText(label);
     await renamed.getByRole('button',{name:'Refresh launch status',exact:true}).click();
     await expect(page.locator('.feedback[role="status"]:visible')).toContainText(`${label}: Checked at`);
+    const matchName=renamed.getByRole('button',{name:`Rename tmux to ${label}`,exact:true});
+    await matchName.click();
+    await expect(page.locator('.feedback[role="status"]:visible')).toContainText(`Renamed tmux session “${item.sessionName}” to “${label}”`);
+    await expect(matchName).toHaveCount(0);
+    await expect(nameInput.locator('xpath=ancestor::tr')).toContainText(`${label}:0.0`);
     const after=await state(request);
     expect(after.sessions.find(s=>s.id===agent.id)).toEqual({...agent,label});
     expect(after.groups.find(g=>g.id===group.id)).toMatchObject({id:group.id,revision:group.revision,members:group.members});

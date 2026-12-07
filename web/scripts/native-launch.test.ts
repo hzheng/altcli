@@ -196,7 +196,7 @@ test('private tmux: Finish branch closes only the proven launched session by ID 
     assert.equal(cleared.status, 'done', cleared.message);
   } finally { for (const pid of children) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } await run(['kill-server']).catch(() => {}); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
-test('private tmux: a confirmed branch rename also renames the worktree\'s app-launched session whatever its name, never the user\'s own', async () => {
+test('private tmux: branch and agent renames preserve the launch identity and other sessions', async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'altcli-rename-'))), root = join(directory, 'repo'), task = join(directory, 'ui1'); await mkdir(root);
   const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { stdio: 'ignore' });
   git('init', '-b', 'main'); await writeFile(join(root, 'base'), 'fixture'); git('add', 'base'); git('commit', '-m', 'fixture'); git('worktree', 'add', '-b', 'feature/ui1', task);
@@ -236,6 +236,45 @@ test('private tmux: a confirmed branch rename also renames the worktree\'s app-l
       assert.equal(launches.batches()[0]!.items[0]!.sessionName, `CC-feature-ui-${suffix}`);
       assert.deepEqual(await planner(tree.id, 'feature/ui'), ['2', '99'].includes(suffix) ? [] : [{ from: `CC-feature-ui-${suffix}`, to: 'CC-feature-ui' }]);
     }
+    const agent = { id: 'worker', agentType: 'claude' as const, label: 'mine-feature-ui1', identity: item.identity!,
+      expectedCommand: 'node', relayPrompt: 'relay', repository: task, registeredAt: new Date().toISOString() };
+    store.saveSession(agent);
+    const sync = (label: string, expectedSessionName = 'CC-feature-ui-99') => launches.renameToAgent(item.id, { label, expectedSessionName });
+    await assert.rejects(sync(agent.label), /already in use/); // another session owns that exact name
+    agent.label = 'Quantlab.CC'; store.saveSession(agent);
+    await assert.rejects(sync(agent.label), /Use letters/);
+    agent.label = 'Quantlab CC'; store.saveSession(agent);
+    await assert.rejects(sync('Outdated label'), /saved agent name changed/);
+    await assert.rejects(sync(agent.label, 'obsolete'), /name or identity changed/);
+    await run(['set-option', '-t', item.sessionId!, '@altcli_launch', randomUUID()]);
+    await assert.rejects(sync(agent.label), /identity, marker or directory changed/);
+    await run(['set-option', '-t', item.sessionId!, '@altcli_launch', item.id]);
+    assert.equal((await run(['display-message', '-p', '-t', item.sessionId!, '#{session_name}'])).trim(), 'CC-feature-ui-99');
+    const matched = await sync(agent.label);
+    assert.equal(matched.sessionName, agent.label); assert.deepEqual(matched.identity, item.identity);
+    assert.equal((await run(['display-message', '-p', '-t', item.identity!.paneId, '#{session_id}:#{session_name}'])).trim(), `${item.sessionId}:${agent.label}`);
+    assert.deepEqual(store.sessions(), [agent]);
+    // The matched name is the user's choice: a later branch rename keeps it, so the agent's name has nothing to follow.
+    assert.equal(matched.agentNamed, true);
+    const kept = await catalog.previewRename({ projectId: project.id, worktreeId: tree.id, newBranch: 'feature/ui5' }, planner);
+    assert.deepEqual(kept.commands, [`git -C ${task} branch -m feature/ui-99 feature/ui5`]);
+    const keptResult = await catalog.rename({ ...kept, confirm: true }, async () => {}, planner, follow);
+    assert.equal(keptResult.status, 'renamed', keptResult.message);
+    assert.equal((await run(['display-message', '-p', '-t', item.identity!.paneId, '#{session_id}:#{session_name}'])).trim(), `${item.sessionId}:${agent.label}`);
+    assert.equal(launches.batches()[0]!.items[0]!.sessionName, agent.label); assert.deepEqual(store.sessions(), [agent]);
+    // A user can free the matched name in tmux. A later launch that reuses it still follows its branch.
+    agent.label = 'CC-feature-ui5'; store.saveSession(agent);
+    await sync(agent.label, matched.sessionName);
+    await run(['rename-session', '-t', item.sessionId!, 'operator-selected']);
+    const fresh = await launches.preview({ projectId: project.id, items: [{ worktreeId: tree.id, profileId: profile.id, count: 1 }] });
+    const second = (await launches.confirm({ requestId: fresh.requestId, previewDigest: fresh.digest, confirm: true })).items[0]!;
+    assert.equal(second.sessionName, agent.label);
+    await launches.reconcile(second.id, { requestId: randomUUID(), confirmInspected: true, note: 'Second fixture process inspected.' });
+    const reused = await catalog.previewRename({ projectId: project.id, worktreeId: tree.id, newBranch: 'feature/ui6' }, planner);
+    assert.deepEqual(reused.commands.slice(1), ['tmux rename-session -t CC-feature-ui5 CC-feature-ui6']);
+    const resultWithReuse = await catalog.rename({ ...reused, confirm: true }, async () => {}, planner, follow);
+    assert.equal((await run(['display-message', '-p', '-t', second.sessionId!, '#{session_name}'])).trim(), 'CC-feature-ui6', resultWithReuse.message);
+    assert.equal((await run(['display-message', '-p', '-t', item.sessionId!, '#{session_name}'])).trim(), 'operator-selected');
   } finally { await run(['kill-server']).catch(() => {}); store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

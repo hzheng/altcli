@@ -127,6 +127,7 @@ const ownerRoutes: Record<string, string[]> = {
   'launches/[id]/file-read': ['POST'],
   'launches/[id]/inspect': ['POST'],
   'launches/[id]/reconcile': ['POST'],
+  'launches/[id]/rename': ['POST'],
   'launches/missing': ['GET'],
   'launches/preview': ['POST'],
   'launches': ['GET', 'POST'],

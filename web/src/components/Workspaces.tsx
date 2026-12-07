@@ -115,7 +115,7 @@ export function Workspaces(props: Props) {
             if (workspace) onSelectWorkspace(workspace); else onSelectWorktree(tree);
           }}>Open console</button>}
           agents={<WorkspaceDetail workspace={workspace} tree={tree} {...props}>
-            <LaunchAgents requested={launchRequest?.treeId === tree.id ? launchRequest.nonce : 0} token={props.token} projectId={project.id} tree={tree} sessions={props.sessions} enabled={props.launchEnabled === true && props.inputEnabled} inputEnabled={props.inputEnabled} override={props.overrideFor?.(tree.path, 'launch') ?? null} onChanged={props.onChanged} viewEpoch={viewEpoch} busy={props.disabled}/>
+            <LaunchAgents requested={launchRequest?.treeId === tree.id ? launchRequest.nonce : 0} token={props.token} projectId={project.id} tree={tree} workspace={workspace} sessions={props.sessions} enabled={props.launchEnabled === true && props.inputEnabled} inputEnabled={props.inputEnabled} override={props.overrideFor?.(tree.path, 'launch') ?? null} onChanged={props.onChanged} viewEpoch={viewEpoch} busy={props.disabled}/>
           </WorkspaceDetail>}
           branch={tree.main ? <p className="muted">This is the main checkout. Manage and integrate task branches from their worktrees.</p> : <WorktreeActions project={project} tree={tree} token={props.token}
           disabled={!!squashReason} disabledReason={squashReason} deletionReason={hardReason} deletionHint={detachedReason || occupied} override={props.overrideFor?.(tree.path, 'worktree') ?? null} integrationOverride={(target) => props.overrideFor?.(tree.path, 'worktree', target) ?? null}
@@ -184,7 +184,7 @@ function WorkspaceDetail({ workspace, tree, children, token, disabled, sessions,
   };
   const rename = (session: ManagedSession, label: string) => act(async () => {
     await api(token, `sessions/${encodeURIComponent(session.id)}`, { method: 'PATCH', body: { label, expectedLabel: session.label, expectedRegistrationId: session.registrationId } });
-    return `Renamed "${session.label}" to "${label.trim()}". The tmux session is unchanged.`;
+    return `Renamed "${session.label}" to "${label.trim()}".`;
   });
   const reset = () => act(async () => {
     const result = await api<WorkspaceResetResult>(token, 'workspaces/reset', { body: { repository: root, confirmReady: true } });
@@ -207,7 +207,7 @@ function WorkspaceDetail({ workspace, tree, children, token, disabled, sessions,
         <td>{a.eligible ? <span className="badge">{a.kind}</span> : <span className="muted">{a.reason}</span>}</td>
         </tr>;
       })}</tbody></table></div>
-    <p className="fine">Edit a name in place; Enter or leaving the field saves it, Escape cancels. Names do not rename tmux sessions.</p>
+    <p className="fine">Press Enter or leave the field to save a name. Escape cancels. For agents launched by AltCLI, Agent status also offers to rename the tmux session to match.</p>
     <h3>Workspace group</h3>
     <p className="muted">{selected.length === 1 ? 'Solo · 1 agent' : selected.length === 2 ? 'Pair · 2 agents' : `Group · ${selected.length} agents`}. Use the checkboxes to choose members. Excluded agents must remain settled.</p>
     <p aria-label="Workspace group members">{selected.length ? selected.map(labelOf).join(' ⇄ ') : 'Select at least one agent before starting.'}</p>

@@ -1110,7 +1110,15 @@ export class ProjectCatalog {
       if (this.store.indexOwned(input.worktree.indexPath) || this.store.activeFor(input.worktree.root)) throw new AppError('WORKTREE_BUSY', 'A run or unresolved delivery owns this worktree. Let it finish or take over first.', 409);
       this.persist(project.id); this.store.saveWorktreeRename(operation);
     }).immediate();
-    const unchanged = async () => isDeepStrictEqual({ ...await this.previewRename({ projectId: input.projectId, worktreeId: input.worktreeId, newBranch: input.newBranch }, sessions), requestId: input.requestId, confirm: true }, input);
+    // Keep the verified arguments instead of parsing them back out of the displayed commands.
+    let renames: { from: string; to: string }[] = [];
+    const unchanged = async () => {
+      const preview = await this.previewRename({ projectId: input.projectId, worktreeId: input.worktreeId, newBranch: input.newBranch }, async (id, branch) => {
+        renames = await sessions?.(id, branch) ?? [];
+        return renames;
+      });
+      return isDeepStrictEqual({ ...preview, requestId: input.requestId, confirm: true }, input);
+    };
     let attempted = false;
     try {
       if (!await unchanged()) throw new AppError('WORKTREE_CHANGED', 'The branch, its commit or the uncommitted work changed. Preview and confirm again.', 409);
@@ -1120,7 +1128,6 @@ export class ProjectCatalog {
       attempted = true;
       await git(['-C', input.worktree.root, '-c', 'core.hooksPath=/dev/null', 'branch', '-m', input.branch, input.newBranch]);
       if (!await this.renamedExactly(operation)) throw new Error('Rename verification failed.');
-      const renames = input.commands.filter((command) => command.startsWith(SESSION_RENAME)).map((command) => { const [from, to] = command.slice(SESSION_RENAME.length).split(' '); return { from: from!, to: to! }; });
       const followed = follow ? await follow(input, renames).catch((error) => ` Session renames were not attempted: ${messageOf(error)}`) : '';
       return this.renameFinish(operation, 'renamed', `Renamed ${input.branch} to ${input.newBranch}. The directory and files are unchanged${input.checkpoints ? '; squash batches continue from the recorded boundary' : ''}.${followed}`);
     } catch (error) {

@@ -208,7 +208,10 @@ changes save immediately. Larger groups can be selected, but Plan/Implementation
 execution currently supports only one or two members and displays that limit.
 There is no Register, Create group or Use group step. The **Name** column defaults
 to the agent label; edit it inline and press Enter or leave the field to save,
-or Escape to cancel. Names do not change tmux sessions or historical runs.
+or Escape to cancel. To give an AltCLI-launched tmux session the same name,
+choose **Rename tmux to …** under **Agent status**. This also works for an
+agent you renamed previously. Matching names can include letters, numbers,
+spaces, hyphens and underscores.
 Discovery and opening a card are read-only; exact instance bindings are checked
 internally and persisted only on an explicit edit or Start.
 All selected members must run in the worktree's root
@@ -287,7 +290,7 @@ when history would change, since the app never pushes. Controller ownership stil
 operations. Rename also proceeds on warned confirmation without agent-evidence checks; avoid concurrent
 Git commands and tell agents the new branch name afterwards. The directory stays; tmux sessions AltCLI
 launched there under the old branch name are renamed as the preview lists, and agent and group names
-that still show the old name follow.
+that still show the old name follow. A session renamed with **Rename tmux to …** keeps its name.
 
 Plan and review of a committed range need a clean checkout. The console lists
 staged, unstaged and untracked files. To review them before committing, choose
@@ -466,8 +469,8 @@ To launch agents from AltCLI:
    when taken), the
    literal executable and arguments and the commit. Resolve any listed blocker,
    then confirm with **Launch N sessions** before the two-minute preview expires.
-5. Each launch card uses the agent's saved display name, with its original tmux
-   session name shown separately after a rename, and shows status and recovery actions. **Refresh launch status**
+5. Each launch card shows the agent's saved display name and, when it differs,
+   the tmux session name. **Refresh launch status**
    checks the recorded process and shows its result and check time beside the
    button, including unchanged results. This does not establish agent activity
    or readiness. An unresolved launch also offers

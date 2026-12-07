@@ -99,7 +99,7 @@ user deletes them. Update, Rebase and Reset warn about concurrent editing and pr
 without native activity or process-evidence prerequisites. Update and Rebase leave conflicts for manual
 resolution; Reset warns about permanent loss of uncommitted tracked work. They do not stop agents.
 Confirmed **Rename** runs `git branch -m` with hooks disabled, then the previewed `tmux rename-session`
-for each still-verified open session AltCLI launched there, whatever branch its name recalls. Its warning advises avoiding concurrent
+for each still-verified open session AltCLI launched there, whatever branch its name recalls, except one renamed to its agent name. Its warning advises avoiding concurrent
 Git commands and telling agents the new branch name; missing or active native/process evidence does
 not block preview or confirmation. All refuse run ownership. None fetches or pushes.
 Directory move is not implemented.
@@ -145,6 +145,12 @@ and the full-UUID launch marker, after a preview whose evidence digest must stil
 explicit acknowledgement when work may be running. It kills by session ID with an argument
 array, never by name or `kill-server`, keeps survivors and uncertain results owned, and then
 reuses the confirmed removal or discard unchanged. Sessions the user opened are never closed.
+
+**Rename tmux to …** renames one session AltCLI launched to its saved agent name, limited to
+letters, numbers, spaces, hyphens and underscores. AltCLI refuses the rename if a run or
+delivery owns the checkout. In the same command queue as the rename, tmux verifies the
+current session name, server, session, window and pane identities, and launch marker.
+
 The host directory browser used to add a project is read-only: it lists immediate folder names
 (bounded, directories only, symbolic links shown with their destination) and Git's
 classification of the listed directory to token holders. It reads no file contents and creates

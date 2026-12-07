@@ -24,8 +24,12 @@ export interface LaunchInstance extends LaunchItem {
   /** Explicitly closed, cleaned up or replaced after verified absence: no longer a terminal or discovery target; history is kept. */
   closed?: ({ finishId: string } | { cleanupId: string } | { recoveryId: string }) & { at: string };
   cleanup?: { requestId: string; digest: string; status: 'applying'|'uncertain'|'done'; acknowledgedAt: string; confirmStop?: true };
+  /** The session was renamed on request to its agent's name; a branch rename keeps that name. */
+  agentNamed?: true;
 }
 export interface LaunchBatch { requestId: string; previewDigest: string; items: LaunchInstance[]; createdAt: string }
+/** Match one observed tmux session to the agent label shown to the operator. */
+export interface LaunchSessionRename { expectedSessionName: string; label: string }
 export type FileReadDiagnostic =
   | { status: 'verified'; executable: string; digest: string }
   | { status: 'timeout' | 'error'; executable: string; detail: string };
