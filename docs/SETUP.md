@@ -158,13 +158,18 @@ only what earlier records prove: repositories await your confirmation of their b
 integration branch, and a task worktree whose identity no saved record proves stays pending. How projects,
 worktrees and agents are listed does not change yet.
 
-The **Settings** tab shows the configuration in effect and the variable behind each
-value: `ALTCLI_TMUX_BIN` (default `tmux`, resolved through PATH; the tab shows
+**Settings → Host configuration** saves **Automatic agent recovery** and **Stage relay availability**
+in the host's SQLite store. Both default to on. On first use, an existing
+`ALTCLI_ENABLE_AUTO_RECOVERY` or `ALTCLI_ENABLE_LEGACY_RELAY` value initializes the
+corresponding preference. Later changes to those variables do not override saved choices.
+Edits apply across browsers to the next recovery check or new Stage relay run.
+
+**Deployment settings** shows the values read at startup and their variables, including `ALTCLI_TMUX_BIN` (default `tmux`, resolved through PATH; the tab shows
 where), `ALTCLI_TMUX_SOCKET`, `ALTCLI_DATA_DIR` (default
 `~/.local/share/altcli`, with the adapter mode appended), the task worktree root
 `~/.altcli/<repo>/<branch>`, `ALTCLI_INTEGRATION_BRANCHES` (default
 `main,master`; each project's detected default branch is always added),
-`ALTCLI_ADAPTER`, `ALTCLI_ENABLE_INPUT`, `ALTCLI_ENABLE_LEGACY_RELAY`,
+`ALTCLI_ADAPTER`, `ALTCLI_ENABLE_INPUT`,
 `ALTCLI_ALLOWED_ORIGINS`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. They are read
 once at start; edit `web/.env.local` (or the shell) and restart the host to change
 one. The tab never shows the access token.
@@ -414,10 +419,8 @@ does not pause them. Resolve outstanding work before starting another run.
 
 On a task branch, select two peers and choose **Implementation → Control → Stage relay**
 to review uncommitted work. **Commit relay** is the task-branch default. On `main` or
-the recorded default branch, Control opens on **Stage relay**. Staging is enabled
-unless `web/.env.local` sets `ALTCLI_ENABLE_LEGACY_RELAY=false`. Older templates
-wrote that line; remove it or set it to `true`, then restart after active
-deliveries settle. The run is bound to the branch and commit shown at start and
+the recorded default branch, Control opens on **Stage relay**. Enable or disable new Stage relay runs
+in **Settings → Host configuration**. The run is bound to the branch and commit shown at start and
 pauses if either changes. Its `relay` instruction rule and staging contract are
 documented in [SKILLS.md](SKILLS.md#mapping-relay-to-the-skill). This option does
 not change Plan or committed Implementation, which stay on task branches.
@@ -495,3 +498,78 @@ its reconciliation barrier is kept.
 Before enabling on a deployed host, follow [TERMINAL-PROTOCOL](TERMINAL-PROTOCOL.md)
 and the private-fixture tests, then supervised installed-CLI acceptance. Never
 restart the active controller during delivery to adopt server changes.
+
+### Agent recovery
+
+In **Projects**, expand a worktree and open its **Agents** tab. **External agents** appears below **Workspace group** and includes Codex and Claude panes at the checkout root and in its subdirectories. Panes without a listed worktree appear under **Other directories**. Each row shows its tmux location and current directory. Choose **Add agent…**, inspect the foreground CLI and any verified conversation, then confirm. A pane at a checkout root joins that checkout’s selectable roster and its repository is recorded. This works for primary and linked worktrees. Panes in subdirectories and outside Git appear under **Managed directory agents** after confirmation. Use **View pane** there for terminal access. **Stop managing** leaves the tmux pane open and returns a live CLI to **External agents**.
+
+A single-pane session at a checkout root can become **Recovery ready** when one enabled agent profile matches the executable, its resume arguments are supported, and the provider confirms a saved conversation. A session whose conversation is held by a shared daemon can still be managed live. Projects → Agents shows launch history and recovery actions.
+
+**Settings → Host configuration → Automatic agent recovery** defaults to on.
+Changing it takes effect on the next recovery check. Effects also require `ALTCLI_ENABLE_AGENT_LAUNCH`
+and `ALTCLI_ENABLE_INPUT`. Observation works in read-only mode. Restart the CLIs
+after installing the updated hook configuration. Review the Codex hook trust screen
+(`/hooks`) if startup evidence is missing.
+
+AltCLI checks for the conversation ID at launch, during periodic observation and
+when the backend restarts. It saves the ID of each managed agent in SQLite even
+when automatic recovery is off. Claude
+exposes the ID in its live process registry. For Codex, AltCLI checks the foreground
+process's open thread locks and rollout metadata. A new Codex thread can have an
+ID before its first saved turn.
+
+After a restart, AltCLI reuses surviving agents. With automatic recovery on, a
+confirmed missing agent is launched once in its original checkout, under its last
+verified tmux name, using the last saved conversation ID. A switch immediately
+before shutdown can be missed. An occupied name, a missing or conflicting ID, or
+an unresolved restore requires inspection. Up to eight launches can await attention
+across the host. Recovery waits for earlier replacements when it needs a slot or
+another batch in the same checkout. Each replacement has a 90-second confirmation
+window measured from its batch reservation. An unresolved checkout stays reserved
+after that window expires. Projects also offers explicit selection from saved
+history. Reopening a conversation leaves paused workflows paused.
+
+Recovery retains approved tool paths, locale and provider storage. It refreshes
+terminal settings and the SSH agent socket. The user identity and hook endpoint must
+match. A legacy launch can capture its old environment only when its digest matches.
+Projects shows the last verified tmux name. Close agent or retiring cleanup stops
+recovery. A stopped agent with saved history still offers **Resume saved conversation**;
+only that confirmed resume restarts it. Exiting at the CLI leaves the agent expected
+to run at the next startup. To inspect, resume or clean up an agent, open its
+worktree in **Projects**, select **Agents** and look under **Stopped agents and
+recovery**. Missing agents and pending resumes appear there alongside agents
+you stopped. A section containing only stopped history starts collapsed.
+
+Exact-ID resume accepts only provider releases whose resume behavior was qualified,
+listed by `qualifiesForResume` in `web/src/core/policy.ts`; another release blocks
+the resume preview. A CLI update can therefore stop resume until its release is
+qualified. A workspace agent profile can name a qualified Claude release in its
+native `versions` directory to keep resuming meanwhile. A running agent still
+verifies after an update deletes the file it was started from.
+
+AltCLI confirms a Claude resume from its callback and matching foreground registry.
+Codex sends no resume callback, so AltCLI confirms it from the selected thread that
+the replacement process holds open. A confirmed agent keeps its group membership.
+In Projects → Agents, an exited pane from a managed launch has **Delete** and
+**Recreate** actions on its row. Delete removes the confirmed dead tmux session.
+Recreate removes it and opens a separate preview for a fresh agent in the same
+checkout, using the exact name shown on the row. You can return to the preview
+after a restart. An occupied name or a checkout held by another launch blocks
+creation. For a missing session with saved history, **Resume saved conversation**
+checks the selected ID and opens the preview. Confirm **Resume in** to start it.
+
+An agent lost before its first turn can have a conversation ID with no saved
+transcript. When AltCLI confirms the transcript is missing, automatic and manual
+resume stop and tell you to launch a new agent. If AltCLI cannot inspect the
+transcript store, it lets the CLI try to resume. If the replacement exits before
+confirmation, the next check reports the exit and its status when tmux provides it.
+If startup is uncertain or the evidence differs, check the host for the original
+agent, any replacement and background work. **Reconcile after host inspection**
+releases the checkout and leaves the conversation unverified. If the replacement never
+reached a tmux pane, the agent keeps its original launch: after checking that no copy
+is running, use **Resume saved conversation**. Automatic recovery does not retry it.
+
+If tmux reports that it could not start the program (a failed fork), nothing ran.
+AltCLI removes the empty session, marks the launch failed and frees the checkout and
+name, so you can launch again. A resumed agent keeps its saved conversation for the
+next recovery check or **Resume saved conversation**.

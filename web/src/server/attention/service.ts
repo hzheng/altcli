@@ -5,8 +5,8 @@ import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { LaunchInstance } from '../../contracts/launches.ts';
 import type { RelayRun } from '../../contracts/workflow.ts';
 import { AppError } from '../../core/errors.ts';
-import { helperAttention, helperKey, helperResolution, launchAttention, launchKey, launchResolution, runKey, runResolution, type Derived } from './derive.ts';
-import { deriveRun, helperInstances, launchItems, loadRun, markSource, ownedRunIds } from './sources.ts';
+import { helperAttention, helperKey, helperResolution, launchKey, launchResolution, runKey, runResolution, type Derived } from './derive.ts';
+import { deriveLaunch, deriveRun, helperInstances, launchItems, loadRun, markSource, ownedRunIds } from './sources.ts';
 
 const SWEEP_MS = 15_000;
 const FEED_ITEMS = 20, RECENT_ITEMS = 10, PAGE_ITEMS = 50, KEEP_RESOLVED = 200, KEEP_MS = 7 * 24 * 3600_000;
@@ -56,7 +56,7 @@ export class AttentionService {
     const launchesNow = () => launches ??= launchItems(this.db), helpersNow = () => helpers ??= helperInstances(this.db);
     if (full) {
       for (const id of ownedRunIds(this.db)) keys.add(runKey(id));
-      for (const item of launchesNow().values()) if (launchAttention(item)) keys.add(launchKey(item.id));
+      for (const item of launchesNow().values()) if (deriveLaunch(this.db,item)) keys.add(launchKey(item.id));
       for (const instance of helpersNow()) if (helperAttention(instance)) keys.add(helperKey(instance.id));
     }
     for (const key of keys) {
@@ -95,7 +95,7 @@ export class AttentionService {
       }
       if (type === 'launch') {
         const item = launches().get(id);
-        return item ? { found: true, derived: launchAttention(item), resolution: launchResolution(item) } : { found: false };
+        return item ? { found: true, derived: deriveLaunch(this.db,item), resolution: launchResolution(item) } : { found: false };
       }
       if (type === 'helper') {
         const instance = helpers().find((i) => i.id === id);

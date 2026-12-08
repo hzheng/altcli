@@ -10,8 +10,9 @@ import { idOf } from './ids.ts';
 /** The schema that records registered repositories and app-created task workspaces (ADR-0024). */
 export const REGISTRY_SCHEMA = 20;
 /** 21: worktree-scoped manual input, all older periods remaining global. 22: attention records and Background assistant profiles,
- * an additive change that needs no settlement. 23: durable Background instance and attempt accounting. 24: action permissions, audit and delegated decisions. */
-export const STORE_SCHEMA = 24;
+ * an additive change that needs no settlement. 23: durable Background instance and attempt accounting. 24: action permissions, audit and delegated decisions.
+ * 25: agent recovery. 26: persisted host preferences, so older controllers cannot ignore a saved opt-out. */
+export const STORE_SCHEMA = 26;
 /** Unresolved work that only the backend version which started it can settle. */
 export interface UpgradeBlocker { kind: string; id: string; detail: string }
 
@@ -24,6 +25,8 @@ const HOLDING = ['applying', 'uncertain'];
  * Tables an older or newer component never created count as empty. Completed history is never a blocker. */
 export function settlementBlockers(db: Database.Database): UpgradeBlocker[] {
   const blockers: UpgradeBlocker[] = [];
+  if (exists(db,'recovery_attempts')) for (const row of db.prepare("SELECT id,status FROM recovery_attempts WHERE status <> 'done'").all() as {id:string;status:string}[])
+    blockers.push({kind:'agent-recovery',id:row.id,detail:row.status});
   if (exists(db, 'workflow_owners')) for (const row of db.prepare('SELECT lock_key, run_id FROM workflow_owners ORDER BY rowid').all() as { lock_key: string; run_id: string }[])
     blockers.push({ kind: 'run', id: row.run_id, detail: `owns the checkout index ${row.lock_key}` });
   if (exists(db, 'reservations') && exists(db, 'commands')) for (const row of db.prepare('SELECT r.repository, r.active_id, c.value FROM reservations r LEFT JOIN commands c ON c.id = r.active_id ORDER BY r.rowid').all() as { repository: string; active_id: string; value: string | null }[]) {

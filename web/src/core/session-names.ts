@@ -1,4 +1,21 @@
 import { AppError } from "./errors.ts";
+import type { LaunchInstance } from "../contracts/launches.ts";
+
+/** A confirmed removal can be used for one fresh launch, even after the host restarts. */
+export function removedSessionName(item: LaunchInstance): string | undefined {
+  const cleanup = item.cleanup;
+  if (cleanup?.status === 'done' && cleanup.deadSession?.action === 'recreate' &&
+      item.closed && 'cleanupId' in item.closed && item.closed.cleanupId === cleanup.requestId) return cleanup.deadSession.name;
+}
+/** A launched agent stopped by a confirmed close or cleanup whose session removal AltCLI verified may resume a saved
+ * conversation, but only through an explicitly previewed, owner-confirmed resume (ADR-0021). */
+export function resumableAfterStop(item: LaunchInstance,
+    record: { intent: string; stoppedBy: { kind: string } | null; pendingLaunchId: string | null; history: unknown[] } | null | undefined): boolean {
+  const cleanup = item.cleanup;
+  return !!record && record.intent === 'stopped' && (record.stoppedBy?.kind === 'close' || record.stoppedBy?.kind === 'cleanup') &&
+    !record.pendingLaunchId && record.history.length > 0 && cleanup?.status === 'done' && !cleanup.restore && !cleanup.deadSession &&
+    (!item.closed || ('cleanupId' in item.closed && item.closed.cleanupId === cleanup.requestId)) && !item.adopted;
+}
 /** Most sessions one profile and branch may share: base, base-2 … base-SESSION_NAME_LIMIT. */
 export const SESSION_NAME_LIMIT = 99;
 /** Literal names suitable for tmux formats and for the displayed branch-rename commands. */

@@ -115,7 +115,7 @@ export class GlobalControlPlane extends ControlPlane {
     const appPane = (identity: { paneId: string; panePid: string; serverPid: string; serverStarted: string; socketPath: string }) => instances.some(i => i.identity &&
       i.identity.paneId === identity.paneId && i.identity.panePid === identity.panePid && i.identity.serverPid === identity.serverPid &&
       i.identity.serverStarted === identity.serverStarted && i.identity.socketPath === identity.socketPath);
-    return { ...discovery, workspaces: discovery.workspaces.map(w => {
+    return { ...discovery, directoryAgents: discovery.directoryAgents?.filter(a => !appPane(a.identity)), workspaces: discovery.workspaces.map(w => {
       const agents = w.agents.filter(a => !appPane(a.identity));
       return { ...w, agents, group: w.group?.filter(p => agents.some(a => a.identity.paneId === p)) ?? null };
     }) };

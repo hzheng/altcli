@@ -10,10 +10,11 @@ export interface Config {
   inputEnabled: boolean;
   terminalEnabled?: boolean;
   launchEnabled?: boolean;
+  autoRecovery?: boolean;
   dataDir: string;
   tmuxBin: string;
   tmuxSocket?: string;
-  /** Stage relay (uncommitted peer review). ALTCLI_ENABLE_LEGACY_RELAY keeps its name; absent means enabled. */
+  /** Effective Stage relay preference after the control plane loads its store. */
   legacyEnabled?: boolean;
   /** Branch names that are creation bases, never implementation branches; the detected default branch and main are always added. */
   integrationBranches: string[];
@@ -46,18 +47,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (url.origin !== origin || !["https:", "http:"].includes(url.protocol)) throw new AppError("CONFIG", "Allowed origins must be exact HTTP(S) origins without paths or wildcards.", 503);
     if (url.protocol !== "https:" && !["127.0.0.1", "localhost"].includes(url.hostname)) throw new AppError("CONFIG", "Non-loopback origins must use HTTPS.", 503);
   }
-  // An explicit false (older templates wrote one) keeps Stage relay off; the Console names this variable instead of hiding the action.
+  // Migration seeds only. Once initialized, the store supplies these values before any service starts.
+  const recovery = env.ALTCLI_ENABLE_AUTO_RECOVERY ?? 'true';
   const legacy = env.ALTCLI_ENABLE_LEGACY_RELAY ?? 'true';
-  if (!['true', 'false'].includes(legacy)) throw new AppError('CONFIG', 'ALTCLI_ENABLE_LEGACY_RELAY must be true or false.', 503);
   const integrationBranches = (env.ALTCLI_INTEGRATION_BRANCHES ?? 'main,master').split(',').map((s) => s.trim()).filter(Boolean);
   if (integrationBranches.some((name) => !/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,150}$/.test(name))) throw new AppError('CONFIG', 'ALTCLI_INTEGRATION_BRANCHES must be a comma-separated list of branch names.', 503);
-  return { mode, token, allowedOrigins, terminalEnabled: terminal === 'true', launchEnabled: launch === 'true', inputEnabled: input === "true", legacyEnabled: legacy === 'true', integrationBranches,
+  return { mode, token, autoRecovery: recovery === 'true', allowedOrigins, terminalEnabled: terminal === 'true', launchEnabled: launch === 'true', inputEnabled: input === "true", legacyEnabled: legacy === 'true', integrationBranches,
     worktreeDir: join(homedir(), '.altcli'),
     claudeConfigDir: env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), codexHome: env.CODEX_HOME ?? join(homedir(), '.codex'),
     dataDir: resolve(base, mode), tmuxBin: env.ALTCLI_TMUX_BIN ?? "tmux",
     ...(env.ALTCLI_TMUX_SOCKET ? { tmuxSocket: env.ALTCLI_TMUX_SOCKET } : {}) };
 }
-const SETTINGS = ["ALTCLI_ENABLE_TERMINAL", "ALTCLI_ENABLE_AGENT_LAUNCH", "ALTCLI_ADAPTER", "ALTCLI_ENABLE_INPUT", "ALTCLI_ENABLE_LEGACY_RELAY", "ALTCLI_DATA_DIR", "ALTCLI_TMUX_BIN", "ALTCLI_TMUX_SOCKET",
+const SETTINGS = ["ALTCLI_ENABLE_TERMINAL", "ALTCLI_ENABLE_AGENT_LAUNCH", "ALTCLI_ADAPTER", "ALTCLI_ENABLE_INPUT", "ALTCLI_DATA_DIR", "ALTCLI_TMUX_BIN", "ALTCLI_TMUX_SOCKET",
   "ALTCLI_INTEGRATION_BRANCHES", "ALTCLI_ALLOWED_ORIGINS", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 /** Where an executable name resolves through PATH, or the configured absolute path when it is executable; null otherwise. */
 export function resolveExecutable(binary: string, env: Record<string, string | undefined> = process.env): string | null {
@@ -93,7 +94,7 @@ export function spawnPath(binary: string, env: Record<string, string | undefined
 }
 /** The effective configuration for display. The token never leaves the server. */
 export function describeConfig(config: Config, env: Record<string, string | undefined> = process.env): HostConfig {
-  return { mode: config.mode, terminalEnabled: config.terminalEnabled === true, launchEnabled: config.launchEnabled === true, inputEnabled: config.inputEnabled, legacyEnabled: config.legacyEnabled === true, dataDir: config.dataDir, worktreeDir: config.worktreeDir ?? join(homedir(), ".altcli"),
+  return { mode: config.mode, autoRecovery: config.autoRecovery === true, terminalEnabled: config.terminalEnabled === true, launchEnabled: config.launchEnabled === true, inputEnabled: config.inputEnabled, legacyEnabled: config.legacyEnabled === true, dataDir: config.dataDir, worktreeDir: config.worktreeDir ?? join(homedir(), ".altcli"),
     tmuxBin: config.tmuxBin, tmuxPath: resolveExecutable(config.tmuxBin, env), tmuxSocket: config.tmuxSocket ?? null, integrationBranches: config.integrationBranches,
     allowedOrigins: config.allowedOrigins, claudeConfigDir: config.claudeConfigDir, codexHome: config.codexHome, homeDir: homedir(), environment: SETTINGS.filter((name) => env[name] !== undefined) };
 }

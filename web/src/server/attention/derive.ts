@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { AttentionDestination, AttentionKind, AttentionSubject, PlanNeed, RunBlocker } from '../../contracts/attention.ts';
 import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { Checkpoint } from '../../contracts/interactions.ts';
-import type { LaunchInstance } from '../../contracts/launches.ts';
+import type { AgentRecovery, LaunchInstance } from '../../contracts/launches.ts';
 import type { Execution, RelayRun } from '../../contracts/workflow.ts';
 import { planAgreed } from '../planning-state.ts';
 
@@ -79,15 +79,21 @@ export function runAttention(run: RelayRun, execution: Execution | undefined, ch
   return null;
 }
 /** A recorded workspace launch or cleanup whose outcome is uncertain. Missing pane evidence never settles it; only inspection does. */
-export function launchAttention(item: LaunchInstance): Derived | null {
-  if (item.closed || item.status !== 'uncertain') return null;
-  const facet = item.cleanup && item.cleanup.status !== 'done' ? 'cleanup_uncertain' : 'start_uncertain';
+export function launchAttention(item: LaunchInstance, agent?:AgentRecovery): Derived | null {
+  if(item.closed)return null;
+  // A pending replacement always holds its checkout; a current launch needs a recorded session for recovery to act on.
+  const target=agent?.pendingLaunchId??(item.sessionId?agent?.launchId:null);
+  const recovery=agent?.intent==='running' && target===item.id &&
+    ['needs-inspection','awaiting-provider','conversation-mismatch'].includes(agent.status);
+  if (item.status !== 'uncertain' && !recovery) return null;
+  const detail=flatten(recovery?agent!.detail:item.message);
+  const facet = recovery?'agent_recovery':item.cleanup && item.cleanup.status !== 'done' ? 'cleanup_uncertain' : 'start_uncertain';
   return { key: launchKey(item.id), kind: 'launch', facets: [facet],
     subject: { type: 'launch', launchId: item.id, projectId: item.projectId, worktreeId: item.worktreeId, repository: item.worktree.root,
       sessionName: item.sessionName, profileLabel: item.profile.label },
-    title: `${facet === 'cleanup_uncertain' ? 'Cleanup needs inspection' : 'Launch needs inspection'} · ${item.sessionName}`, detail: flatten(item.message),
+    title: `${recovery?'Agent recovery needs inspection':facet === 'cleanup_uncertain' ? 'Cleanup needs inspection' : 'Launch needs inspection'} · ${item.sessionName}`, detail,
     destination: { surface: 'launch', projectId: item.projectId, worktreeId: item.worktreeId, repository: item.worktree.root, launchId: item.id },
-    fingerprint: digest({ kind: 'launch', facet, status: item.status, phase: item.phase, cleanup: item.cleanup?.status ?? null, message: flatten(item.message) }) };
+    fingerprint: digest({ kind: 'launch', facet, status: item.status, phase: item.phase, cleanup: item.cleanup?.status ?? null, message:detail }) };
 }
 /** An app-instance (Helper) start whose outcome is uncertain. */
 export function helperAttention(instance: GlobalAIInstance): Derived | null {

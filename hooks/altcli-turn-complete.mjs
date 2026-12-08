@@ -3,12 +3,20 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { claudeCompletion, claudeContinuation, claudeStartState, claudeStopContext, codexCompletion, codexInterruption, codexStartState, contextKey, isTaskNotification, usageResumeSubmit } from './protocol.mjs';
 import { transcriptCursor, verifyUsageResume } from './claude-usage-resume.mjs';
+import { defaultRoot, streamKey, reserve, finish, foregroundOrigin, uuid } from '../web/src/server/observation-spool.mjs';
+let reservation, frame, origin, journalSession, journalProvider;
+function observe(event, facts = {}) {
+  if (!reservation) return;
+  const slot=reservation; reservation=null;
+  try { return finish(slot,{event,provider:journalProvider,session:journalSession,origin,name:frame.name,at:frame.at,...facts}); }
+  catch { /* The empty reservation remains a visible gap. Live delivery is independent. */ }
+}
 const [source, ...args] = process.argv.slice(2);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const directory = join(homedir(), '.local', 'share', 'altcli', 'hook-turns');
@@ -26,6 +34,9 @@ const pane = /^%\d+$/.test(process.env.TMUX_PANE ?? '') ? process.env.TMUX_PANE 
 let report = ['claude', 'codex', 'codex-start'].includes(source)
   ? diagnostic(join(directory, `${contextKey({ paneId: pane, socket: (process.env.TMUX ?? '').split(',')[0] }, source)}.entry.status`), pane) : () => {};
 async function post(body) {
+  const spool = observe(body.event,{turn: /^[A-Za-z0-9:_-]{1,200}$/.test(body.sourceTurnId ?? '') ? body.sourceTurnId : null,
+    startSource:body.startSource, startedAt:body.startedAt, settled:body.settled, background:body.backgroundState, completionSequence:body.completionSequence, reason:body.endReason});
+  if (spool) body = {...body,spool};
   const env = readFileSync(process.env.ALTCLI_ENV ?? join(root, 'web', '.env.local'), 'utf8');
   const token = env.split('\n').map((l) => /^ALTCLI_TOKEN=([0-9a-f]{64})\s*$/i.exec(l)?.[1]).find(Boolean);
   if (!token) { report('missing_token'); return; }
@@ -41,12 +52,21 @@ function identity() {
   const paneId = process.env.TMUX_PANE; const socket = (process.env.TMUX ?? '').split(',')[0];
   if (!paneId || !/^%\d+$/.test(paneId) || !socket) return null;
   const names = ['paneId', 'panePid', 'serverPid', 'serverStarted', 'socketPath'];
-  const format = '#{pane_id}\t#{pane_pid}\t#{pid}\t#{start_time}\t#{socket_path}';
+  const format = '#{pane_id}\t#{pane_pid}\t#{pid}\t#{start_time}\t#{socket_path}\t#{session_id}\t#{window_id}\t#{@altcli_launch}\t#{session_name}';
   const result = spawnSync('tmux', ['-S', socket, 'display-message', '-p', '-t', paneId, format], { encoding: 'utf8', timeout: 1500, maxBuffer: 8192, shell: false });
   if (result.status !== 0) return null;
   const fields = result.stdout.trimEnd().split('\t');
-  if (fields.length !== 5 || fields[0] !== paneId || !fields[4]) return null;
-  return Object.fromEntries(names.map((name, index) => [name, fields[index]]));
+  if ((fields.length !== 5 && fields.length !== 9) || fields[0] !== paneId || !fields[4]) return null;
+  const target=Object.fromEntries(names.map((name, index) => [name, fields[index]]));
+  const key=streamKey(fields[7],target,fields[5],fields[6]);
+  if (key) {
+    frame={name:fields[8].slice(0,256),at:new Date().toISOString()};
+    try {
+      const root=process.env.ALTCLI_HOOK_EVENTS??defaultRoot();
+      if(basename(root)==='hook-events')reservation=reserve(root,key);
+    } catch { /* Independent live path. */ }
+  }
+  return target;
 }
 async function main() {
   report('received');
@@ -55,6 +75,16 @@ async function main() {
   const codex = source === 'codex' || source === 'codex-start';
   const sessionId = source === 'codex' ? payload['thread-id'] ?? payload.thread_id : payload.session_id;
   if ((!codex && source !== 'claude') || typeof sessionId !== 'string' || !sessionId || payload.agent_id) return;
+  if(reservation) {
+    journalProvider=codex?'codex':'claude'; journalSession=uuid(sessionId)?sessionId:null;
+    origin=payload.subagent ? null : foregroundOrigin(target.panePid,journalProvider);
+  }
+  if(payload.hook_event_name === 'SessionEnd'){
+    if(reservation && origin)await post({source:journalProvider,event:'session_ended',sessionId,endReason:['clear','resume','logout','prompt_input_exit','other'].includes(payload.reason)?payload.reason:'unknown',
+      cliPid:origin.pid,startedAt:new Date().toISOString(),paneId:target.paneId,socketPath:target.socketPath,identity:target});
+    else observe('session_ended');
+    return;
+  }
   const path = join(directory, `${contextKey(target, sessionId)}${codex ? '.codex' : ''}.json`);
   // Bounded metadata only: never persist payloads, prompts, responses, tokens or arbitrary error messages here.
   // A separate file avoids an asynchronous notify overwriting a newer turn's pairing slot.
@@ -72,9 +102,10 @@ async function main() {
   };
   const activity = (saved, pid) => pid ? { ...saved, context: { ...saved.context, cliPid: pid, startedAt: saved.context.cliPid === pid && saved.context.startedAt ? saved.context.startedAt : new Date().toISOString() } } : saved;
   if (payload.hook_event_name === 'SessionStart') {
-    if (!['startup', 'resume'].includes(payload.source) || payload.subagent) return;
+    if (payload.subagent || !['startup','resume','clear','compact','fork'].includes(payload.source)) return;
+    if (!['startup','resume'].includes(payload.source) && (!reservation || !origin)) { observe('session_started',{startSource:payload.source});return; }
     const cliPid = foreground(); if (!cliPid) return;
-    await post({ source: codex ? 'codex' : 'claude', event: 'session_started', sessionId, cliPid, startedAt: new Date().toISOString(),
+    await post({ source: codex ? 'codex' : 'claude', event: 'session_started', startSource:payload.source, sessionId, cliPid, startedAt: new Date().toISOString(),
       paneId: target.paneId, socketPath: target.socketPath, identity: target });
     return;
   }
@@ -150,7 +181,8 @@ async function main() {
     }
   }
 }
-try { await main(); } catch { report('failed'); /* Missing evidence pauses the server run; never block or clutter the worker CLI. */ }
+try { await main(); } catch { reservation=null; report('failed'); /* Missing evidence pauses the server run; never block or clutter the worker CLI. */ }
+if (reservation) observe('none');
 if (source === 'codex' && args[0] === '--then' && args.length > 2) {
   // Preserve a foreign notifier, but do not let it hang this hook forever.
   spawnSync(args[1], args.slice(2), { stdio: 'ignore', timeout: 3000, shell: false });

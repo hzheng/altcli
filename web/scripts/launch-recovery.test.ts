@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LaunchBatch, LaunchInstance } from '../src/contracts/launches.ts';
@@ -49,7 +49,9 @@ test('absence is rechecked at confirmation; no partial retirement when one sessi
   await assert.rejects(confirm(p),/no longer verified missing/);assert.ok(read().items.every(i=>!i.closed));
 });
 test('read-only missing inspection fails closed when tmux cannot be listed',async()=>{
-  service.config.mode='tmux';
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  service.config.mode='tmux';service.config.tmuxSocket=original.items[0]!.identity!.socketPath;
+  for(const item of original.items){const record=agentFor(store.db,item)!;record.endpoint=service.config.tmuxSocket;saveAgent(store.db,record);}
   assert.deepEqual(await service.missingSessions(),original.items.map(i=>i.id));
   listingError=true;await assert.rejects(service.missingSessions(),/unreadable/);
   service.config.mode='mock';
@@ -99,4 +101,461 @@ for(const siblingOnly of [false,true])test(`an in-flight inspection preserves re
   finish();const observed=await inspecting;
   assert.equal(!!observed.closed,!siblingOnly,'inspection must return the current record');
   assert.ok(read().items.filter(i=>ids.includes(i.id)).every(i=>i.closed&&'recoveryId' in i.closed&&i.closed.recoveryId===replacement.requestId));
+});
+
+for(const observed of [true,false])test(`historical Codex resume requires an explicit UUID and retains ownership after restart (launch observed: ${observed})`,async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const source=original.items[0]!, id='00000000-0000-4000-8000-000000000001';
+  const record=agentFor(store.db,source)!;record.conversationId=id;record.history=[{id,at:new Date().toISOString()}];saveAgent(store.db,record);
+  const request={projectId:source.projectId,recreateLaunchIds:[source.id],resume:true};
+  await assert.rejects(service.preview(request),/exact historical/);
+  const preview=await service.preview({...request,conversationIds:{[source.id]:id}});
+  assert.deepEqual(preview.items[0]!.resume!.args,['--no-daemon','resume',id]);
+  assert.equal(preview.items[0]!.sessionName,source.sessionName);
+  await assert.rejects(confirm(preview),/Preview again/);
+  const batch=await service.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true}),replacement=batch.items[0]!;
+  assert.equal(replacement.agentId,source.agentId);assert.equal(replacement.generation,2);
+  assert.ok(!read().items[0]!.closed);assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+  if(!observed){
+    // Only the placeholder identity survived a lost respawn reply.
+    replacement.placeholder={...replacement.identity!,panePid:'9'};replacement.identity=null;
+    replacement.phase='executing';replacement.status='uncertain';
+    store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch),batch.requestId);
+  }
+  const revived=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost);
+  const inspect=async()=>{await revived.observePending();return revived.recoveryViews().find(r=>r.agentId===record.agentId)!;};
+  const early=await inspect();
+  assert.equal(early.code,observed?'verifying':'uncertain');
+  assert.match(early.detail,observed?/Waiting for native resume evidence/:/Replacement startup is unverified/);
+  store.db.prepare("UPDATE launches SET value=json_set(value,'$.createdAt',?) WHERE id=?").run(new Date(Date.now()-91000).toISOString(),batch.requestId);
+  const state=await inspect();
+  assert.equal(state.code,observed?'awaiting-provider':'uncertain');
+  assert.match(state.detail,observed?/could not verify the selected Codex thread/:/Replacement startup is unverified/);
+  assert.equal(state.pendingLaunchId,replacement.id);assert.equal(state.status,'awaiting-provider');
+  assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+  await assert.rejects(revived.reconcile(replacement.id,{requestId:crypto.randomUUID(),note:'Inspected',confirmInspected:true,expectedDigest:'changed'}));
+  await revived.reconcile(replacement.id,{requestId:crypto.randomUUID(),note:'Inspected original and replacement',confirmInspected:true,expectedDigest:state.stateDigest});
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+  assert.equal(revived.recoveryViews().find(r=>r.agentId===record.agentId)!.conversation,'unknown');
+  if(observed)return;
+  // The replacement never reached a pane: the agent keeps its verified-missing original, resumable by hand only.
+  const kept=revived.recoveryViews().find(r=>r.agentId===record.agentId)!;
+  assert.equal(kept.launchId,source.id);assert.equal(kept.pendingLaunchId,null);assert.equal(kept.code,'replacement-reconciled');
+  assert.ok(!read().items[0]!.closed);
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  host.config.autoRecovery=false;await host.runRecovery();
+  host.config.autoRecovery=true;await host.runRecovery();
+  assert.equal(host.batches().length,2,'automatic recovery never retries a reconciled replacement');
+  assert.equal(host.recoveryViews().find(r=>r.agentId===record.agentId)!.code,'replacement-reconciled');
+  const again=await host.preview({...request,conversationIds:{[source.id]:id}});
+  const resumed=(await host.confirm({requestId:again.requestId,previewDigest:again.digest,confirm:true,resume:true})).items[0]!;
+  assert.equal(resumed.recreates!.launchId,source.id);assert.equal(agentFor(store.db,source)!.pendingLaunchId,resumed.id);
+});
+test('a stopped agent resumes a saved conversation only by an explicit owner confirmation',async()=>{
+  const {agentFor,saveAgent,stopIntent}=await import('../src/server/agent-records.ts');
+  const source=original.items[0]!,id=crypto.randomUUID(),cleanup=crypto.randomUUID();
+  const record=agentFor(store.db,source)!;record.history=[{id,at:new Date().toISOString()}];stopIntent(record,'cleanup',cleanup);saveAgent(store.db,record);
+  const done=()=>change(i=>{i.cleanup={requestId:cleanup,digest:'0'.repeat(64),status:'done',acknowledgedAt:new Date().toISOString()};i.status='reconciled';i.closed={cleanupId:cleanup,at:new Date().toISOString()};});
+  done();change(i=>{i.closed={recoveryId:crypto.randomUUID(),at:new Date().toISOString()};});
+  await assert.rejects(service.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:id}}),/not verified missing/,'a replaced launch is not reopened');
+  done();
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  host.config.autoRecovery=true;await host.runRecovery();
+  assert.equal(host.batches().length,1,'automatic recovery never reopens a stop');
+  await assert.rejects(host.preview({projectId:source.projectId,recreateLaunchIds:[source.id]}),/not verified missing/);
+  const preview=await host.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:id}});
+  assert.deepEqual(preview.blockers,[]);assert.equal(preview.items[0]!.sessionName,source.sessionName);
+  const batch=await host.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true}),resumed=batch.items[0]!;
+  const reopened=agentFor(store.db,source)!;
+  assert.equal(reopened.intent,'running');assert.equal(reopened.stoppedBy,null);assert.equal(reopened.pendingLaunchId,resumed.id);
+  assert.equal(resumed.recreates!.launchId,source.id);
+  resumed.placeholder=resumed.identity;resumed.identity=null;resumed.phase='executing';resumed.status='uncertain';
+  store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch),batch.requestId);
+  await host.observePending();
+  const pending=host.recoveryViews().find(r=>r.agentId===record.agentId)!;
+  await host.reconcile(resumed.id,{requestId:crypto.randomUUID(),note:'Checked the host',confirmInspected:true,expectedDigest:pending.stateDigest});
+  const stopped=agentFor(store.db,source)!;
+  assert.equal(stopped.intent,'stopped');assert.equal(stopped.stoppedBy?.id,cleanup);
+  await host.runRecovery();assert.equal(host.batches().length,2);
+  const retry=await host.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:id}});
+  assert.deepEqual(retry.blockers,[]);assert.equal(retry.items[0]!.sessionName,source.sessionName);
+});
+
+test('the saved conversation restores once under its last name, with missing IDs left for inspection',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const first=original.items[0]!, id=crypto.randomUUID(), older=crypto.randomUUID();
+  const record=agentFor(store.db,first)!;
+  record.conversationId=id;record.history=[{id,at:original.createdAt},{id:older,at:new Date(0).toISOString()}];
+  record.sessionName='review-desk';saveAgent(store.db,record);
+  const restarted=()=>new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  const host=restarted();
+  host.config.autoRecovery=false;await host.runRecovery();
+  assert.equal(host.batches().length,1);
+  assert.equal(host.recoveryViews().find(r=>r.launchId===first.id)?.code,'recovery-disabled');
+  host.config.autoRecovery=true;
+  await Promise.all([host.runRecovery(),host.runRecovery()]);
+  assert.equal(host.batches().length,2);
+  const replacement=host.batches()[1]!.items[0]!;
+  assert.deepEqual(replacement.resume?.args,['--no-daemon','resume',id]);
+  assert.equal(replacement.sessionName,'review-desk');assert.deepEqual(replacement.worktree,first.worktree);
+  assert.equal(host.recoveryViews().find(r=>r.launchId===original.items[1]!.id)?.code,'selection-unavailable');
+  await restarted().runRecovery();assert.equal(host.batches().length,2);
+  assert.equal(agentFor(store.db,first)!.pendingLaunchId,replacement.id);
+  assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+});
+
+test('the Claude transcript check allows a saved conversation from another project and an unreadable store',async()=>{
+  const {savedTranscript}=await import('../src/server/provider-checkpoint.ts');
+  const id=crypto.randomUUID(),environment={HOME:directory},projects=join(directory,'.claude','projects');
+  const current=join(projects,'-repo'),other=join(projects,'-other-repo'),file=id+'.jsonl';
+  mkdirSync(current,{recursive:true});mkdirSync(other);
+  const saved=()=>savedTranscript('claude',id,environment,'/repo');
+  assert.equal(saved(),false);
+  writeFileSync(join(current,file),'{}');assert.equal(saved(),true);rmSync(join(current,file));
+  writeFileSync(join(other,file),'{}');assert.notEqual(saved(),false,'Claude can resolve a previously opened UUID across projects');
+  rmSync(projects,{recursive:true});symlinkSync('projects',projects);
+  assert.equal(saved(),null,'an unreadable directory cannot establish absence');
+});
+
+test('the Codex transcript check requires a regular rollout file in active or archived history',async()=>{
+  const {savedTranscript}=await import('../src/server/provider-checkpoint.ts');
+  const id=crypto.randomUUID(),home=join(directory,'codex'),name='rollout-2026-12-09T00-00-00-'+id+'.jsonl';
+  const saved=()=>savedTranscript('codex',id,{HOME:directory,CODEX_HOME:home},'/repo');
+  for(const folder of [join(home,'sessions','2026','12','09'),join(home,'archived_sessions')]){
+    mkdirSync(folder,{recursive:true});const file=join(folder,name);
+    mkdirSync(file);assert.equal(saved(),false);rmSync(file,{recursive:true});
+    writeFileSync(file,'{}');assert.equal(saved(),true);rmSync(file);
+  }
+});
+
+test('a saved conversation the CLI never wrote is not resumed, automatically or by hand',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const [unsaved,saved]=original.items;assert.ok(unsaved&&saved);
+  const ids=new Map<string,string>(),asked:string[]=[];
+  for(const item of original.items){
+    const record=agentFor(store.db,item)!,id=crypto.randomUUID();ids.set(item.id,id);
+    record.conversationId=id;record.history=[{id,at:original.createdAt}];saveAgent(store.db,record);
+  }
+  service.config.autoRecovery=true;
+  // Neither CLI writes a transcript before the first turn, so a live-observed ID can have nothing to resume.
+  const missing=new Set([ids.get(unsaved.id)]);
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    saved:(provider,id,_environment,cwd)=>{asked.push(`${provider} ${id} ${cwd}`);return !missing.has(id);}});
+  await assert.rejects(host.preview({projectId:unsaved.projectId,recreateLaunchIds:[unsaved.id],resume:true,conversationIds:{[unsaved.id]:ids.get(unsaved.id)!}}),
+    {code:'CONVERSATION_UNSAVED',message:/no saved transcript/});
+  const request={projectId:saved.projectId,recreateLaunchIds:[saved.id],resume:true,conversationIds:{[saved.id]:ids.get(saved.id)!}};
+  const preview=await host.preview(request);missing.add(ids.get(saved.id));
+  await assert.rejects(host.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true}),{code:'CONVERSATION_UNSAVED'});
+  assert.equal(host.batches().length,1);assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+  missing.delete(ids.get(saved.id));await host.runRecovery();
+  assert.deepEqual(host.batches().slice(1).flatMap(b=>b.items).map(i=>i.recreates?.launchId),[saved.id]);
+  const record=agentFor(store.db,unsaved)!;
+  assert.equal(record.pendingLaunchId,null);assert.equal(record.status,'needs-inspection');assert.equal(record.code,'CONVERSATION_UNSAVED');
+  assert.ok(asked.includes(`codex ${ids.get(unsaved.id)} ${unsaved.worktree.root}`));
+});
+
+test('occupied names, stopped intent and conflicting selections survive repeated recovery checks',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const [conflict,occupied]=original.items;
+  assert.ok(conflict&&occupied);
+  for(const item of original.items){
+    const record=agentFor(store.db,item)!,id=crypto.randomUUID();
+    record.conversationId=id;record.history=[{id,at:original.createdAt}];
+    if(item.id===conflict.id)record.conversation='ambiguous';
+    saveAgent(store.db,record);
+  }
+  live.add(occupied.sessionName);service.config.autoRecovery=true;
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  await host.runRecovery();await host.runRecovery();
+  assert.equal(host.batches().length,1);
+  assert.match(agentFor(store.db,occupied)!.detail,/name/i);
+  assert.equal(agentFor(store.db,conflict)!.code,'selection-unavailable');
+  host.stopAgent(occupied.id,'close',crypto.randomUUID());live.clear();
+  await host.runRecovery();assert.equal(host.batches().length,1);
+});
+
+test('resume argument tables reject selectors, positional prompts and ambiguous values',async()=>{
+  const {resumeArguments}=await import('../src/core/policy.ts');const id=crypto.randomUUID();
+  for(const args of [['--no-daemon','prompt'],['--no-daemon','resume'],['--no-daemon','--last'],['--no-daemon','-m','--last'],['-m','model']])
+    assert.equal(resumeArguments({adapterHint:'codex',executable:'codex',args},id),null);
+  for(const arg of ['-r','--resume','-c','--continue','--session-id','--fork-session','-p','--print','--bg','prompt'])
+    assert.equal(resumeArguments({adapterHint:'claude',executable:'claude',args:[arg]},id),null);
+  assert.deepEqual(resumeArguments({adapterHint:'claude',executable:'claude',args:['--effort','high']},id),['--effort','high','--resume',id]);
+});
+
+test('two agents with one profile and checkout reserve one batch and keep distinct UUIDs',async()=>{
+  const ids=new Map(original.items.map(item=>[item.id,crypto.randomUUID()]));
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  for(const item of original.items){
+    const record=agentFor(store.db,item)!, id=ids.get(item.id)!;
+    record.conversationId=id;record.history=[{id,at:original.createdAt}];saveAgent(store.db,record);
+  }
+  service.config.autoRecovery=true;
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  await adapter.runRecovery();
+  const batch=adapter.batches()[1]!;
+  assert.deepEqual(batch.items.map(i=>[i.recreates!.launchId,i.resume!.conversationId,i.sessionName]),
+    original.items.map(i=>[i.id,ids.get(i.id),i.sessionName]));
+  assert.equal(adapter.recoveryViews().filter(r=>r.pendingLaunchId).length,2);
+  await adapter.runRecovery();
+  assert.equal(adapter.batches().length,2);
+  assert.deepEqual(store.db.prepare('SELECT launch_id FROM launch_reservations').get(),{launch_id:batch.requestId});
+});
+
+// These agents have saved conversations and independently confirmed missing tmux sessions.
+async function recoverableAgents(extraCheckouts:string[],count:number) {
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const profile=service.profiles()[0]!,sources=[...original.items];
+  for(const item of sources)live.add(item.sessionName);
+  for(const path of extraCheckouts){
+    const project=await service.projects.add({path});
+    const tree=(await service.projects.discover([],[])).find(p=>p.id===project.id)!.worktrees[0]!;
+    const preview=await service.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:profile.id,count}]});
+    const batch=await confirm(preview);sources.push(...batch.items);
+    for(const item of batch.items)live.add(item.sessionName);
+  }
+  live.clear();
+  for(const item of sources){
+    const record=agentFor(store.db,item)!,id=crypto.randomUUID();
+    record.conversationId=id;record.history=[{id,at:original.createdAt}];saveAgent(store.db,record);
+  }
+  service.config.autoRecovery=true;
+  return sources;
+}
+
+const extraCheckouts=['/demo/two','/demo/three','/demo/four','/demo/five'];
+for(const scenario of [
+  {name:'earlier replacements to confirm instead of blocking agents past the launch limit',paths:extraCheckouts,count:2,lastBatch:2},
+  {name:'the first batch on the same checkout even with a free global slot',paths:['/demo/recovery'],count:5,lastBatch:1},
+])test('startup recovery waits for '+scenario.name,async()=>{
+  const sources=await recoverableAgents(scenario.paths,scenario.count);
+  let confirmed=false,pauses=0;
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    current:async(i,record)=>confirmed&&record.pendingLaunchId===i.id?{id:i.resume!.conversationId,pid:i.identity!.panePid,start:'Wed Dec  9 19:12:49 2026'}:null});
+  Object.defineProperty(host,'verify',{value:async()=>({dead:false})});
+  Object.defineProperty(host,'pause',{value:async()=>{pauses++;confirmed=true;}});
+  await host.runRecovery();
+  const records=host.recoveryViews();
+  assert.deepEqual(records.map(r=>r.agentId).sort(),sources.map(i=>i.agentId??i.id).sort());
+  assert.deepEqual(records.filter(r=>r.status!=='restored').map(r=>[r.sessionName,r.code,r.detail]),[]);
+  assert.ok(pauses>0);
+  const last=sources.slice(-scenario.lastBatch).map(i=>i.id);
+  assert.ok(host.batches().some(b=>b.items.length===last.length&&b.items.every(i=>i.recreates&&last.includes(i.recreates.launchId))),'the last agents launch as one batch');
+});
+
+test('startup recovery stops waiting when no earlier replacement can confirm',async t=>{
+  const {agentFor}=await import('../src/server/agent-records.ts');
+  const sources=await recoverableAgents([...extraCheckouts,'/demo/six'],2);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  let waited=0;
+  const host=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{current:async()=>null});
+  Object.defineProperty(host,'verify',{value:async()=>({dead:false})});
+  Object.defineProperty(host,'pause',{value:async(ms:number)=>{waited+=ms;t.mock.timers.tick(ms);}});
+  await host.runRecovery();
+  const records=sources.map(item=>agentFor(store.db,item)!);
+  assert.equal(records.filter(r=>r.pendingLaunchId).length,8);
+  assert.deepEqual(records.filter(r=>!r.pendingLaunchId).map(r=>r.code),Array(4).fill('RECOVERY_BLOCKED'));
+  assert.equal(waited,90_000,'later checkouts share the original replacements’ confirmation window');
+});
+
+test('schema 24 migration preserves a unique predecessor and fails closed on a fork in copied launch data',async()=>{
+  const replacement=await confirm(await service.preview(input()));
+  const copy=mkdtempSync(join(tmpdir(),'altcli-migrate-'));
+  try{
+    await store.db.backup(join(copy,'altcli.sqlite3'));
+    const {default:Database}=await import('better-sqlite3');
+    const db=new Database(join(copy,'altcli.sqlite3'));
+    try{
+      const batch=structuredClone(replacement);
+      for(const item of batch.items){delete item.agentId;delete item.generation;}
+      batch.items.push({...batch.items[1]!,id:crypto.randomUUID()});
+      db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch),batch.requestId);
+      db.exec('DELETE FROM agent_records; PRAGMA user_version=24');
+      db.prepare('INSERT INTO launch_reservations(index_path,launch_id) VALUES(?,?)').run(batch.items[0]!.worktree.indexPath,batch.requestId);
+    }finally{db.close();}
+    const migrated=new Store(copy);
+    try{
+      const {agentRecords}=await import('../src/server/agent-records.ts');
+      const records=agentRecords(migrated.db);
+      assert.equal(records.find(r=>r.launchId===replacement.items[0]!.id)?.agentId,original.items[0]!.id);
+      assert.equal(records.filter(r=>r.code==='conflict').length,2);
+      assert.ok(migrated.db.prepare('SELECT 1 FROM launch_reservations').get());
+    }finally{migrated.close();}
+  }finally{rmSync(copy,{recursive:true,force:true});}
+});
+
+test('only a contiguous journal and exact provider boundary publish activity, including a human acknowledgement',async()=>{
+  const {agentFor,coveredActivity,importAgentJournal,savedConversation,saveAgent}=await import('../src/server/agent-records.ts');
+  const {finish,reserve,streamKey}=await import('../src/server/observation-spool.mjs');
+  const item=original.items[0]!;
+  item.sessionId='$5';item.windowId='@3';item.identity={paneId:'%8',panePid:'41',serverPid:'42',serverStarted:'55',socketPath:'/tmux/test'};
+  store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(original),original.requestId);
+  const agent=agentFor(store.db,item)!, origin={pid:'41',start:'Mon Dec  7 12:15:01 2026'};
+  agent.cliStart=origin.start;agent.journalRoot=join(directory,'hook-events');saveAgent(store.db,agent);
+  const root=agent.journalRoot!,key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
+  const id=crypto.randomUUID(),b=crypto.randomUUID(),at=new Date().toISOString();
+  const event={at,name:'saved-name',provider:'codex',origin,session:id};
+  const boundary={id,...origin,seq:1};
+  finish(reserve(root,key),{...event,event:'session_started',startSource:'resume'});
+  importAgentJournal(store.db,item);
+  assert.equal(coveredActivity(store.db,item,agent,boundary)?.state,'ready');
+  const liveKey=JSON.stringify(['codex','/tmux/test','42','55','%8','41','41']);
+  store.db.prepare('INSERT INTO agent_activity(stream,value) VALUES(?,?)').run('live:'+liveKey,
+    JSON.stringify({humanConfirmed:true,provenance:'human',cliStart:origin.start,updatedAt:at,spool:{key,seq:1}}));
+  assert.match(coveredActivity(store.db,item,agent,boundary)!.detail,/confirmed by you/);
+  const pending=reserve(root,key);
+  assert.equal(coveredActivity(store.db,item,agent,boundary),null);
+  importAgentJournal(store.db,item);assert.equal(agentFor(store.db,item)?.code,'observation-gap');
+  finish(pending,{...event,event:'turn_started',turn:'native-1',startedAt:at});
+  importAgentJournal(store.db,item);
+  assert.equal(coveredActivity(store.db,item,agent,{...boundary,seq:2})?.state,'working');
+  assert.equal(coveredActivity(store.db,item,agent,{...boundary,start:'different',seq:2}),null);
+  finish(reserve(root,key),{...event,event:'session_started',session:b,startSource:'clear'});
+  finish(reserve(root,key),{...event,event:'turn_complete',turn:'native-1',startedAt:at,settled:true});
+  importAgentJournal(store.db,item);
+  assert.deepEqual(agentFor(store.db,item)?.history.map(h=>h.id),[b,id]);
+  assert.equal(agentFor(store.db,item)?.conversation,'ambiguous');
+  assert.equal(coveredActivity(store.db,item,agent,{...boundary,seq:4}),null);
+  assert.equal(coveredActivity(store.db,item,agent,{...boundary,id:b,seq:4})?.state,'ready');
+  const selection=()=>savedConversation(agentFor(store.db,item)!);
+  assert.equal(selection()?.id,b,'a confirmed switch supersedes older history');
+  finish(reserve(root,key),{...event,at:new Date(0).toISOString(),event:'session_started',startSource:'resume'});
+  importAgentJournal(store.db,item);assert.equal(selection()?.id,b,'a delayed older callback cannot select a different ID');
+  finish(reserve(root,key),{...event,event:'session_started',startSource:'fork'});
+  importAgentJournal(store.db,item);assert.equal(selection(),null,'an explicit unresolved fork blocks automatic resume');
+  finish(reserve(root,key),{...event,event:'turn_started',session:b,turn:'native-2',startedAt:at});
+  finish(reserve(root,key),{...event,event:'session_ended',session:b});
+  importAgentJournal(store.db,item);assert.equal(selection()?.id,b,'ending the last observed session keeps its saved restore target');
+  assert.deepEqual(store.db.prepare('SELECT count(*) AS n FROM events').get(),{n:0});
+});
+
+for(const lostReply of [false,true])test(`Codex resume confirms the requested foreground thread and keeps its group (lost reply: ${lostReply})`,async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const {idOf}=await import('../src/server/ids.ts');
+  const source=original.items[0]!,requestId=crypto.randomUUID();
+  const record=agentFor(store.db,source)!;
+  record.history=[{id:requestId,at:new Date().toISOString()}];saveAgent(store.db,record);
+  const key=(i:LaunchInstance)=>idOf('agent',[i.identity,i.worktree.root]);
+  store.saveGroup({id:'fixture',name:'Reviewers',repository:source.worktree.root,cwd:source.worktree.root,members:[key(source)],revision:1,createdAt:source.updatedAt,legacyPairId:null});
+  // The replacement's foreground process holds the requested thread. Codex records no resume callback in the journal.
+  let foregroundId=requestId;
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    current:async i=>({id:foregroundId,pid:i.identity!.panePid,start:'Mon Dec  7 12:15:01 2026'}),
+  });
+  Object.defineProperty(adapter,'verify',{value:async()=>({dead:false})});
+  const preview=await adapter.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:requestId}});
+  const batch=await adapter.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true});
+  const pending=batch.items[0]!,expectedMember=key(pending);
+  if(lostReply){
+    const identity=pending.identity!;
+    adapter.cleanupHost.sessionPanes=async()=>[{...identity,sessionId:pending.sessionId!,sessionName:pending.sessionName,windowId:pending.windowId!,
+      marker:pending.id,command:'codex',cwd:pending.worktree.root,dead:false,linked:false}];
+    pending.placeholder={...identity,panePid:'9'};pending.identity=null;pending.phase='executing';
+    store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch),batch.requestId);
+    foregroundId=crypto.randomUUID();
+    await adapter.observePending();
+    assert.equal(adapter.batches().find(b=>b.requestId===batch.requestId)!.items[0]!.identity,null,'a different thread cannot identify an unobserved replacement');
+    assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+    assert.deepEqual(store.groups()[0]!.members,[key(source)]);
+    foregroundId=requestId;
+  }
+  await adapter.observePending();
+  const view=adapter.recoveryViews().find(r=>r.agentId===record.agentId)!;
+  assert.equal(view.status,'restored');assert.equal(view.conversationId,requestId);assert.equal(view.conversation,'verified');
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+  assert.deepEqual(store.groups()[0]!.members,[expectedMember]);
+});
+
+test('a resumed CLI that exits is reported with its exit status at once and keeps the checkout reserved',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const source=original.items[0]!,id=crypto.randomUUID();
+  const record=agentFor(store.db,source)!;record.history=[{id,at:new Date().toISOString()}];saveAgent(store.db,record);
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{current:async()=>null});
+  Object.defineProperty(adapter,'verify',{value:async()=>({dead:true})});
+  const preview=await adapter.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:id}});
+  const pending=(await adapter.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true})).items[0]!;
+  const identity=pending.identity!,exit={status:1,signal:null,at:new Date().toISOString()};
+  const pane={...identity,sessionId:pending.sessionId!,sessionName:pending.sessionName,windowId:pending.windowId!,
+    marker:pending.id,command:'exited',cwd:pending.worktree.root,dead:true,linked:false,exit};
+  adapter.cleanupHost.sessionPanes=async()=>[{...pane,sessionId:'$other'}];
+  await adapter.observePending();
+  assert.equal(agentFor(store.db,pending)!.lastExit,null);
+  adapter.cleanupHost.sessionPanes=async()=>[pane];
+  await adapter.observePending();
+  const exited=agentFor(store.db,pending)!;
+  assert.equal(exited.status,'needs-inspection');assert.deepEqual(exited.lastExit,exit);
+  // A later journal import may replace the display code after tmux removes the pane.
+  exited.code='observation-gap';saveAgent(store.db,exited);
+  adapter.cleanupHost.sessionPanes=async()=>null;
+  await adapter.observePending();
+  const view=adapter.recoveryViews().find(r=>r.agentId===record.agentId)!;
+  assert.equal(view.status,'needs-inspection');assert.equal(view.code,'replacement-exited');
+  assert.match(view.detail,/Codex process exited with status 1/);assert.deepEqual(view.lastExit,exit);
+  assert.equal(view.pendingLaunchId,pending.id);assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+});
+
+test('a mismatched foreground conversation holds its owner until a fresh adoption carries the group membership',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const {idOf}=await import('../src/server/ids.ts');
+  const source=original.items[0]!,requestId=crypto.randomUUID(),observedId=crypto.randomUUID();
+  const record=agentFor(store.db,source)!;
+  record.history=[{id:requestId,at:new Date().toISOString()}];saveAgent(store.db,record);
+  const key=(i:LaunchInstance)=>idOf('agent',[i.identity,i.worktree.root]);
+  store.saveGroup({id:'fixture',name:'Reviewers',repository:source.worktree.root,cwd:source.worktree.root,members:[key(source)],revision:1,createdAt:source.updatedAt,legacyPairId:null});
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    current:async i=>({id:observedId,pid:i.identity!.panePid,start:'Mon Dec  7 12:15:01 2026'}),
+  });
+  Object.defineProperty(adapter,'verify',{value:async()=>({dead:false})});
+  const preview=await adapter.preview({projectId:source.projectId,recreateLaunchIds:[source.id],resume:true,conversationIds:{[source.id]:requestId}});
+  const pending=(await adapter.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true})).items[0]!;
+  await adapter.observePending();
+  const view=adapter.recoveryViews().find(r=>r.agentId===record.agentId)!;
+  assert.equal(view.status,'conversation-mismatch');
+  assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+  await assert.rejects(adapter.adopt(record.agentId,{expectedDigest:view.stateDigest,conversationId:requestId,confirm:true}),/verified/);
+  assert.deepEqual(store.groups()[0]!.members,[key(source)]);
+  await adapter.adopt(record.agentId,{expectedDigest:view.stateDigest,conversationId:observedId,confirm:true});
+  const restoredBatch=adapter.batches().find(batch=>batch.items.some(item=>item.id===pending.id))!;
+  for(const expectedDigest of [view.stateDigest,undefined]){
+    await assert.rejects(adapter.reconcile(pending.id,{requestId:crypto.randomUUID(),confirmInspected:true,note:'Examined the replacement',expectedDigest}),{code:'RECOVERY_CHANGED'});
+  }
+  assert.deepEqual(adapter.batches().find(batch=>batch.requestId===restoredBatch.requestId),restoredBatch);
+  assert.deepEqual(store.groups()[0]!.members,[key(pending)]);
+  assert.equal(adapter.recoveryViews().find(r=>r.agentId===record.agentId)?.conversationId,observedId);
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+});
+
+test('a settled launch that never recorded a session is not reclassified, alerted or reported as an expected agent',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const {deriveLaunch}=await import('../src/server/attention/sources.ts');
+  change(i=>Object.assign(i,{status:'failed',phase:'reserved',identity:null,placeholder:null,sessionId:null,windowId:null}));
+  const [never,missing]=read().items as [LaunchInstance,LaunchInstance];
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  await adapter.runRecovery();
+  assert.equal(agentFor(store.db,never)?.status,'checking');assert.equal(deriveLaunch(store.db,never),null);
+  assert.equal(agentFor(store.db,missing)?.status,'needs-inspection');assert.ok(deriveLaunch(store.db,missing));
+  // A status recorded before this rule cannot keep an alert that no cleanup or reconciliation can settle.
+  const stale=agentFor(store.db,never)!;stale.status='needs-inspection';saveAgent(store.db,stale);
+  assert.equal(deriveLaunch(store.db,never),null);
+  assert.deepEqual(adapter.recoveryViews().map(r=>r.launchId),[missing.id]);
+  // An uncertain creation is still reported until its launch is inspected.
+  change(i=>Object.assign(i,{status:'uncertain',phase:'creating'}));
+  assert.deepEqual(adapter.recoveryViews().map(r=>r.launchId).sort(),[never.id,missing.id].sort());
+});
+
+test('a historical removal repairs agents launched before it, and a later launch keeps running',async()=>{
+  const {agentFor}=await import('../src/server/agent-records.ts');
+  const {deriveLaunch}=await import('../src/server/attention/sources.ts');
+  const source=original.items[0]!,requestId=crypto.randomUUID(),at=new Date(Date.parse(original.createdAt)+1).toISOString();
+  store.saveWorktreeRemoval({input:{projectId:source.projectId,worktreeId:source.worktreeId,requestId,worktree:source.worktree,branch:'task',head:source.head,
+    targetRef:'refs/heads/main',targetHead:source.head,integratedBy:'ancestry',integratedCommit:source.head,confirm:true},status:'removed',message:'Removed.',updatedAt:at});
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const later=(await service.confirm(await service.preview({projectId:source.projectId,items:[{worktreeId:source.worktreeId,profileId:source.profile.id,count:1}]}).then(p=>({requestId:p.requestId,previewDigest:p.digest,confirm:true})))).items[0]!;
+  const adapter=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{});
+  await adapter.runRecovery();
+  for(const item of original.items){
+    const record=agentFor(store.db,item)!;
+    assert.equal(record.intent,'stopped');assert.deepEqual(record.stoppedBy,{kind:'removal',id:requestId,at});assert.equal(deriveLaunch(store.db,item),null);
+  }
+  assert.equal(agentFor(store.db,later)?.intent,'running');
 });

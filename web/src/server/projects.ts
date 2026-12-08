@@ -17,6 +17,7 @@ import { spawnPath, type Config } from './config.ts';
 import type { Store } from './store.ts';
 import { currentBranch, gitEnvironment, resolveWorktree, sameWorktree, worktreeFingerprint } from './worktree.ts';
 import { idOf } from './ids.ts';
+import { retireCheckout } from './agent-records.ts';
 import { pendingSettings } from './upgrade.ts';
 import { observationProcess } from './observation.ts';
 
@@ -431,6 +432,7 @@ export class ProjectCatalog {
       if (status === 'removed') {
         this.store.retireWorktreeIntegrations(operation.input.projectId, operation.input.worktreeId);
         this.store.updateWorkspace(operation.input.projectId, operation.input.worktree.root, { status: 'retired', retiredBy: { kind: 'removal', requestId: operation.input.requestId, at: updated.updatedAt } });
+        retireCheckout(this.store.db, operation.input.worktree, 'removal', operation.input.requestId, updated.updatedAt);
       }
       this.store.saveWorktreeRemoval(updated);
     })(); return updated;
@@ -1161,6 +1163,7 @@ export class ProjectCatalog {
       if (status === 'discarded') {
         this.store.retireWorktreeIntegrations(operation.input.projectId, operation.input.worktreeId);
         this.store.updateWorkspace(operation.input.projectId, operation.input.worktree.root, { status: 'retired', retiredBy: { kind: 'discard', requestId: operation.input.requestId, at: updated.updatedAt } });
+        retireCheckout(this.store.db, operation.input.worktree, 'discard', operation.input.requestId, updated.updatedAt);
       }
       this.store.saveWorktreeDiscard(updated); return updated;
     })();

@@ -347,8 +347,14 @@ test('Unknown offers an explicit status reset beside the warning, preserving the
   await expect(word).toHaveText('activity unknown');
   const row = page.locator('#agent-detail-claude');
   await expect(row).toBeHidden(); await word.press('Enter'); await expect(row).toBeFocused();
-  await expect(row).toContainText('A backend restart can clear activity evidence.');
-  await expect(row).toContainText('Reset status in Control access.');
+  await expect(row).toContainText('No current lifecycle evidence.');
+  const shortcut = row.getByRole('button', { name: 'Reset status in Control access…' });
+  await shortcut.press('Enter');
+  const accessPanel = page.getByRole('region', { name: 'Control access', exact: true });
+  await expect(accessPanel.getByRole('button', { name: 'Mark Claude Code Ready', exact: true })).toBeFocused();
+  expect(resets).toBe(0);
+  await accessPanel.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(shortcut).toBeFocused();
   await page.getByRole('region', { name: 'Agents in this checkout' }).getByRole('button', { name: 'Close' }).click();
   await expect(word).toBeFocused();
   await showSurface(page, 'Control');
@@ -454,7 +460,7 @@ test('workspace cards automatically group two eligible agents; selection is read
   await page.getByRole('button', { name: 'Project other', exact: true }).click();
   await expect(other).toContainText('1 AGENTS'); await expect(other.locator(':scope > details > summary .muted')).toHaveCount(0);
   await editWorkspace(page, 'other');
-  await expect(workspace(page, 'other')).toContainText('"zsh" is a shell or generic interpreter');
+  await expect(workspace(page, 'other').getByRole('row').filter({ hasText: 'zsh' })).toHaveCount(0);
   await expect(workspace(page, 'other')).toContainText('Solo · 1 agent');
   await editWorkspace(page, 'project');
   await expect(workspace(page, 'other')).toHaveCount(0);
@@ -690,7 +696,7 @@ test('every member of a keyboard-held relay shows the pause, and a missing check
   await expect(codex.locator('.state')).toHaveText('attention'); await expect(codex).toContainText('Controller paused'); await expect(codex).toContainText('Native turn is idle.');
   await expect(claude.locator('.state')).toHaveText('attention'); await expect(claude).toContainText('nothing is being sent to this agent');
   await expect(claude).not.toContainText('Waiting for Codex to finish');
-  await expect(claude).not.toContainText('Reset status in Control access.');
+  await expect(claude.getByRole('button', { name: 'Reset status in Control access…' })).toHaveCount(0);
   await openController(page);
   const card = page.getByRole('region', { name: 'Who controls the agents' });
   await expect(card).toContainText('No input checkpoint to review yet'); await expect(card).toContainText('(not yet: Claude Code)'); await openAccess(page);
@@ -848,7 +854,7 @@ test('a finished run of forgotten agents leaves the Status headline but stays in
   const run = (await state(request)).runs.find((r) => r.status === 'running')!;
   await complete(request, run.currentCommandId, 'accept_without_improvement');
   // A finished command is not the console's centre: it sits inside Control access, collapsed until opened.
-  await expect(page.getByRole('button', { name: 'Control access · you', exact: true })).toBeVisible(); await openController(page);
+  await expect(page.getByRole('button', { name: 'Control access · you', exact: true })).toBeVisible(); await openAccess(page);
   const status = page.getByRole('region', { name: 'Control access', exact: true }).locator('details.latest-run');
   await expect(status).toContainText('COMPLETED · 0/20 automatic turns'); await expect(status).toContainText('Codex ⇄ Claude Code');
   await expect(status).not.toHaveAttribute('open', /.*/);

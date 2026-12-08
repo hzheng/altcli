@@ -281,7 +281,7 @@ Stage relay rows are implemented locally; worktree-reuse rows describe accepted 
 | Stage relay start without the pair or without the displayed branch/commit, or with a stale one | Refused before any run or delivery. |
 | Branch or HEAD changes before a delivery, or during a turn | The next delivery is rejected or the completion schedules nothing; the run pauses with ownership retained; nothing is sent. |
 | Staging run recorded before branch binding | Its correlated completion is recorded; no successor; held for takeover. |
-| Host sets `ALTCLI_ENABLE_LEGACY_RELAY=false` | New starts refused and the variable is named in the Console; an existing request ID returns its record. |
+| Owner disables Stage relay in Host configuration | New starts are refused, an existing request ID returns its record, and an active run can continue. |
 | Stage relay on a dirty task branch | Accepted incoming work is staged, new reviewer improvements are unstaged and HEAD stays at the starting commit. A separate Commit relay run delivers its exact handoff commit for review. |
 | Stage relay on a dirty main checkout | Staged and unstaged work is reviewed as the skill defines; nothing is committed automatically; squash into that owned checkout is refused. |
 | Update from main: contained, fully squashed, partly squashed and unintegrated branches | Fast-forward, move to main, replay after the last batch, or replay after the merge base. Authors, dates and messages kept; old tip under `refs/altcli/preserved/<request>`; ignored files kept; repository hooks do not run; squash checkpoints retired. |
@@ -484,3 +484,51 @@ failure, concurrent input and physical-device operation. Fixtures, private tmux,
 installed providers and physical devices are separate layers. See the
 [roadmap gates](../ROADMAP.md#proposed-app-wide-assistance-and-completion-work);
 document checks alone do not satisfy them.
+
+### Recovery qualification
+
+The spool tests exercise concurrent reservations, acknowledged sequence reuse
+protection, unfinished records, overflow and file ownership boundaries. Launch
+recovery tests use SQLite and controlled endpoint evidence to check same-name
+restoration, stopped agents, missing or conflicting IDs and duplicate suppression. Run the native suite separately for tmux.
+
+In isolated tests, Codex and Claude both reached a turn with hook recording
+disabled. With hooks returning a failure, both produced native
+submit and Stop callbacks. Claude emitted SessionEnd for the old ID during clear
+and SessionStart for the new ID. Its per-PID registry held the new ID and survived
+SIGKILL. This does not establish an atomic, durable switch boundary. In a separate
+settled-turn exact-ID resume probe the local model received zero requests from either
+provider during observation. Claude reported a matching resume callback. The Codex
+probe observed no such callback. Both providers also resumed an interrupted model
+request with zero model requests in a five-second observation window. Other
+pending work, a physical reboot and storage power loss remain unqualified.
+The Claude compact callback kept the UUID and fork reported a distinct one.
+Codex emitted a delayed compact callback. Callback arrival order alone could
+not identify its foreground selection. Automatic recovery uses the saved ID and
+retains an unverified replacement for inspection. The private tmux 3.5a server rejected an after-respawn-pane
+hook and exposed no qualified execution generation after death.
+
+The Claude recovery test uses a private tmux socket, a temporary Git
+checkout, real hooks and a loopback model fixture. It settles turns in two agents, loses
+the tmux server and automatically resumes their saved UUIDs under the original names.
+It simulates a lost exec reply in SQLite while the replacement is live, then
+checks that the native resume callback and exact foreground registry release its
+reservation. A hook-issued same-command respawn invalidates a previously captured
+cleanup preview. The pane survives the next recovery pass.
+
+In a separate Codex test, an agent completed a turn against a loopback model.
+After the private tmux server was killed and SQLite reopened, startup recovery
+restored the original session name, thread ID and reply. A second recovery pass
+kept the same pane, and the model received no further requests.
+
+With a private tmux server and two quiet Claude agents in one checkout, both
+development and production custom hosts recovered the two distinct foreground
+UUIDs, names and pane PIDs before the first HTTP request. The first activity
+badges were Unknown because offline hook coverage could not be proved. The tmux
+log contained only list-panes, list-sessions, display-message and capture-pane.
+Neither host made a model request. On a separate empty store, each initialized
+schema 25 after listen with the browser closed and the tmux socket absent.
+On the test Mac, Node 24.12.0 uses libuv's full-sync path. Direct F_FULLFSYNC
+calls succeeded on a temporary file and its parent directory. Actual power-cut
+durability remains an installed-host acceptance check.
+[Node 24.12.0 libuv fsync implementation](https://github.com/nodejs/node/blob/v24.12.0/deps/uv/src/unix/fs.c#L158-L177).

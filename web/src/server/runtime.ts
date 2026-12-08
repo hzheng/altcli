@@ -19,7 +19,30 @@ export function controller(): GlobalControlPlane {
   const plane = new GlobalControlPlane(new Controller(config, store, adapter));
   runtime.altcliControlPlane = plane;
   terminalHost().gateway = plane.terminals;
-  terminalHost().shutdownBackground = async () => { plane.attention.stop(); await plane.background.shutdown(); };
+  terminalHost().shutdownBackground = async () => { await stopRecovery(); plane.attention.stop(); await plane.background.shutdown(); };
   terminalHost().consumeBackgroundAction = (token, method, path, body) => plane.background.actions.consume(token, method, path, body);
   return plane;
+}
+
+
+let timer:ReturnType<typeof setInterval>|undefined;
+let sweep:Promise<void>|undefined;
+let startup:Promise<void>|undefined;
+export function bootstrapRecovery() {
+  if(startup || terminalHost().closing)return;
+  const plane=controller();
+  startup=(async()=>{
+    await plane.workspaces();
+    await plane.launches.runRecovery();
+  })().catch(()=>console.error('Agent recovery requires inspection.')).finally(()=>{
+    if(terminalHost().closing)return;
+    timer=setInterval(()=>{
+      if(!sweep)sweep=plane.launches.observePending().catch(()=>console.error('Agent observation journal requires inspection.')).finally(()=>{sweep=undefined;});
+    },5000);
+    timer.unref();
+  });
+}
+async function stopRecovery() {
+  if(timer)clearInterval(timer);
+  await startup;await sweep;
 }

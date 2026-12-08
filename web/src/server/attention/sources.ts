@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { Checkpoint } from '../../contracts/interactions.ts';
-import type { LaunchBatch, LaunchInstance } from '../../contracts/launches.ts';
+import type { AgentRecovery, LaunchBatch, LaunchInstance } from '../../contracts/launches.ts';
 import type { Execution, RelayRun } from '../../contracts/workflow.ts';
 import { helperAttention, helperKey, launchAttention, launchKey, runAttention, runKey, type Derived } from './derive.ts';
 
@@ -49,7 +49,8 @@ export function noteRunById(db: DB, runId: string): boolean {
   const run = loadRun(db, runId);
   return run ? noteRun(db, run) : false;
 }
-export const noteLaunch = (db: DB, item: LaunchInstance): boolean => markSource(db, launchKey(item.id), launchAttention(item)?.fingerprint ?? '');
+export const deriveLaunch=(db:DB,item:LaunchInstance)=>launchAttention(item,parse<AgentRecovery>(db.prepare('SELECT value FROM agent_records WHERE id=?').get(item.agentId??item.id)));
+export const noteLaunch = (db: DB, item: LaunchInstance): boolean => markSource(db, launchKey(item.id), deriveLaunch(db,item)?.fingerprint ?? '');
 export const noteHelper = (db: DB, instance: GlobalAIInstance): boolean => markSource(db, helperKey(instance.id), helperAttention(instance)?.fingerprint ?? '');
 /** Attention bookkeeping must never break the transition that triggered it: a missed marker is repaired by the next sweep. */
 export function noting(work: () => boolean, signal: (() => void) | null): void {

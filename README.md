@@ -36,9 +36,7 @@ enter an instruction and choose **After send → Stage relay**. The peer reviews
 the worktree changed. Automatic continuation and the turn limit govern later passes.
 
 On a task branch, two peers can switch from **Commit relay** to **Stage relay** for one
-run. Changing the branch or HEAD during a Stage relay pauses it. If Stage relay is
-disabled on an older install, remove `ALTCLI_ENABLE_LEGACY_RELAY=false` from
-`web/.env.local` and restart the backend after active deliveries settle.
+run. Changing the branch or HEAD during a Stage relay pauses it. Enable new runs under **Settings → Host configuration → Stage relay availability**.
 [Stage relay setup](docs/SETUP.md#stage-relay) · [Reviewer staging rules](docs/SKILLS.md#mapping-relay-to-the-skill)
 
 ## Choose a phase
@@ -71,6 +69,13 @@ into the same pane, and their input can interleave. Typing holds automation for 
 worktree, or for every worktree if AltCLI cannot identify it. Inspect **Control access**
 before releasing a hold. When sending, readiness also authorizes replacing unsent text in
 the recipient’s prompt. [Terminal controls and recovery](docs/TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
+
+In **Projects**, open a worktree’s **Agents** tab. **External agents** appears below **Workspace
+group** and includes panes in that worktree’s subdirectories. Panes outside a listed worktree
+appear under **Other directories**. Choose **Add agent…**, review the pane and its
+directory, and confirm. Agents at a checkout root then
+appear in that checkout’s group. Other agents appear under **Managed directory agents** for
+terminal access. **Stop managing** leaves the pane running.
 
 Setup enables native terminals and agent launches in new configurations. **Launch agents…**
 previews the checkout, commit and program. Recreating missing sessions after a reboot
@@ -121,3 +126,5 @@ process per SQLite database. Restart it after server-code changes once active de
 ## License
 
 [Apache License 2.0](LICENSE) · [NOTICE](NOTICE)
+
+AltCLI records the last observed conversation of each agent it launches. With automatic recovery enabled, startup reopens a confirmed missing agent under its last verified tmux name using that saved ID. Projects also offers manual selection from its history. A missing provider handshake keeps the checkout reserved for inspection. See [agent recovery setup](docs/SETUP.md#agent-recovery).

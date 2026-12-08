@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { lacksCodexNoDaemon, usesCodexCodeModeHost } from "./policy";
+import { isDirectClaudeProfile, lacksCodexNoDaemon, qualifiesForResume, resumeArguments, usesCodexCodeModeHost } from "./policy";
 test("identify the code-mode helper in launch records that predate component capture", () => {
   expect(usesCodexCodeModeHost({ executable: "/opt/homebrew/Caskroom/codex/0.174.0/bin/codex" })).toBe(true);
   expect(usesCodexCodeModeHost({ executable: "/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-apple-darwin/bin/codex" })).toBe(true);
@@ -18,4 +18,35 @@ test.each([
   { executable: "/opt/bin/codex-wrapper", args: [] },
 ])("a Codex hint does not establish that $executable accepts Codex arguments", profile => {
   expect(lacksCodexNoDaemon({ ...profile, adapterHint: "codex" })).toBe(false);
+});
+test("exact-ID resume qualifies a provider version wherever a recognized installation keeps it", () => {
+  expect(qualifiesForResume("/opt/homebrew/Caskroom/codex/0.174.0/bin/codex", "codex")).toBe(true);
+  expect(qualifiesForResume("/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-apple-darwin/bin/codex", "codex")).toBe(true);
+  expect(qualifiesForResume("/home/test/.codex/packages/app-server-daemon/releases/0.174.0-x86_64-unknown-linux-musl/bin/codex", "codex")).toBe(true);
+  expect(qualifiesForResume("/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-unknown-linux-gnu/bin/codex", "codex")).toBe(true);
+  expect(qualifiesForResume("/home/test/.local/share/claude/versions/2.1.337", "claude")).toBe(true);
+  for (const [executable, hint] of [
+    ["/home/test/.codex/packages/app-server-daemon/releases/0.175.0-aarch64-apple-darwin/bin/codex", "codex"],
+    ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-alpha.1-aarch64-apple-darwin/bin/codex", "codex"],
+    ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-apple-darwin.backup/bin/codex", "codex"],
+    ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-x86_64-debug/bin/codex", "codex"],
+    ["/opt/homebrew/Caskroom/codex/0.172.0/bin/codex", "codex"],
+    ["/custom/0.174.0/bin/codex", "codex"],
+    ["/home/test/.local/share/claude/versions/2.1.339", "claude"],
+    ["/home/test/.local/share/claude/versions/2.1.337", "codex"],
+    ["/opt/homebrew/Caskroom/codex/0.174.0/bin/codex", "manual"],
+  ] as const) expect(qualifiesForResume(executable, hint), executable).toBe(false);
+});
+test("a profile can name a native Claude release directly, and exact-ID resume accepts it", () => {
+  const release = "/home/test/.local/share/claude/versions/2.1.337", id = "01234567-89ab-cdef-0123-456789abcdef";
+  expect(isDirectClaudeProfile({ executable: "claude" })).toBe(true);
+  expect(isDirectClaudeProfile({ executable: release })).toBe(false); // Helper and Background require the claude command.
+  const resume = (executable: string) => resumeArguments({ executable, adapterHint: "claude", args: ["--effort", "high"] }, id);
+  expect(resume(release)).toEqual(["--effort", "high", "--resume", id]);
+  for (const executable of [
+    "/home/test/bin/claude-wrapper",
+    "/home/test/.local/share/claude/versions/wrapper.sh",
+    "/home/test/.local/share/claude/versions/2.1.337/run.sh",
+    "/home/test/.local/share/claude/versions/2.1.339",
+  ]) expect(resume(executable), executable).toBeNull();
 });

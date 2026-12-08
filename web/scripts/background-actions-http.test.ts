@@ -107,7 +107,7 @@ const ownerRoutes: Record<string, string[]> = {
   'attention': ['GET', 'POST'],
   'checkpoints': ['POST'],
   'commands': ['POST'],
-  'config': ['GET'],
+  'config': ['GET', 'PATCH'],
   'control/release': ['POST'],
   'directories': ['POST'],
   'global-ai': ['GET', 'POST'],
@@ -183,6 +183,8 @@ const ownerRoutes: Record<string, string[]> = {
 test('every inventoried reachable owner handler consumes a grant before its operation, including globalOwner', async () => {
   const previous = { ...process.env }, host = terminalHost(), consume = host.consumeBackgroundAction;
   const token = 'c'.repeat(64), origin = 'http://127.0.0.1:43210', seen: Record<string, string[]> = {};
+  for (const path of ['/api/v1/recovery/run','/api/v1/recovery/fixture/adopt'])
+    assert.throws(()=>operation({kind:'app',method:'POST',path}));
   // Match the project's TypeScript alias while importing the actual Next route exports in Node.
   const aliases = registerHooks({ resolve(specifier, context, next) {
     return next(specifier.startsWith('@/') ? new URL(`../src/${specifier.slice(2)}.ts`, import.meta.url).href : specifier, context);

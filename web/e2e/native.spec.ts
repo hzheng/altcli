@@ -1216,10 +1216,10 @@ test('main offers recreation only after verified absence and requires a fresh pr
     unreadable=false;gone=[missing.id];await check.click();await expect(recreate).toBeEnabled();await recreate.click();
     const form=page.getByRole('region',{name:`Launch agents in ${tree.path}`,exact:true});
     await expect(form).toContainText('Previous conversations and tasks are not resumed');expect(launches).toBe(0);
-    await form.getByRole('button',{name:'Preview recreation',exact:true}).click();await expect(form.getByRole('button',{name:'Recreate 1 session',exact:true})).toBeEnabled();
+    await form.getByRole('button',{name:'Preview recreation',exact:true}).click();await expect(form.getByRole('button',{name:`Recreate ${missing.sessionName}`,exact:true})).toBeEnabled();
     expect(previews).toBe(1);expect(launches).toBe(0);
     await page.screenshot({path:info.outputPath('recreate-main-preview.png'),fullPage:true});
-    await form.getByRole('button',{name:'Recreate 1 session',exact:true}).click();
+    await form.getByRole('button',{name:`Recreate ${missing.sessionName}`,exact:true}).click();
     await expect(recreate).toHaveCount(0);await expect(page.getByText('Fresh fixture session',{exact:true})).toBeVisible();expect(launches).toBe(1);
     await expect(page.getByRole('group',{name:`Launch ${surviving.sessionName}`,exact:true})).toBeVisible();
   }finally{await page.unrouteAll({behavior:'wait'});}

@@ -22,10 +22,16 @@ function parseStage(value: unknown): StageBinding {
   return { branch: stage.branch, head: sha(stage.head) };
 }
 export function parseHook(value: unknown): HookEvent {
-  const { commandId, sourceTurnId, identity, backgroundState, backgroundSummary, completionSequence, reporterPid, cliPid, startedAt, event, ...rest } = object(value);
-  if (!['session_started', 'turn_started', 'turn_complete', 'turn_interrupted', 'outcome'].includes(String(event))) throw new AppError('INVALID_EVENT', 'Unknown lifecycle event.');
-  if (event === 'session_started' && (commandId !== undefined || sourceTurnId !== undefined)) throw new AppError('INVALID_EVENT', 'Session startup cannot certify a command or turn.');
-  const legacy = parseEvent({ ...rest, event: event === 'session_started' || event === 'turn_started' || event === 'turn_interrupted' ? 'turn_complete' : event });
+  const { commandId, sourceTurnId, identity, backgroundState, backgroundSummary, completionSequence, reporterPid, cliPid, startedAt, event, startSource, endReason, spool, ...rest } = object(value);
+  if (!['session_started', 'session_ended', 'turn_started', 'turn_complete', 'turn_interrupted', 'outcome'].includes(String(event))) throw new AppError('INVALID_EVENT', 'Unknown lifecycle event.');
+  if ((event === 'session_started'||event==='session_ended') && (commandId !== undefined || sourceTurnId !== undefined)) throw new AppError('INVALID_EVENT', 'Session startup cannot certify a command or turn.');
+  if(endReason!==undefined && (event!=='session_ended'||!['clear','resume','logout','prompt_input_exit','other','unknown'].includes(String(endReason))))throw new AppError('INVALID_EVENT','Invalid session end reason.');
+  if (startSource !== undefined && (event !== 'session_started' || !['startup','resume','clear','compact','fork'].includes(String(startSource)))) throw new AppError('INVALID_EVENT','Invalid session start source.');
+  if (spool !== undefined) {
+    const ref=object(spool);
+    if(Object.keys(ref).sort().join(',')!=='key,seq' || typeof ref.key!=='string' || !/^[0-9a-f]{64}$/.test(ref.key) || !Number.isSafeInteger(ref.seq) || Number(ref.seq)<1) throw new AppError('INVALID_EVENT','Invalid observation cursor.');
+  }
+  const legacy = parseEvent({ ...rest, event: event === 'session_started' || event==='session_ended' || event === 'turn_started' || event === 'turn_interrupted' ? 'turn_complete' : event });
   if (event === 'turn_interrupted' && (legacy.source !== 'codex' || !sourceTurnId || !identity || !cliPid || !startedAt || !legacy.sessionId || legacy.settled === true || legacy.outcome)) throw new AppError('INVALID_EVENT', 'Interruption requires exact Codex turn evidence and cannot certify completion.');
   if (sourceTurnId !== undefined && (typeof sourceTurnId !== 'string' || !/^[A-Za-z0-9:_-]{1,200}$/.test(sourceTurnId))) throw new AppError('INVALID_EVENT', 'Invalid source turn identity.');
   if (backgroundState !== undefined && !['clear', 'active', 'unknown'].includes(String(backgroundState))) throw new AppError('INVALID_EVENT', 'Invalid background state.');
@@ -48,7 +54,7 @@ export function parseHook(value: unknown): HookEvent {
     if (fields.paneId !== legacy.paneId || fields.socketPath !== legacy.socketPath) throw new AppError('INVALID_EVENT', 'Pane identity does not match the event envelope.');
     pane = fields as unknown as NonNullable<HookEvent['identity']>;
   }
-  return { ...legacy, event: event as HookEvent['event'],
+  return { ...legacy, ...(endReason?{endReason:endReason as HookEvent['endReason']}:{}), ...(spool ? {spool:spool as HookEvent['spool']} : {}), ...(startSource ? {startSource:startSource as HookEvent['startSource']} : {}), event: event as HookEvent['event'],
     ...(commandId !== undefined ? { commandId: requestId(commandId) } : {}),
     ...(sourceTurnId !== undefined ? { sourceTurnId: sourceTurnId as string } : {}),
     ...(pane ? { identity: pane } : {}), ...(backgroundState !== undefined ? { backgroundState: backgroundState as HookEvent['backgroundState'] } : {}),

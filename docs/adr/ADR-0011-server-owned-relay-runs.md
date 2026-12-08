@@ -188,7 +188,7 @@ never returned in API process records or persisted in workflow evidence.
 Native SessionStart for startup/resume can report Ready before the first prompt;
 this only means the current CLI initialized, not that a task completed or that
 background work is clear. Compaction is excluded, and late startup cannot replace
-an observed turn. Lifecycle observation works before browser discovery and while
+an observed turn. Clear, fork and SessionEnd observations enter the display journal only. Historical imports have no workflow authority. Lifecycle observation works before browser discovery and while
 the terminal is in copy mode or synchronized-input mode. Those input restrictions
 still prohibit delivery. Hook delivery diagnostics retain bounded metadata only
 (event, pairing presence, process id, HTTP status and time), never raw payloads.

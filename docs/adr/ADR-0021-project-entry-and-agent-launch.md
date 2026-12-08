@@ -47,6 +47,13 @@ A missing original session only retires its card. Names are never removal target
 and a replacement session is never stopped by cleanup. Expanded/shared
 sessions require the broader Finish branch preview or manual host inspection.
 
+For a managed exited pane, Projects can bind cleanup to the displayed session
+name and pane process as well as the launch marker. **Delete** ends with removal.
+**Recreate** records the inspected name with the cleanup and, after verified
+absence, offers a separately confirmed fresh launch in the same checkout. The
+receipt survives a restart and can be used once. Fresh recreation and exact-ID
+resume both require the original name to be free.
+
 The cleanup decision and checkout reservation persist before any removal. Unknown
 results retain ownership across restart; **Refresh launch status** checks absence without retrying.
 Verified absence retires the card, console entry and terminal target without a
@@ -104,3 +111,79 @@ and the [roadmap](../../ROADMAP.md#proposed-app-wide-assistance-and-completion-w
 See [the protocol](../TERMINAL-PROTOCOL.md) for API, environment and recovery rules.
 Remote/provider/mobile acceptance remains separate from fake and private-fixture
 validation. Setup enables the feature flags; a missing flag means off.
+
+## December 7 amendment — startup recovery
+
+A confirmed coding-agent launch records a logical agent, its generation and running intent.
+On backend startup AltCLI inspects recorded launches without waiting for Console. Reusing
+a surviving process requires zero terminal input. Close agent and retiring cleanup record
+stopped intent in their claim transaction. Finish branch records it only after revalidating
+its checkout and preview, with each attempted kill, for the sessions it closes and for running
+agents whose sessions are verifiably gone from their recorded tmux server. Recovery and Finish
+share the endpoint, boot and server-generation checks for that absence. The Finish record keeps
+a receipt of those stops, so inspection after an interruption reports only recorded effects. A
+record from before receipts is judged by the stops tied to its request, and keeps its hold while a
+session it never closed is still open. With
+nothing to close, those agents alone can be confirmed. A session it leaves open, or one whose absence
+cannot be established, keeps running intent. A completed worktree removal or discard stops every agent
+recorded for that checkout in the same transaction. Exiting a CLI directly leaves running
+intent in place. A settled launch that never recorded a session is left to its own launch
+status.
+
+Automatic agent recovery is a host-wide SQLite preference under Settings → Host configuration. It defaults to on and imports an explicitly configured legacy value once.
+With launch, input and automatic recovery enabled, the host has standing authority to
+resume the recorded provider UUID in the verified checkout under the last verified
+tmux name. The December 8 amendment permits the last reliably observed ID as the
+restore target. This includes IDs first captured at launch or during periodic live
+observation. An unrecorded switch can reopen an earlier conversation. Conflicting
+or missing selections require inspection. Restoring a CLI never resumes a paused
+AltCLI workflow. Execution fields and executable realpath must match. A changed branch,
+checkout lifetime, occupied name or competing owner blocks the effect. A replacement
+gets a new launch marker and holds its checkout through the provider handshake.
+Timeout and mismatch preserve ownership for inspection. Existing groups follow a
+confirmed replacement for future work. Frozen runs keep their original participants.
+
+The host may remove a dead single-pane session automatically only with an independent
+execution generation that survives exit and can be checked in tmux's removal command.
+tmux 3.5a lacks a qualified witness. **Inspect, clean up and restore** binds the
+operator's acknowledgement to the displayed dead instance, preserves running intent,
+and then applies the same resume checks. A gap leaves the historical IDs available for
+explicit selection in Projects. Fresh recreation is still a separate confirmed choice.
+
+Codex and Claude can accept turns while hooks are unavailable, so the saved ID
+can lag the selection at shutdown.
+Claude's live process registry can corroborate a replacement handshake. Codex sends
+no resume callback; since December 8 the root thread that the replacement process
+holds open for writing corroborates a Codex replacement instead. A hookless
+interval or a retained registry file alone cannot establish power-loss coverage.
+Since December 9, preview, confirmation and execution each refuse a resume once the
+CLI's transcript for the selected ID is confirmed missing; an unreadable store, or a
+Claude transcript found under another project, lets the CLI decide. Neither CLI
+writes one before the conversation's first turn, so an ID observed only in the
+registry or a thread lock may have nothing to resume. A replacement whose exact pane
+exits before confirmation needs inspection, keeps ownership and retains its exit.
+A failed-fork reply to the respawn command proves the program never started. When
+tmux also verifies the marked pane is dead with process ID -1 in its own queue,
+AltCLI removes its placeholder, records the launch as failed and returns a
+replacement's claim to the verified-missing original, so
+a later recovery check may try again. Reconciling a replacement that never reached an
+observed pane also leaves the agent on its original launch, but only an explicit resume
+may follow it. Stopped intent stays final for automatic recovery. After Close agent or
+cleanup has verified the session's removal, the owner may preview and confirm resuming
+a saved conversation, which restores running intent.
+
+### December 9 amendment — managing an existing pane
+
+External agents lists live Codex and Claude panes from every directory on the configured
+tmux server. Only explicit owner confirmation admits the verified foreground instance to
+management. At a usable checkout root, confirmation also records the project and makes
+the agent eligible for workspace selection. In subdirectories and outside Git, confirmation
+provides terminal access at the observed directory. AltCLI records the exact tmux identity
+and CLI process generation. A shell may be the pane's parent. Explicit release leaves
+the external session running.
+
+For a single-pane session at a checkout root, the preview can bind one enabled agent profile that resolves
+to the running executable and has verified exact-ID resume arguments. Once the foreground
+selection and saved transcript are verified, the existing startup recovery policy may
+reopen that conversation in a newly launched session after verified absence. Other
+external panes remain available for live management.

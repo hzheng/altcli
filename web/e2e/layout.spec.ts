@@ -477,13 +477,14 @@ test('Settings shows the effective host configuration and the console preference
   const host = page.getByRole('region', { name: 'Host configuration' });
   await expect(page.getByRole('region', { name: 'Console preferences' })).toBeVisible(); await expect(host).toBeHidden();
   await subtabs.getByRole('button', { name: 'Host configuration', exact: true }).click();
-  await expect(host).toContainText('READ AT START'); await expect(host).toContainText('restart the host');
+  await expect(host.getByRole('heading', { name: 'Deployment settings' })).toBeVisible(); await expect(host).toContainText('restart the host');
   const row = (name: string) => host.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });
   await expect(row('Adapter')).toContainText('mock (simulated panes)'); await expect(row('Adapter')).toContainText('ALTCLI_ADAPTER (set)');
   await expect(row('Data store')).toContainText(/altcli-e2e-\d+-\d+\/mock/); await expect(row('Data store')).toContainText('ALTCLI_DATA_DIR (set)');
   await expect(row('tmux binary')).toContainText('ALTCLI_TMUX_BIN · default tmux from PATH');
   await expect(row('Integration branches')).toContainText(`main, master + each project's default branch`);
-  await expect(row('Stage relay')).toContainText('enabled on task branches, main and the recorded default'); await expect(row('Stage relay')).toContainText('ALTCLI_ENABLE_LEGACY_RELAY (set)');
+  await expect(host.getByLabel('Stage relay availability')).toBeChecked();
+  await expect(host.getByLabel('Automatic agent recovery')).toBeChecked();
   await expect(host).not.toContainText('a'.repeat(64)); // the token never reaches the page
   await subtabs.getByRole('button', { name: 'Console preferences', exact: true }).click();
   const preferences = page.getByRole('region', { name: 'Console preferences' });
@@ -506,6 +507,31 @@ test('Settings shows the effective host configuration and the console preference
   await expect(page.getByRole('button', { name: /^Control access/ })).toHaveCount(0);
   await sections.getByRole('button', { name: 'Console', exact: true }).click(); await showSurface(page, 'Control');
   await expect(page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeVisible(); // main's Stage relay action in the card
+});
+test('host preference changes reach a second open browser and preserve independent choices', async ({ page, browser, request, baseURL }) => {
+  const context = await browser.newContext({ baseURL });
+  try {
+    const second = await context.newPage();
+    for (const client of [page, second]) {
+      await unlock(client);
+      await client.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+      await client.getByRole('button', { name: 'Host configuration', exact: true }).click();
+    }
+    await page.getByLabel('Automatic agent recovery').uncheck();
+    await expect(second.getByLabel('Automatic agent recovery')).not.toBeChecked();
+    await second.getByLabel('Stage relay availability').uncheck();
+    await expect(page.getByLabel('Stage relay availability')).not.toBeChecked();
+    await expect(page.getByLabel('Automatic agent recovery')).not.toBeChecked();
+    const saved = await request.get('/api/v1/config', { headers });
+    expect(await saved.json()).toMatchObject({ autoRecovery: false, legacyEnabled: false });
+    expect((await request.patch('/api/v1/config', { headers, data: { setting: 'inputEnabled', enabled: true } })).status()).toBe(400);
+    expect((await request.patch('/api/v1/config', { data: { setting: 'autoRecovery', enabled: true } })).status()).toBe(401);
+  } finally {
+    await context.close();
+    for (const setting of ['autoRecovery', 'legacyEnabled']) {
+      expect((await request.patch('/api/v1/config', { headers, data: { setting, enabled: true } })).ok()).toBe(true);
+    }
+  }
 });
 test('Stay unlocked is an explicit preference: reopening skips the token, Lock forgets it, a refused token is dropped', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Stay unlocked', members: ['codex','claude'] });

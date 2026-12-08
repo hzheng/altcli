@@ -1,5 +1,9 @@
-import type { AgentType, PaneState, SessionRegistration } from "../contracts/api.ts";
+import type { AgentType, PaneIdentity, PaneState, SessionRegistration } from "../contracts/api.ts";
 import { AppError } from "./errors.ts";
+/** Pane numbers belong to one tmux server lifetime. A process respawn keeps its pane. */
+export function sameTmuxPane(a: PaneIdentity, b: PaneIdentity): boolean {
+  return a.paneId === b.paneId && a.socketPath === b.socketPath && a.serverPid === b.serverPid && a.serverStarted === b.serverStarted;
+}
 /** A suggestion for the registration form only; the human confirms. A native Claude Code binary reports its version as its name. */
 export function suggestAgentType(command: string): AgentType {
   if (command === "codex") return "codex";
@@ -55,3 +59,30 @@ export const GLOBAL_AI_MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
 export const GLOBAL_AI_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 /** Claude Code's --effort levels; Codex's are GLOBAL_AI_EFFORTS. */
 export const GLOBAL_AI_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** Exact-ID resume is qualified per provider version, wherever a recognized installation keeps that version: Claude's native
+ * versions directory, Codex's Homebrew cask or its app-server-daemon release for a target triple. */
+export function qualifiesForResume(executable: string, adapterHint: string): boolean {
+  if (adapterHint === "claude") return /\/claude\/versions\/2\.1\.337$/.test(executable);
+  if (adapterHint !== "codex") return false;
+  return /\/Caskroom\/codex\/0\.174\.0\/bin\/codex$/.test(executable) ||
+    /\/packages\/app-server-daemon\/releases\/0\.174\.0-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl))\/bin\/codex$/.test(executable);
+}
+/** The exact-ID forms have one positional slot. Accept only options whose arity is known for the qualified CLI. */
+export function resumeArguments(profile: { executable:string; adapterHint:string; args:string[] }, id:string):string[]|null {
+  if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) return null;
+  const codex=profile.adapterHint==='codex' && isDirectCodexProfile(profile);
+  const claude=profile.adapterHint==='claude' && (isDirectClaudeProfile(profile) || qualifiesForResume(profile.executable, 'claude'));
+  if (codex ? !profile.args.includes('--no-daemon') : !claude) return null;
+  const flags=new Set(codex ? ['--no-daemon','--no-alt-screen','--strict-config','--dangerously-bypass-approvals-and-sandbox'] :
+    ['--dangerously-skip-permissions','--strict-mcp-config','--verbose']);
+  const values=new Set(codex ? ['--model','-m','--sandbox','-s','--ask-for-approval','-a','--profile','-p','--config','-c','--enable','--disable'] :
+    ['--model','--effort','--permission-mode','--agent','--settings']);
+  for(let index=0;index<profile.args.length;index++){
+    const arg=profile.args[index]!;
+    if(flags.has(arg))continue;
+    if(!values.has(arg))return null;
+    const value=profile.args[++index];if(!value||value.startsWith('-'))return null;
+  }
+  return [...profile.args,...(codex?['resume',id]:['--resume',id])];
+}

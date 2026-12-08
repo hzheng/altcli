@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import type { AvailablePane, CommandInput, CommandRecord, ConsoleState, PairInput, PanePreview, RegistrationInput, RegistrationResult, RelayPair, SessionRegistration, Snapshot } from "../contracts/api.ts";
 import { AppError, messageOf } from "../core/errors.ts";
-import { assertAgentCommand, suggestAgentType } from "../core/policy.ts";
+import { assertAgentCommand, sameTmuxPane, suggestAgentType } from "../core/policy.ts";
 import { paneId as validPaneId, promptText, singleLine, slugify } from "../core/validation.ts";
 import type { TerminalAdapter } from "./adapters/terminal.ts";
 import type { Config } from "./config.ts";
@@ -28,7 +28,7 @@ export class Controller {
   async panes(sessions: SessionRegistration[]): Promise<Pick<ConsoleState, "panes" | "panesError">> {
     try {
       const panes: AvailablePane[] = (await this.adapter.listPanes()).map((pane) => ({ ...pane,
-        registeredAs: sessions.find((s) => s.identity.socketPath === pane.identity.socketPath && s.identity.paneId === pane.identity.paneId)?.id ?? null }));
+        registeredAs: sessions.find((s) => sameTmuxPane(s.identity, pane.identity))?.id ?? null }));
       return { panes, panesError: null };
     } catch (error) {
       return { panes: [], panesError: messageOf(error) };

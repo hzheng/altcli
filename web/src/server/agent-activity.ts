@@ -3,6 +3,9 @@ import { readFile, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import type { LaunchInstance } from '../contracts/launches.ts';
+import { streamKey } from './observation-spool.mjs';
 import type { SessionRegistration } from '../contracts/api.ts';
 import type { AgentActivity, HookEvent, ManagedSession } from '../contracts/workflow.ts';
 import type { TerminalAdapter } from './adapters/terminal.ts';
@@ -42,15 +45,53 @@ export class AgentActivityTracker {
   private readonly observations = new Map<string, Observation>();
   private readonly adapter: TerminalAdapter;
   private readonly currentBinding: typeof hasCurrentNativeBinding;
-  constructor(adapter: TerminalAdapter, currentBinding = hasCurrentNativeBinding) { this.adapter = adapter; this.currentBinding = currentBinding; }
-  private key(session: SessionRegistration, cliPid: string): string {
+  private readonly db?:Database.Database;
+  constructor(adapter: TerminalAdapter, currentBinding = hasCurrentNativeBinding,db?:Database.Database) {
+    this.adapter=adapter;this.currentBinding=currentBinding;this.db=db;
+  }
+  private remember(key:string,observation:Observation,spool?:HookEvent['spool']) {
+    this.restored.delete(key);this.observations.set(key,observation);
+    if(!this.db)return;
+    const [provider,socket,server,started,pane,panePid]=JSON.parse(key) as string[];
+    const owned=this.db.prepare(`SELECT i.value AS item,a.value->>'$.cliStart' AS start,a.value->>'$.pendingCliStart' AS pendingStart FROM launches b,json_each(b.value,'$.items') i JOIN agent_records a
+      ON (a.value->>'$.launchId'=i.value->>'$.id' OR a.value->>'$.pendingLaunchId'=i.value->>'$.id')
+      WHERE i.value->>'$.closed' IS NULL AND i.value->>'$.profile.adapterHint'=? AND i.value->>'$.identity.socketPath'=?
+      AND i.value->>'$.identity.serverPid'=? AND i.value->>'$.identity.serverStarted'=? AND i.value->>'$.identity.paneId'=? AND i.value->>'$.identity.panePid'=? LIMIT 1`)
+      .get(provider,socket,server,started,pane,panePid) as {item:string;start:string|null;pendingStart:string|null}|undefined;
+    if(!owned)return;
+    const item:LaunchInstance=JSON.parse(owned.item);
+    const stream=streamKey(item.id,item.identity,item.sessionId,item.windowId);
+    const cursor=stream&&this.db.prepare('SELECT seq,gap FROM hook_spool_cursors WHERE stream=?').get(stream) as {seq:number;gap:string|null}|undefined;
+    const anchor=spool??(cursor&&!cursor.gap?{key:stream,seq:cursor.seq}:null);
+    this.db.prepare('INSERT OR REPLACE INTO agent_activity(stream,value) VALUES(?,?)').run('live:'+key,JSON.stringify({
+      ...observation,provenance:observation.humanConfirmed?(backgroundAuthorization()?.decision==='policy'?'delegated':'human'):'native',cliStart:owned.pendingStart??owned.start,spool:anchor,
+    }));
+  }
+  invalidate(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType'],detail:string) {
+    const key=this.key({identity,agentType:provider},identity.panePid),prior=this.observations.get(key);
+    this.restored.delete(key);if(prior)this.observations.delete(key);this.gaps.set(key,detail);
+  }
+  private readonly restored=new Map<string,{state:AgentActivity['state'];at:string;detail:string}>();
+  restore(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType'],state:AgentActivity['state'],at:string,detail:string) {
+    this.restored.set(this.key({identity,agentType:provider},identity.panePid),{state,at,detail});
+  }
+  clearRestored(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType']) {
+    this.restored.delete(this.key({identity,agentType:provider},identity.panePid));
+  }
+  private readonly gaps=new Map<string,string>();
+  private key(session: Pick<SessionRegistration,'identity'|'agentType'>, cliPid: string): string {
     const i = session.identity;
     return JSON.stringify([session.agentType, i.socketPath, i.serverPid, i.serverStarted, i.paneId, i.panePid, cliPid]);
   }
-  read(session: ManagedSession): AgentActivity {
+  read(session: ManagedSession,display=false): AgentActivity {
     const observation = session.cliPid ? this.observations.get(this.key(session, session.cliPid)) : undefined;
+    const key=session.cliPid?this.key(session,session.cliPid):null;
+    const restored=key&&this.restored.get(key);
+    if(display&&!observation&&restored)return {agentId:session.id,state:restored.state,updatedAt:restored.at,detail:restored.detail};
+    const saved=!observation&&key&&this.db?.prepare('SELECT 1 FROM agent_activity WHERE stream=?').get('live:'+key);
+    const missing=key&&this.gaps.get(key) || (saved?'Offline hook coverage for this process is unverified. Inspect the terminal.':'No current lifecycle evidence. Inspect the terminal; missing evidence does not mean idle.');
     return { agentId: session.id, state: observation?.state ?? 'unknown', updatedAt: observation?.updatedAt ?? null,
-      detail: observation?.detail ?? 'No current lifecycle evidence. Inspect the terminal; missing evidence does not mean idle.' };
+      detail: observation?.detail ?? missing };
   }
   /** Native evidence for a Git mutation, never a display acknowledgement. The caller must also inspect all live pane
    * processes: Codex cannot report in-process background state, whereas Claude must explicitly report clear. */
@@ -64,7 +105,7 @@ export class AgentActivityTracker {
     const current = this.read(session);
     if (!session.cliPid || current.state !== 'unknown' || current.updatedAt !== expectedUpdatedAt) throw new AppError('ACTIVITY_CHANGED', 'Activity changed or the CLI is unverified. Refresh and inspect the terminal again.', 409);
     const now = new Date().toISOString();
-    this.observations.set(this.key(session, session.cliPid), { sessionId: '', sourceTurnId: null, startedAt: now,
+    this.remember(this.key(session, session.cliPid), { sessionId: '', sourceTurnId: null, startedAt: now,
       state: 'ready', updatedAt: now, detail: backgroundAuthorization()?.decision === 'policy'
         ? 'Background acknowledged readiness under your saved risk permission. This is not native process evidence; activity will update on the next turn.'
         : 'Ready confirmed by you after inspecting the terminal. Native activity will update on the next turn.', finished: false, humanConfirmed: true });
@@ -91,8 +132,8 @@ export class AgentActivityTracker {
     if (input.event === 'session_started') {
       // Startup hooks can run asynchronously. Never let a late startup overwrite a prompt or finish.
       if (prior) return;
-      this.observations.set(key, { sessionId: input.sessionId, sourceTurnId: null, startedAt: input.startedAt,
-        state: 'ready', updatedAt: new Date().toISOString(), detail: 'The CLI reported session startup. No turn has been observed for this process.', finished: false });
+      this.remember(key, { sessionId: input.sessionId, sourceTurnId: null, startedAt: input.startedAt,
+        state: 'ready', updatedAt: new Date().toISOString(), detail: 'The CLI reported session startup. No turn has been observed for this process.', finished: false },input.spool);
       return;
     }
     const matches = prior?.sessionId === input.sessionId && prior.sourceTurnId === input.sourceTurnId && prior.startedAt === input.startedAt;
@@ -103,7 +144,7 @@ export class AgentActivityTracker {
       if (matches || (prior?.sourceTurnId && input.startedAt <= prior.startedAt)) return;
       const next: Observation = { sessionId: input.sessionId, sourceTurnId: input.sourceTurnId!, startedAt: input.startedAt,
         state: 'working', updatedAt: new Date().toISOString(), detail: 'The CLI reported a turn started; no matching finish has arrived.', finished: false };
-      this.observations.set(key, next);
+      this.remember(key,next,input.spool);
       return;
     }
     // After restart, only a live finish matching the hook's current, exact native binding can
@@ -122,7 +163,7 @@ export class AgentActivityTracker {
     if (input.event === 'turn_interrupted') {
       completion.state = 'interrupted';
       completion.detail = 'The CLI reported this turn was interrupted. Work may be unfinished; background processes and relay ownership require separate reconciliation.';
-      this.observations.set(key, completion); return;
+      this.remember(key,completion,input.spool); return;
     }
     // Codex notify runs after Stop hooks and certifies the response ended. Servers/watchers can
     // outlive it indefinitely; they still gate continuation in ControlPlane/WorkflowStore.
@@ -135,6 +176,6 @@ export class AgentActivityTracker {
       ? 'The matching CLI turn finished. Background work and handoff readiness are checked separately.'
       : completion.state === 'working' ? 'Claude reported a Stop with continued or background work active.'
         : 'The matching CLI completion lacked settled-turn evidence.';
-    this.observations.set(key, completion);
+    this.remember(key,completion,input.spool);
   }
 }

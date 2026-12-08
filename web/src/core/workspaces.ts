@@ -1,12 +1,12 @@
 import type { PaneState, SessionRegistration } from "../contracts/api.ts";
 import type { DiscoveredKind, SkippedDirectory, Workspace, WorkspaceAgent, WorkspaceDiscovery, WorktreeIdentity } from "../contracts/workflow.ts";
-import { assertAgentCommand, suggestAgentType } from "./policy.ts";
+import { assertAgentCommand, sameTmuxPane, suggestAgentType } from "./policy.ts";
 /** Read-only result of inspecting one pane directory: its canonical path and Git worktree, or why it could not be inspected. */
 export type DirectoryInspection = { cwd: string; worktree: WorktreeIdentity | null; branch: string | null } | { error: string };
 const KIND_LABEL = { codex: "Codex", claude: "Claude" } as const;
 /** Classify one pane the way the registration picker does: a known coding CLI in a safe pane is eligible, nothing else is. */
 export function classifyAgent(pane: PaneState & { location: string }, sessions: SessionRegistration[]): WorkspaceAgent {
-  const registered = sessions.find((s) => s.identity.socketPath === pane.identity.socketPath && s.identity.paneId === pane.identity.paneId) ?? null;
+  const registered = sessions.find((s) => sameTmuxPane(s.identity, pane.identity)) ?? null;
   let kind: DiscoveredKind = suggestAgentType(pane.command);
   let reason: string | null = null;
   try { assertAgentCommand(pane.command); } catch { kind = "shell"; reason = `"${pane.command || "?"}" is a shell or generic interpreter, not a coding CLI.`; }
@@ -16,7 +16,7 @@ export function classifyAgent(pane: PaneState & { location: string }, sessions: 
   else if (pane.synchronized) reason = "The pane has synchronized input enabled.";
   const name = kind === "codex" || kind === "claude" ? KIND_LABEL[kind] : pane.command || "?";
   const tmuxName = kind === "codex" || kind === "claude" ? pane.location.split(":")[0] : undefined;
-  return { identity: pane.identity, location: pane.location, command: pane.command, kind, eligible: reason === null,
+  return { identity: pane.identity, location: pane.location, command: pane.command, kind, eligible: reason === null, ...(pane.dead ? {dead:true as const} : {}),
     observable: !pane.dead && (kind === 'codex' || kind === 'claude'), reason,
     label: registered?.label ?? (tmuxName || `${name} ${pane.identity.paneId}`), registeredAs: registered?.id ?? null };
 }

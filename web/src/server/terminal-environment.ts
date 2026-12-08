@@ -19,9 +19,12 @@ export function terminalRunner(config: Pick<Config, 'tmuxBin' | 'tmuxSocket'>) {
     const env = terminalEnvironment();
     const child = execFile(spawnPath(config.tmuxBin, env), [...(config.tmuxSocket ? ['-S', config.tmuxSocket] : []), ...args],
       // Next's ambient ProcessEnv requires NODE_ENV; the child deliberately omits it.
-      { shell: false, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+      { shell: false, env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
         // argv and environment can contain sensitive data. Do not expose stderr or Error.command.
-        if (error) fail(new AppError('TERMINAL_INSPECTION', 'tmux could not verify this operation. Inspect its recorded state; nothing is retried automatically.', 409));
+        if (args[0] === 'respawn-pane' && error?.code === 1 && !error.killed && !error.signal &&
+            /^respawn pane failed: fork failed: [^\r\n]+\n?$/.test(stderr))
+          fail(new AppError('TMUX_RESPAWN_FORK_FAILED', 'tmux could not fork the requested program.', 409));
+        else if (error) fail(new AppError('TERMINAL_INSPECTION', 'tmux could not verify this operation. Inspect its recorded state; nothing is retried automatically.', 409));
         else done(stdout);
       });
     child.stdin?.on('error', () => {}); // The exit callback reports a closed pipe as an uncertain operation.

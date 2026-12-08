@@ -2,12 +2,13 @@ import Database from "better-sqlite3";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentId, CommandRecord, RelayPair, Reservation, SessionRegistration, TurnEvent } from "../contracts/api.ts";
+import type { AgentId, CommandRecord, HostPreferences, HostPreferenceUpdate, RelayPair, Reservation, SessionRegistration, TurnEvent } from "../contracts/api.ts";
 import { AppError } from "../core/errors.ts";
-import { sameRequest, suggestAgentType } from "../core/policy.ts";
+import { sameRequest, sameTmuxPane, suggestAgentType } from "../core/policy.ts";
 import type { Group } from "../contracts/implementation.ts";
 import type { WorktreeIdentity } from "../contracts/workflow.ts";
 import type { CollaborationPreferences, ManagedWorkspace, ProjectRecord, TaskFinish, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreeRemoval, WorktreeRename, WorktreeUpdate } from '../contracts/projects.ts';
+import { migrateAgents } from './agent-records.ts';
 import { planRegistry, REGISTRY_SCHEMA, STORE_SCHEMA, settlementBlockers, upgradeBlocked } from './upgrade.ts';
 export { STORE_SCHEMA } from './upgrade.ts';
 export class Store {
@@ -33,6 +34,8 @@ export class Store {
       chmodSync(backup, 0o600);
     }
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("synchronous = FULL");
+    this.db.pragma("fullfsync = ON");
     this.db.transaction(() => {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -46,10 +49,16 @@ export class Store {
         CREATE TABLE IF NOT EXISTS terminal_decisions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS launch_profiles (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS launches (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS directory_adoptions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS launch_reservations (index_path TEXT PRIMARY KEY, launch_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS agent_records (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS recovery_attempts (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, predecessor_launch_id TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(agent_id, predecessor_launch_id));
+        CREATE TABLE IF NOT EXISTS hook_spool_cursors (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL, gap TEXT);
+        CREATE TABLE IF NOT EXISTS agent_activity (stream TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS checkpoint_decisions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS host_preferences (id INTEGER PRIMARY KEY CHECK(id=1), auto_recovery INTEGER NOT NULL, stage_relay INTEGER NOT NULL);
         -- Additive: defaults for a project's next runs; older binaries ignore it, so the schema version is unchanged.
         CREATE TABLE IF NOT EXISTS collaboration_preferences (project_id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS worktree_creations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL);
@@ -105,6 +114,7 @@ export class Store {
       if (version < 21) for (const row of this.db.prepare('SELECT id,value FROM keyboard_sessions').all() as { id: string; value: string }[]) {
         this.db.prepare('UPDATE keyboard_sessions SET value=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(row.value), scope: null }), row.id);
       }
+      if (version < 25) migrateAgents(this.db);
       this.db.exec(`PRAGMA user_version = ${STORE_SCHEMA}`);
     })();
   }
@@ -127,6 +137,16 @@ export class Store {
   }
   saveProject(project: ProjectRecord): void {
     this.db.prepare('INSERT INTO projects(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(project.id, JSON.stringify(project));
+  }
+  initializeHostPreferences(defaults: HostPreferences): HostPreferences {
+    this.db.prepare('INSERT OR IGNORE INTO host_preferences(id,auto_recovery,stage_relay) VALUES(1,?,?)')
+      .run(Number(defaults.autoRecovery), Number(defaults.legacyEnabled));
+    const row = this.db.prepare('SELECT auto_recovery, stage_relay FROM host_preferences WHERE id=1').get() as { auto_recovery: number; stage_relay: number };
+    return { autoRecovery: Boolean(row.auto_recovery), legacyEnabled: Boolean(row.stage_relay) };
+  }
+  saveHostPreference({ setting, enabled }: HostPreferenceUpdate): void {
+    const sql = setting === 'autoRecovery' ? 'UPDATE host_preferences SET auto_recovery=? WHERE id=1' : 'UPDATE host_preferences SET stage_relay=? WHERE id=1';
+    this.db.prepare(sql).run(Number(enabled));
   }
   collaborationPreferences(projectId: string): CollaborationPreferences | undefined {
     const row = this.db.prepare('SELECT value FROM collaboration_preferences WHERE project_id=?').get(projectId) as { value: string } | undefined;
@@ -255,8 +275,7 @@ export class Store {
       if (previous) this.assertNoTurn(previous.repository, "changing registrations");
       this.assertNoTurn(session.repository, "changing registrations");
       // A restarted tmux server reuses pane numbers. Retired launches retain their registrations for history.
-      const duplicate = this.sessions().find((s) => s.id !== session.id && s.identity.socketPath === session.identity.socketPath &&
-        s.identity.serverPid === session.identity.serverPid && s.identity.serverStarted === session.identity.serverStarted && s.identity.paneId === session.identity.paneId);
+      const duplicate = this.sessions().find((s) => s.id !== session.id && sameTmuxPane(s.identity, session.identity));
       if (duplicate) throw new AppError("DUPLICATE_PANE", `This pane is already registered as "${duplicate.label}".`, 409);
       const pair = previous && previous.repository !== session.repository ? this.pairs().find((p) => p.sessions.includes(session.id)) : undefined;
       if (previous && previous.repository !== session.repository && this.groups().some((g) => g.members.includes(session.id))) throw new AppError('IN_GROUP', 'Remove this agent from its group before moving repositories.', 409);

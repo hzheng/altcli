@@ -128,6 +128,8 @@ export interface Snapshot {
   capturedAt: string;
   status: "available" | "unavailable";
   error?: string;
+  /** Managed launch to inspect when this exact registration cannot be captured. */
+  launch?: { projectId: string; worktreeId: string; launchId: string };
 }
 export interface CommandInput {
   requestId: string;
@@ -170,14 +172,18 @@ export interface ConsoleState {
   serverTime: string;
 }
 export interface ApiError { error: { code: string; message: string } }
-/** The host's effective global configuration as read at startup. Read-only; the access token is never included. */
-export interface HostConfig {
+/** Host-wide choices saved in SQLite and applied to future recovery checks and Stage relay starts. */
+export interface HostPreferences {
+  autoRecovery: boolean;
+  legacyEnabled: boolean;
+}
+export interface HostPreferenceUpdate { setting: keyof HostPreferences; enabled: boolean }
+/** Effective preferences and read-only deployment settings. The access token is never included. */
+export interface HostConfig extends HostPreferences {
   terminalEnabled?: boolean;
   launchEnabled?: boolean;
   mode: AdapterMode;
   inputEnabled: boolean;
-  /** Whether the deprecated staging relay may be shown as a console preference. */
-  legacyEnabled: boolean;
   /** Controller data (SQLite store, journal, plans, assignments); the adapter mode is appended to the configured base. */
   dataDir: string;
   /** Where task worktrees are created by default. */
@@ -193,6 +199,6 @@ export interface HostConfig {
   codexHome: string;
   /** The host user's home directory; the console shows paths under it with a leading ~. */
   homeDir: string;
-  /** The environment variables that were set when the host started; a setting not listed here uses its default. */
+  /** Deployment environment variables set when the host started. */
   environment: string[];
 }

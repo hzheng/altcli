@@ -156,7 +156,22 @@ details.advanced[open] summary { margin-bottom:12px; }
 /* Launch controls, forms and status belong inside the Agents tab. */
 .workspace-detail .launch-agents { display:flex; flex-direction:column; align-items:flex-start; gap:12px; padding:0; margin-bottom:14px; }
 .workspace-detail .launch-agents > :not(button) { width:100%; min-width:0; }
+.directory-agent-list { list-style:none; padding:0; margin:0; }
+.directory-agent-list > li { border:0; border-radius:0; background:transparent; }
+.directory-agent-list > li + li { border-top:1px solid var(--line); }
+.directory-agent-row { display:flex; align-items:center; gap:8px; padding:3px 0; min-width:0; font-size:12px; white-space:nowrap; }
+.directory-agent-info, .directory-agent-reason { overflow:hidden; text-overflow:ellipsis; }
+.directory-agent-info { flex:1; min-width:0; }
+.directory-agent-reason { max-width:40%; }
+.directory-agent-row > button { flex:none; padding:3px 8px; }
 .worktree-agent-status > h3 { margin:0 0 8px; font-size:12px; color:var(--muted); }
+.launch-card { padding:9px 14px; margin-bottom:10px; border:1px solid var(--line); border-radius:9px; background:var(--panel); font-size:12px; }
+.launch-card.needs-attention { border-color:#5a4c31; background:#28251d; }
+.launch-card > .badge { margin-left:8px; }
+.launch-history { color:var(--muted); font-size:12px; }
+.launch-card .launch-history { margin-top:8px; }
+.worktree-cards .launch-history > summary { list-style:revert; }
+.worktree-cards .launch-history > summary::-webkit-details-marker { display:revert; }
 .create-worktree { margin-top:20px; }
 .worktrees-heading { flex-wrap:wrap; }
 .worktrees-heading > div:first-child { margin-right:auto; }
@@ -408,6 +423,10 @@ footer { display:flex; justify-content:space-between; color:#82979d; font-size:1
 .launch-actions button { margin-left:0; }
 .launch-actions > button { padding:7px 10px; }
 .launch-actions > section, .launch-actions > p { flex-basis:100%; min-width:0; order:1; }
+.dead-session-dialog { position:fixed; inset:0; margin:auto; width:min(30rem, calc(100% - 2rem)); max-height:85vh; overflow:auto; padding:18px; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); }
+.dead-session-dialog::backdrop { background:rgb(0 0 0 / 60%); }
+.dead-session-dialog p, .dead-session-dialog label { margin:10px 0; }
+.dead-session-dialog .row-tools { flex-wrap:wrap; }
 .launch-agent { display:flex; align-items:flex-end; gap:8px; margin:8px 0; }
 .launch-agent label { flex:1; min-width:0; margin:0; }
 .launch-agent button { flex-shrink:0; padding:10px; }

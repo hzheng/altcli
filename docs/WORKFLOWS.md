@@ -440,7 +440,8 @@ Uncertain launches are inspected, never automatically retried or removed. See
 
 **Finish branch…** on a linked task worktree closes the sessions AltCLI launched there without
 terminal commands. Its preview lists every pane with activity and processes, other panes you
-must close yourself, and the branch's Git facts (integration proven by ancestry or an exact
+must close yourself, recorded agents whose sessions are verifiably gone (confirming stops their
+startup recovery, even when nothing needs closing), and the branch's Git facts (integration proven by ancestry or an exact
 squash patch, not by tip difference). Choose to close only, to remove the worktree afterwards
 (proven integration and clean; branch kept) or to discard it (branch deleted, name typed later).
 Busy sessions need **Stop these sessions anyway**. Survivors or an unverified close keep the
@@ -493,3 +494,10 @@ are distinct. Model/login/quota failure must leave ordinary terminals, docs and
 deterministic recovery usable. The [roadmap](../ROADMAP.md#proposed-app-wide-assistance-and-completion-work)
 and [open choices](OPEN-DECISIONS.md#proposed-app-wide-assistance-and-completion-choices)
 describe dependencies; these are not instructions for controls that exist today.
+
+Startup recovery inspects agent conversations independently of workflow ownership.
+Paused runs, uncertain deliveries, possible background work, keyboard holds and Finish
+operations retain their gates. A recovered session receives no task prompt. Projects
+shows a pending replacement until its provider confirms the exact conversation or
+the operator reconciles it. A restored activity display cannot authorize Git or
+advance a run.

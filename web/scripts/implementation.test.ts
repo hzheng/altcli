@@ -13,6 +13,7 @@ import { loadConfig } from '../src/server/config.ts';
 import { resolveWorktree } from '../src/server/worktree.ts';
 import { archiveCommit, assertWorktreeInput, branchState, taskBaseline } from '../src/server/commit-handoff.ts';
 import { WorkflowStore } from '../src/server/workflow-store.ts';
+import { withBackgroundAuthorization } from '../src/server/background/action-context.ts';
 import { parseGroup, parseImplementation, parseStandalone, parseReviewPreview } from '../src/core/implementation-validation.ts';
 import { parseActivityReset, parseHook, parseRunAction } from '../src/core/workflow-validation.ts';
 import { assertIdentity } from '../src/core/policy.ts';
@@ -554,11 +555,56 @@ test('Stage relay is enabled unless the host explicitly sets false; an existing 
   assert.equal(loadConfig({ ALTCLI_TOKEN: 'a'.repeat(64), ALTCLI_ENABLE_LEGACY_RELAY: 'false' }).legacyEnabled, false);
   assert.equal((await plane.state()).legacyEnabled, true);
   git('switch', 'main'); const input = stageStart(); const record = await plane.submit(input);
-  plane.config.legacyEnabled = false;
-  await assert.rejects(plane.submit(stageStart({ agentId: 'claude' })), /Stage relay is disabled on this host \(ALTCLI_ENABLE_LEGACY_RELAY=false\)/);
+  plane.setHostPreference({ setting: 'legacyEnabled', enabled: false });
+  await assert.rejects(plane.submit(stageStart({ agentId: 'claude' })), /Stage relay is disabled in Settings/);
   assert.equal((await plane.submit(input)).id, record.id); assert.equal(sent.length, 1);
   assert.equal((await plane.state()).legacyEnabled, false);
   assert.throws(() => parseImplementation({ ...request(), unexpected: true }), /Unknown implementation field/);
+});
+test('disabling Stage relay during preflight prevents a fresh run from claiming the checkout', async () => {
+  const input = stageStart();
+  const discover = plane.workspaces.bind(plane);
+  plane.workspaces = async () => {
+    const result = await discover();
+    plane.setHostPreference({ setting: 'legacyEnabled', enabled: false });
+    return result;
+  };
+  await assert.rejects(plane.submit(input), /Stage relay is disabled/);
+  assert.equal(plane.workflow.execution(input.requestId), undefined);
+  assert.equal(sent.length, 0);
+});
+test('host preferences import both legacy opt-outs once and persist independent edits across restart', () => {
+  assert.equal(plane.hostConfig().autoRecovery, true);
+  assert.equal(plane.hostConfig().legacyEnabled, true);
+  const env = {
+    ALTCLI_TOKEN: 'a'.repeat(64), ALTCLI_ADAPTER: 'mock', ALTCLI_DATA_DIR: join(directory, 'older-store'),
+    ALTCLI_ENABLE_AUTO_RECOVERY: 'false', ALTCLI_ENABLE_LEGACY_RELAY: 'false',
+  };
+  const dataDir = loadConfig(env).dataDir;
+  let db = new Store(dataDir);
+  db.db.exec('DROP TABLE host_preferences; PRAGMA user_version=25');
+  db.close();
+  db = new Store(dataDir);
+  try {
+    const upgraded = new ControlPlane(new Controller(loadConfig(env), db, adapter));
+    assert.equal(upgraded.hostConfig().legacyEnabled, false);
+    assert.equal(upgraded.launches.config.autoRecovery, false);
+    const changed = upgraded.setHostPreference({ setting: 'autoRecovery', enabled: true });
+    assert.equal(changed.autoRecovery, true); assert.equal(changed.legacyEnabled, false);
+    assert.equal(upgraded.launches.config.autoRecovery, true);
+    const grant = { actionId: randomUUID(), decision: 'policy' as const, policyRevision: 1, at: new Date().toISOString() };
+    assert.throws(() => withBackgroundAuthorization(grant, () => upgraded.setHostPreference({ setting: 'legacyEnabled', enabled: true })), /Only the owner/);
+    for (const invalid of [{ setting: 'inputEnabled', enabled: true }, { setting: 'legacyEnabled', enabled: 'false' },
+      { setting: 'autoRecovery', enabled: false, dataDir: '/other' }]) assert.throws(() => upgraded.setHostPreference(invalid), /host preference/);
+  } finally { db.close(); }
+  db = new Store(dataDir);
+  try {
+    const restarted = new ControlPlane(new Controller(loadConfig({ ...env, ALTCLI_ENABLE_LEGACY_RELAY: 'true', ALTCLI_ENABLE_INPUT: 'false' }), db, adapter));
+    assert.equal(restarted.launches.config.autoRecovery, true);
+    assert.equal(restarted.hostConfig().legacyEnabled, false);
+    assert.throws(() => restarted.setHostPreference({ setting: 'legacyEnabled', enabled: true }), /host has disabled/);
+    assert.equal(restarted.hostConfig().legacyEnabled, false);
+  } finally { db.close(); }
 });
 test('two peers can stage an uncommitted task patch and start a separate commit relay on the same branch', async () => {
   const stage = stageStart({ autoContinue: true });
@@ -566,6 +612,7 @@ test('two peers can stage an uncommitted task patch and start a separate commit 
   writeFileSync(file, 'incoming patch\n');
   await plane.submit(stage);
   assert.match(sent[0]!, /^relay/);
+  plane.setHostPreference({ setting: 'legacyEnabled', enabled: false });
   assert.deepEqual(run(stage.requestId).stage, stage.stage);
   // Simulate the reviewer's staging and improvement in the disposable checkout.
   git('add', 'app.txt'); appendFileSync(file, 'reviewer improvement\n');

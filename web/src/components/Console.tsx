@@ -1,7 +1,7 @@
 'use client';
 import { BlockedHandoff } from './BlockedHandoff';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { CommandRecord, HostConfig, SessionRegistration } from '../contracts/api';
+import type { CommandRecord, HostConfig, HostPreferenceUpdate, SessionRegistration } from '../contracts/api';
 import type { HistoryExport, ManagedSession, RelayRun, Workspace, WorkspaceDiscovery, WorkspaceResetResult, WorkflowState } from '../contracts/workflow';
 import type { CollaborationPreferences, PhasePreferences, ProjectWorktree } from '../contracts/projects';
 import { TERMINAL_LIMITS } from '../contracts/terminals';
@@ -71,7 +71,7 @@ function statusOf(agent: SessionRegistration, run: RelayRun | undefined, state: 
     return { badge: activity.state, detail: activity.detail, when: activity.updatedAt };
   }
   if (controller.badge === 'unknown' && activity?.state === 'unknown' && state.instances.find((i) => i.agentId === agent.id)?.status === 'current') {
-    return { ...controller, detail: `A backend restart can clear activity evidence. Inspect this terminal before using Reset status. ${controller.detail}` };
+    return { ...controller, detail: `${activity.detail} Inspect this terminal before using Reset status.` };
   }
   return controller;
 }
@@ -180,8 +180,10 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [consent, setConsent] = useState('');
   const [recheckRevision, setRecheckRevision] = useState(0); const [viewEpoch, setViewEpoch] = useState(0);
   const [historyOrder, setHistoryOrder] = useState<'desc' | 'asc'>('desc');
-  // The host's effective configuration, read once per unlock for the Settings tab.
+  // Deployment values are read once per unlock. The state poll keeps both host preferences current across browsers.
   const [config, setConfig] = useState<HostConfig | null>(null); const [configError, setConfigError] = useState('');
+  const [savingPreference, setSavingPreference] = useState<HostPreferenceUpdate | null>(null);
+  const [preferenceError, setPreferenceError] = useState('');
   const submission = useRef(false); const generation = useRef(0); const readNumber = useRef(0); const discoveryRead = useRef(0);
   const scrolls = useRef<Partial<Record<Tab, number>>>({});
   useEffect(() => { try { if (localStorage.getItem(LAYOUT) === 'focus') setLayout('focus'); if (localStorage.getItem(CONTROL_PLACEMENT) === 'side') setControlPlacement('side');
@@ -227,6 +229,21 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       .catch((caught) => { if (!abort.signal.aborted && version === generation.current) setConfigError(caught instanceof Error ? caught.message : 'Could not read the host configuration.'); });
     return () => abort.abort();
   }, [token]);
+  async function saveHostPreference(change: HostPreferenceUpdate) {
+    const version = generation.current;
+    setSavingPreference(change); setPreferenceError('');
+    try {
+      const saved = await api<HostConfig>(token, 'config', { method: 'PATCH', body: change });
+      if (generation.current !== version) return;
+      setConfig(saved);
+      ++readNumber.current;
+      setState(previous => previous && { ...previous, autoRecovery: saved.autoRecovery, legacyEnabled: saved.legacyEnabled });
+    } catch (caught) {
+      if (generation.current === version) setPreferenceError(caught instanceof Error ? caught.message : 'Could not save the host preference.');
+    } finally {
+      if (generation.current === version) setSavingPreference(null);
+    }
+  }
   // First view: the console when agents are already named, otherwise setup. Later switches are the user's.
   useEffect(() => { if (state && tab === null) setTab(initialTab ?? (state.sessions.length ? 'console' : 'workspaces')); }, [state, tab, initialTab]);
   // Agents opens on the kind chosen earlier on this page; each kind keeps its own section. Helper opens on Chat.
@@ -239,7 +256,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [globalOpened, setGlobalOpened] = useState(false);
   useEffect(() => { if (tab === 'agents' && agentKind === 'helper' && helperSection !== 'guide') setGlobalOpened(true); }, [tab, agentKind, helperSection]);
   // A launch item opens its worktree's card in Projects; the nonce lets the same card be revealed again.
-  const [reveal, setReveal] = useState<{ projectId: string; worktreeId: string; nonce: number } | null>(null);
+  const [reveal, setReveal] = useState<{ projectId: string; worktreeId: string; launchId: string; nonce: number } | null>(null);
   // Both sections stay mounted; each keeps its own page scroll across switches.
   useEffect(() => { if (tab) window.scrollTo(0, scrolls.current[tab] ?? 0); }, [tab]);
   const showTab = (next: Tab) => { if (tab) scrolls.current[tab] = window.scrollY; setTab(next); };
@@ -250,7 +267,9 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     ?? state?.manualSessions?.find(m => m.scope)?.scope?.root;
   useEffect(() => { if (!workspace && !firstCheckout && initialCheckout) setFirstCheckout(initialCheckout); }, [workspace, firstCheckout, initialCheckout, setFirstCheckout]);
   const project = workspace?.root ?? firstCheckout ?? initialCheckout;
+  const liveLaunchIds = new Set(state?.liveLaunchSessionIds);
   const projectSessions = sessions.filter((s) => s.repository === project);
+  const checkoutAgents = projectSessions.filter(s => liveLaunchIds.has(s.id));
   const card = discovery?.workspaces.find((w) => workspace ? workspaceKey(w) === workspace.key : w.worktree.root === project);
   // Older preferences have only a path, which may already have been discarded. The retained operation still identifies its project.
   const previousProjects = discovery?.projects?.filter(p => [...(p.removals ?? []), ...(p.discards ?? [])].some(op => op.input.worktree.root === project)) ?? [];
@@ -265,7 +284,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const selectedTree = selectedProject?.worktrees.find((w) => w.path === project);
   const missingTree = !!selectedProject && !selectedProject.error && !selectedTree && !discoveryError && !discovery?.error;
   // One worktree selector: each project's worktrees under its name, main checkout first. A worktree without agents stays selectable.
-  const agentRoots = new Set((discovery?.workspaces ?? []).filter((w) => w.agents.some((a) => a.eligible || a.observable)).map((w) => w.worktree.root));
+  const agentRoots = new Set((discovery?.workspaces ?? []).filter((w) => w.agents.some((a) => !a.external && (a.eligible || a.observable))).map((w) => w.worktree.root));
   const treeGroups = (discovery?.projects ?? []).map((p) => ({ project: p, trees: [...p.worktrees].sort((a, b) => Number(b.main) - Number(a.main)) }));
   const treeLabel = (tree: ProjectWorktree) => `${tree.branch ?? `detached · ${nameOf(tree.path)}`}${tree.main ? ' · main checkout' : ''}${agentRoots.has(tree.path) ? '' : ' — no agents'}`;
   const setupHolds = worktreeHolds(discovery?.projects ?? []);
@@ -441,6 +460,11 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     setPanel(next);
   }
   function openAgentDetails(agentId: string, trigger: HTMLElement) {
+    if (!liveLaunchIds.has(agentId)) {
+      const agent = projectSessions.find(s => s.id === agentId);
+      if (agent) setMessage([agent.label, statuses.get(agentId)?.detail, outcomes.get(agentId)?.reason].filter(Boolean).join(' · '));
+      return;
+    }
     agentDetailTrigger.current = trigger;
     choosePanel('agents');
     requestAnimationFrame(() => document.getElementById(`agent-detail-${agentId}`)?.focus());
@@ -464,9 +488,9 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     });
   };
   const closeAccess = () => {
-    choosePanel(null);
+    const trigger = accessTrigger.current;
+    choosePanel(trigger?.closest('#checkout-agents') ? 'agents' : null);
     requestAnimationFrame(() => {
-      const trigger = accessTrigger.current;
       (trigger?.getClientRects().length ? trigger : accessEntry.current)?.focus();
     });
   };
@@ -534,7 +558,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     void api(token, 'terminals/revoke', {body:{clientInstanceId}}).catch(() => {});
     try { localStorage.removeItem(SAVED_TOKEN); } catch { /* preference only */ }
     generation.current++; readNumber.current++; discoveryRead.current++; setToken(''); setDraftToken(''); setState(null); setDiscovery(null); setTab(null); setGlobalOpened(false); setReveal(null); setReady(false);
-    setMessage(''); setError(''); setDiscoveryError(''); setUnknownRequest(null); setResetFor(null); setConsent(''); setConfig(null); setConfigError('');
+    setMessage(''); setError(''); setDiscoveryError(''); setUnknownRequest(null); setResetFor(null); setConsent(''); setConfig(null); setConfigError(''); setSavingPreference(null); setPreferenceError('');
     setSavedPreferences(null); setPendingPreferences(null); preferenceChain.current = Promise.resolve(null);
     // Lock forgets drafts and form state, including image previews; server-owned runs and any image already in use continue.
     setMemory(new Map()); scrolls.current = {}; revokePreviews(); abortUploads();
@@ -698,7 +722,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   /** Opens the existing surface an attention item names. View state only: it sends, approves, resumes and reconciles nothing. */
   const openDestination = (destination: AttentionDestination) => {
     if (destination.surface === 'helper-session') { setAgentKind('helper'); setHelperSection('session'); showTab('agents'); return; }
-    if (destination.surface === 'launch') { setReveal({ projectId: destination.projectId, worktreeId: destination.worktreeId, nonce: Date.now() }); showTab('workspaces'); return; }
+    if (destination.surface === 'launch') { setReveal({ ...destination, nonce: Date.now() }); showTab('workspaces'); return; }
     openWorktreeAccess(destination.repository);
   };
   /** Shows a worktree's Control access, where its manual input is released and reconciled. View state only. */
@@ -753,7 +777,8 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     return <>{status.detail} {activity?.detail && !status.detail.includes(activity.detail) && <>{activity.detail} </>}{owner ? `Controller ${owner.status}${owner.status === 'paused' ? ' but still holds this agent’s turns' : ''}.` : 'Not driven by the controller.'}
       {outcome?.outcome && <p className={`outcome ${outcome.outcome}`}>{outcome.outcome} · {outcome.reason}</p>}
       {execution && <span className="badge">{execution.status.toUpperCase()}</span>}
-      {canResetStatus(agent) && <div className="muted">Reset status in Control access.</div>}</>;
+      {canResetStatus(agent) && <div><button type="button" className="inline-link" aria-controls="control-access"
+        onClick={e => openAccess(`mark-ready-${agent.id}`, ws, e.currentTarget)}>Reset status in Control access…</button></div>}</>;
   }
   const renderItem = (item: typeof access.items[number]) => <li key={item.id} id={`access-item-${item.id}`} tabIndex={-1}>
     <span className="badge">{item.scope === 'server' ? 'Server-wide' : 'This checkout'}</span> {item.text}
@@ -782,7 +807,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
             <button type="button" className={taskStage ? 'selected' : 'quiet'} aria-pressed={taskStage} onClick={() => setTaskStage(true)}>Stage relay</button>
           </div>}
           {stageEligible && !stageAvailable && !!members.length && (git?.integration || members.length === 2) && <p className="fine">{!state.legacyEnabled
-            ? <>Stage relay is disabled on this host (<span className="mono">ALTCLI_ENABLE_LEGACY_RELAY=false</span>). Remove that line or set it to true, then restart the host.</>
+            ? 'Stage relay is disabled on this host. Enable it in Settings → Host configuration.'
             : pair?.sessions.length === 2 ? <>Choose Peer relay in Settings to use Stage relay.</>
             : <>Stage relay on <span className="mono">{git?.branch}</span> needs a two-member group. Select two agents in Projects.</>}</p>}
       </>}
@@ -848,7 +873,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     {state && <>
     <div className="section-panel" hidden={tab !== 'workspaces'}>
       {feedback}
-      <Workspaces token={token} disabled={busy} discovery={discovery} discoveryError={discoveryError} onRecheck={() => recheck()}
+      <Workspaces token={token} manualSessions={state.manualSessions ?? []} tmuxHost={state.mode==='tmux'} clientInstanceId={clientInstanceId} terminalEnabled={!!config?.terminalEnabled} disabled={busy} discovery={discovery} discoveryError={discoveryError} onRecheck={() => recheck()}
         inputEnabled={state.inputEnabled} runs={state.runs} selectedRoot={project ?? null} onSelectWorktree={chooseWorktree}
         launchEnabled={config?.launchEnabled === true} overrideFor={worktreeOverride} sessions={sessions} pairs={groups} lockedRepositories={[...setupHolds.map((hold) => hold.root), ...state.runs.filter((run) => ['running','waiting','paused'].includes(run.status)).map((run) => run.repository)]}
         onSelectWorkspace={chooseWorkspace} viewEpoch={viewEpoch} reveal={reveal}
@@ -875,7 +900,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
             onClick={e => toggleAccess(e.currentTarget)}>{access.attention && <span aria-hidden="true">⚠ </span>}Control access · {access.summary}{access.attention && <span className="sr-only"> (action needed)</span>}</button>}
         </span>
         {runStatusBar}
-        {(projectSessions.length > 0 || ownedRun) && <RunSettingsRow settings={settings} notice={settingsNotice} owned={!!ownedRun} agentCount={projectSessions.length}
+        {(projectSessions.length > 0 || ownedRun) && <RunSettingsRow settings={settings} notice={settingsNotice} owned={!!ownedRun} agentCount={checkoutAgents.length}
           agentsOpen={agentsOpen} settingsOpen={panel === 'settings'} onSettingsToggle={() => choosePanel(panel === 'settings' ? null : 'settings')}
           onAgentsToggle={() => { agentDetailTrigger.current = null; if (agentsOpen) closeAgents(); else choosePanel('agents'); }}
           onProjects={() => showTab('workspaces')} onPhase={setPhase}>
@@ -931,7 +956,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         {!owned.length && unknownActivity.map((s) => { const block = resetStatusReason(s);
           return <div key={s.id} className="pane-buttons access-agent" role="group" aria-label={`Status of ${s.label}`}>
             {visible.some((v) => v.id === s.id) && <button type="button" className="quiet" onClick={() => showAgentTerminal(s.id)}>Show {s.label} terminal</button>}
-            <button type="button" disabled={!!block} title={block || `Once ${s.label}'s terminal shows an empty prompt with no background writers. This does not restart the CLI or certify a turn.`} onClick={() => void markReady(s)}>Mark {s.label} Ready</button>
+            <button type="button" id={`access-item-mark-ready-${s.id}`} disabled={!!block} title={block || `Once ${s.label}'s terminal shows an empty prompt with no background writers. This does not restart the CLI or certify a turn.`} onClick={() => void markReady(s)}>Mark {s.label} Ready</button>
             {block && <span className="reset-reason">{block}</span>}</div>; })}
         {!!resetAgents.length && <div className="access-item" role="group" aria-label="Workspace reset">
           <div className="pane-buttons"><button type="button" className="quiet" disabled={busy || checking} onClick={recheckNow}>{checking ? 'Checking…' : 'Recheck agents'}</button>
@@ -962,23 +987,23 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       </>}
       {feedback}
       {!projectSessions.length && <section className="panel empty-console"><h2>No eligible agents here yet</h2>
-        <p className="muted">{missingTree ? <>This worktree is no longer available. Choose another worktree in {selectedProject.name}.</> : selectedProject?.error ?? selectedTree?.error ?? card?.agents.find((agent) => agent.reason && (agent.kind === 'codex' || agent.kind === 'claude'))?.reason ?? (project ? <>Start coding CLIs in <span className="mono" title={project}>{tilde(project)}</span>, then Recheck in Projects. Collaborators need the same directory. No registration is needed.</> : 'Choose a project and worktree with running coding agents. Nothing is sent until you explicitly start work.')}</p>
+        <p className="muted">{missingTree ? <>This worktree is no longer available. Choose another worktree in {selectedProject.name}.</> : selectedProject?.error ?? selectedTree?.error ?? card?.agents.find((agent) => !agent.external && agent.reason && (agent.kind === 'codex' || agent.kind === 'claude'))?.reason ?? (project ? <>Start coding CLIs in <span className="mono" title={project}>{tilde(project)}</span>, then Recheck in Projects and choose Add agent… under External agents.</> : 'Choose a project and worktree with running coding agents. Nothing is sent until you explicitly start work.')}</p>
         <button type="button" className="primary" onClick={() => showTab('workspaces')}>Open Projects</button></section>}
         <RunSettingsEditor open={panel === 'settings'} groupName={pair?.name} settings={settings} git={git} members={members} sessions={sessions} displayed={current?.id} disabled={busy || !!sharedReason} notice={settingsNotice} projectName={selectedProject?.name} />
         {ownedRun && <div id="run-panel" ref={runPanel} className="panel run-panel" hidden={!runOpen}>{runCards}</div>}
         {/* The selected checkout's agents, the same checkout the Console shows. Each control exists once: status resets are confirmed in Control access. */}
         <section id="checkout-agents" className="panel status" aria-labelledby="agents-heading" hidden={!agentsOpen}>
           <div className="section-heading"><h2 id="agents-heading">Agents in this checkout</h2>
-            <span className="muted">{project ? <span className="mono" title={project}>{tilde(project)}</span> : 'No checkout selected'} · {projectSessions.length}</span><button className="quiet" onClick={closeAgents}>Close</button></div>
-          {pair && <p className="fine">Group {pair.name} · {members.map(id => sessions.find(agent => agent.id === id)?.label ?? id).join(' ⇄ ')}</p>}
-          {projectSessions.length ? <div className="table-scroll"><table><thead><tr><th>Agent</th><th>State</th><th>Detail</th><th>When</th></tr></thead>
-            <tbody>{projectSessions.map((s) => { const status = statuses.get(s.id)!;
+            <span className="muted">{project ? <span className="mono" title={project}>{tilde(project)}</span> : 'No checkout selected'} · {checkoutAgents.length}</span><button className="quiet" onClick={closeAgents}>Close</button></div>
+          {pair && members.every(id => liveLaunchIds.has(id)) && <p className="fine">Group {pair.name} · {members.map(id => sessions.find(agent => agent.id === id)?.label ?? id).join(' ⇄ ')}</p>}
+          {checkoutAgents.length ? <div className="table-scroll"><table><thead><tr><th>Agent</th><th>State</th><th>Detail</th><th>When</th></tr></thead>
+            <tbody>{checkoutAgents.map((s) => { const status = statuses.get(s.id)!;
               const observedAt = state.activities?.find(activity => activity.agentId === s.id)?.updatedAt ?? status.when;
               return <tr key={s.id} id={`agent-detail-${s.id}`} tabIndex={-1}><td>{s.label} <small className="mono muted">{s.agentType} · {locationOf(s)} {s.identity.paneId}</small>
                 {!members.includes(s.id) && <> · not in group <button className="inline-link" onClick={() => showTab('workspaces')}>Projects</button></>}</td>
                 <td><span className="state"><Icon badge={status.badge} />{badgeText(status.badge)}</span></td>
                 <td className="command-text">{activityDetails(s)}</td><td className="mono muted">{observedAt ? timeOf(observedAt) : ''}</td></tr>; })}</tbody></table></div>
-            : <p className="muted">No eligible agents in this checkout yet. Coding CLIs running in its directory appear here after a Recheck.</p>}
+            : <p className="muted">No live AltCLI-launched agents found in this checkout.</p>}
         </section>
       {!!projectSessions.length && <>
         <details className="notice checkout-disclosure history" open={historyOpen} onToggle={(e) => setHistoryOpen(e.currentTarget.open)}>
@@ -1031,15 +1056,24 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
             if (displayed !== s.id) select(s.id);
             setAgentControl(s.id, next);
           }} />;
-          const output = <Output label={`${s.label} output`} memoryKey={`scroll:${ws}:${s.id}`}
-            text={(snapshot?.status === 'unavailable' ? snapshot.error : snapshot?.text) || 'Waiting for a capture'} />;
+          const target = snapshot?.launch;
+          const unavailable = snapshot?.status === 'unavailable';
+          const output = !unavailable && <Output label={`${s.label} output`} memoryKey={`scroll:${ws}:${s.id}`}
+            text={snapshot?.text || 'Waiting for a capture'} />;
+          const recoveryNotice = unavailable && <div className="notice" role="group" aria-label={`${s.label} output`}>
+            <p>{snapshot.error || 'Terminal capture is unavailable.'}</p>{target
+              ? <button type="button" onClick={() => openDestination({ surface: 'launch', ...target, repository: s.repository })}>Close or recreate tmux session…</button>
+              : <details><summary>Close or recreate in tmux…</summary>
+                <p>Use <code>tmux -S SOCKET list-sessions</code> with the recorded socket <code>{s.identity.socketPath}</code>. Attach to the intended session and inspect it before running <code>kill-session</code> in its tmux command prompt.
+                  To create a fresh session, open the checkout in a host shell and run <code>tmux -S SOCKET new-session</code> with the same socket.</p>
+              </details>}</div>;
           return <article key={s.id} id={`agent-pane-${s.id}`} aria-label={`${s.label} pane`} hidden={layout === 'focus' && s.id !== displayed} className={`pane ${s.id === displayed ? 'active' : ''}`}>
             <ClearContext token={token} agent={s} activity={activity} busy={busy} viewKey={viewKey} override={checkpointOverride} submit={guarded} refresh={refresh} onUncertain={setUnknownRequest}
                 blocked={!state.inputEnabled ? 'Read-only console: input is disabled.' : stale || checking ? 'Wait for the console to refresh.'
                   : setupHold?.reason || inputBlocks.get(s.id) || cardReason(s) || (owned.length ? 'Let the run finish or take control in Control access before clearing context.'
                   : transportHold || unknownRequest ? 'Inspect and reconcile the uncertain delivery in Control access first.' : '')}>
               {(tools, confirmation) => {
-                const notices = <>{confirmation}
+                const notices = <>{confirmation}{recoveryNotice}
                   {inputBlocks.has(s.id) && <p className="notice" role="status">{inputBlocks.get(s.id)}</p>}
                   {visibleOutcome?.outcome && <div className={`outcome ${visibleOutcome.outcome}`}>{visibleOutcome.outcome}: {visibleOutcome.reason}</div>}</>;
                 return config?.terminalEnabled && s.registrationId ? <NativeTerminal ref={handle => {if(handle)terminals.current.set(s.id,handle);else terminals.current.delete(s.id);}} token={token} target={{agentId:s.id,registrationId:s.registrationId}} clientInstanceId={clientInstanceId} viewEpoch={viewKey} label={s.label} capturedAt={snapshot?.capturedAt} inputEnabled={state.inputEnabled}
@@ -1088,8 +1122,20 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           Stay unlocked on this device: keep the host access token in this browser so reopening the page does not ask for it. Anyone who can use this browser profile can then open the console; the host still checks the token on every request. <strong>Lock</strong> always forgets the token.</label>
       </section>}
       <section className="panel settings-panel" aria-label="Host configuration" hidden={settingsTab !== 'host'}>
-        <div className="section-heading"><h2>Host configuration</h2><span className="badge">READ AT START</span></div>
-        <p className="muted">These values come from environment variables when the host starts (<span className="mono">web/.env.local</span> written by <span className="mono">node scripts/setup.mjs</span>, or the shell). Change one there and restart the host; this page shows what is in effect now. Each row names its variable.</p>
+        <h2>Host configuration</h2>
+        {config && <>
+          <p className="muted">{config.inputEnabled ? 'Changes save immediately for everyone using this host.' : 'Host input is disabled. These preferences are read-only.'}</p>
+          <label className="readiness"><input type="checkbox" checked={savingPreference?.setting === 'autoRecovery' ? savingPreference.enabled : state?.autoRecovery ?? config.autoRecovery} disabled={!!savingPreference || !state || !config.inputEnabled}
+            onChange={e => void saveHostPreference({ setting: 'autoRecovery', enabled: e.target.checked })} />Automatic agent recovery</label>
+          <p className="fine">Reopen missing AltCLI agents under their last tmux names using the last saved conversation. A switch just before shutdown may have gone unrecorded.</p>
+          <label className="readiness"><input type="checkbox" checked={savingPreference?.setting === 'legacyEnabled' ? savingPreference.enabled : state?.legacyEnabled ?? config.legacyEnabled} disabled={!!savingPreference || !state || !config.inputEnabled}
+            onChange={e => void saveHostPreference({ setting: 'legacyEnabled', enabled: e.target.checked })} />Stage relay availability</label>
+          <p className="fine">Allow new Stage relay runs on eligible branches. Active runs keep their original policy.</p>
+          {savingPreference && <p role="status">Saving preference…</p>}
+          {preferenceError && <p className="notice error" role="alert">{preferenceError}</p>}
+          <h3>Deployment settings</h3>
+          <p className="muted">Edit the host environment or <span className="mono">web/.env.local</span> and restart the host to change these values.</p>
+        </>}
         {configError && <p className="notice error" role="alert">{configError}</p>}
         {config && <div className="table-scroll"><table><thead><tr><th>Setting</th><th>Value</th><th>Variable</th></tr></thead><tbody>
           {([
@@ -1106,7 +1152,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
               ['Terminal limits', `${TERMINAL_LIMITS.hostConnections} connections per host, ${TERMINAL_LIMITS.sessionConnections} per session; ${TERMINAL_LIMITS.inputFrame / 1024} KiB input frames, 256 KiB paste; ${TERMINAL_LIMITS.outputHigh / 1024 / 1024} MiB output credit; ${TERMINAL_LIMITS.ticketMs / 1000} s ticket, ${TERMINAL_LIMITS.leaseMs / 1000} s heartbeat lease`, '', 'fixed'],
             ] : []),
             ['Console input', config.inputEnabled ? 'enabled' : 'read-only', 'ALTCLI_ENABLE_INPUT', 'true'],
-            ['Stage relay', config.legacyEnabled ? 'enabled on task branches, main and the recorded default' : 'disabled', 'ALTCLI_ENABLE_LEGACY_RELAY', 'true'],
             ['Allowed origins', config.allowedOrigins.join(', '), 'ALTCLI_ALLOWED_ORIGINS', 'http://127.0.0.1:8787, http://localhost:8787'],
             ['Claude config', config.claudeConfigDir, 'CLAUDE_CONFIG_DIR', '~/.claude'],
             ['Codex home', config.codexHome, 'CODEX_HOME', '~/.codex'],
@@ -1128,8 +1173,8 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           <div className="section-heading"><h2>Agents in the selected checkout</h2></div>
           {project && <p className="mono" title={project}>{tilde(project)}</p>}
           {!project ? <p>No checkout is selected. Choose a worktree in Projects.</p>
-            : !projectSessions.length ? <p>No agents are in this checkout. Launch agents or start coding CLIs there from Projects, then Recheck.</p>
-            : <ul className="agent-inventory" aria-label="Agents in the selected checkout">{projectSessions.map((s) => { const status = statuses.get(s.id); return <li key={s.id}>
+            : !checkoutAgents.length ? <p>No live managed agents in this checkout. Launch or manage an agent in Projects.</p>
+            : <ul className="agent-inventory" aria-label="Agents in the selected checkout">{checkoutAgents.map((s) => { const status = statuses.get(s.id); return <li key={s.id}>
               <div><Icon badge={status?.badge ?? 'unknown'} /> <strong>{s.label}</strong> <span className="muted">{s.agentType} · {badgeText(status?.badge ?? 'unknown')}</span></div>
               {status?.detail && <p className="fine">{status.detail}</p>}
               <button type="button" className="quiet" onClick={() => showAgentTerminal(s.id)}>Show {s.label} in Console</button></li>; })}</ul>}

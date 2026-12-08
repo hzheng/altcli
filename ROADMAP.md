@@ -1,10 +1,9 @@
 # AltCLI roadmap
 
-**Missing session recovery (October 3, 2026).** Worktrees, including main, offer
-explicit recreation of verified missing app-launched sessions using the normal
-profile preview and launch gates ([ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md#october-3-amendment-recreate-verified-missing-sessions)).
-Fresh launches retain predecessor history and never resume old tasks. Uncertainty
-and existing owners still block. Installed-agent and device acceptance remain open.
+**Agent conversation recovery (December 8, 2026).** Schema 25 records logical agents,
+running intent and historical provider IDs. Projects offers confirmed exact-ID resume
+and fresh recreation. At startup, automatic recovery uses the last reliably saved ID for a confirmed missing agent. A missing or conflicting selection needs inspection.
+See [ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md#december-7-amendment--startup-recovery).
 
 **Registered repositories and task workspaces (October 1, 2026).** [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md)
 replaces discovery-based enrollment: records decide membership and inspection decides condition. Its registry,

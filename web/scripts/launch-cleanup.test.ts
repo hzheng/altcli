@@ -142,6 +142,56 @@ function consoleFixture() {
     members: [session.id, survivor.id], revision: 1, createdAt: item.updatedAt, legacyPairId: null });
   return { plane, session, survivor };
 }
+test('the checkout roster includes only current AltCLI launches after pane numbers and agent names are reused', async () => {
+  const { plane, session, survivor } = consoleFixture();
+  const batch = service.batches()[0]!;
+  for (const current of [session, survivor]) {
+    const identity = { ...current.identity, serverStarted: 'old' };
+    store.saveSession({ ...current, id: 'old-' + current.id, identity });
+    batch.items.push({ ...item, id: randomUUID(), sessionName: current.label, identity });
+  }
+  store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch), batch.requestId);
+  store.saveSession({ ...session, id: 'gone', label: 'quantlab-cc', identity: { ...session.identity, paneId: '%72' } });
+  const external = { ...session, id: 'external', label: 'External CLI', identity: { ...session.identity, paneId: '%73' } };
+  store.saveSession(external);
+  const list = plane.adapter.listPanes.bind(plane.adapter);
+  plane.adapter.listPanes = async () => {
+    const live = (await list()).filter(p => p.identity.serverStarted !== 'old');
+    return [...live, { ...live.find(p => p.identity.paneId === session.identity.paneId)!, identity: external.identity, location: 'external:1.1' }];
+  };
+  const state = await plane.state();
+  const checkout = state.sessions.filter(s => s.repository === session.repository);
+  assert.deepEqual(checkout.filter(s => state.liveLaunchSessionIds.includes(s.id)).map(s => s.id).sort(), [session.id, survivor.id].sort());
+  assert.ok(checkout.some(s => s.id === 'gone'), 'historical registrations remain available for command attribution');
+});
+test('unavailable terminal snapshots offer recovery only for the exact launch and report its pending replacement exit', async () => {
+  const { newAgent, saveAgent } = await import('../src/server/agent-records.ts');
+  const { plane, session, survivor } = consoleFixture();
+  const capture = plane.adapter.capture.bind(plane.adapter);
+  plane.adapter.capture = async s => {
+    if (s.id === survivor.id) return capture(s);
+    throw Error('Unexpected tmux metadata. Refusing to infer target identity.');
+  };
+  store.saveSession({ ...session, id: 'unrelated', identity: { ...session.identity, serverStarted: 'other' } });
+  const snapshots = async () => (await plane.state()).snapshots;
+  const first = await snapshots();
+  const target = { projectId: item.projectId, worktreeId: item.worktreeId, launchId: item.id };
+  assert.deepEqual(first.find(s => s.agentId === session.id)?.launch, target);
+  assert.equal(first.find(s => s.agentId === 'unrelated')!.launch, undefined);
+  const live = first.find(s => s.agentId === survivor.id)!;
+  assert.equal(live.status, 'available'); assert.equal(live.launch, undefined);
+
+  const record = newAgent(item, item.updatedAt)!;
+  const pending = { ...item, id: randomUUID(), identity: { ...item.identity!, paneId: '%51' }, recreates: { launchId: item.id, digest: 'original' } };
+  record.pendingLaunchId = pending.id; record.code = 'replacement-exited';
+  record.detail = 'The resumed Claude process exited with status 1 before AltCLI confirmed its conversation.';
+  saveAgent(store.db, record);
+  const batch = service.batches()[0]!; batch.items.push(pending);
+  store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch), batch.requestId);
+  const replaced = (await snapshots()).find(s => s.agentId === session.id)!;
+  assert.equal(replaced.status, 'unavailable'); assert.equal(replaced.text, ''); assert.equal(replaced.error, record.detail);
+  assert.deepEqual(replaced.launch, { ...target, launchId: pending.id });
+});
 test('verified cleanup removes a saved console agent without resetting surviving names, selection or history', async () => {
   const { plane, session, survivor } = consoleFixture();
   assert.ok((await plane.state()).sessions.some(s => s.id === session.id));
@@ -180,4 +230,43 @@ for (const field of ['serverPid', 'serverStarted', 'socketPath'] as const) test(
   const state = await plane.state();
   assert.ok(state.sessions.some(s => s.id === replacement.id && s.identity[field] === replacement.identity[field]));
   assert.ok(state.groups.some(g => g.id === 'saved-group' && g.members.includes(replacement.id)));
+});
+
+function knownRecoveryCheckout(){
+  Object.defineProperty(service.projects,'launchWorktree',{value:async()=>({identity:item.worktree,branch:item.branch})});
+  Object.defineProperty(service.projects,'record',{value:()=>({commonDir:item.commonDir})});
+}
+
+test('inspected dead cleanup keeps the same attempt and ownership until the owner explicitly retires it',async()=>{
+  const {agentFor,newAgent,saveAgent}=await import('../src/server/agent-records.ts');
+  knownRecoveryCheckout();
+  const agent=newAgent(item,item.updatedAt)!;
+  saveAgent(store.db,agent);
+  await service.runRecovery();
+  assert.equal(agentFor(store.db,item)?.code,'generation-unverifiable');
+  assert.deepEqual(killed,[]);
+  const preview=await service.previewCleanup(item.id,true);
+  await service.confirmCleanup(item.id,{requestId:preview.requestId,digest:preview.digest,confirmInspected:true,restore:true});
+  assert.equal(agentFor(store.db,item)?.intent,'running');
+  assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+  const retire=await confirm();
+  await service.confirmCleanup(item.id,retire);
+  assert.deepEqual(killed,['$9']);
+  assert.equal(agentFor(store.db,item)?.intent,'stopped');
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+});
+
+for(const matches of [true,false])test('independent execution generation gates removal despite PID reuse, match='+matches,async()=>{
+  const {agentFor,newAgent,saveAgent}=await import('../src/server/agent-records.ts');
+  knownRecoveryCheckout();
+  const agent=newAgent(item,item.updatedAt)!;
+  agent.executionGeneration={field:'execution_generation',value:'first'};saveAgent(store.db,agent);
+  const qualified=new LaunchService({...config(),autoRecovery:true},store,service.projects,authority,()=>guard(),async()=>new Set(),{
+    ...host,executionGeneration:async()=>({field:'execution_generation',value:matches?'first':'next'}),
+    kill:async (i,generation)=>{assert.deepEqual(generation,agent.executionGeneration);await host.kill(i);},
+  });
+  await qualified.runRecovery();await qualified.runRecovery();
+  assert.equal(killed.length,matches?1:0);
+  assert.equal(agentFor(store.db,item)?.intent,'running');
+  if(!matches)assert.equal(agentFor(store.db,item)?.code,'execution-changed');
 });

@@ -12,6 +12,7 @@ import type { Config } from './config.ts';
 import type { InputAuthority } from './input-authority.ts';
 import { scopesFor } from '../core/input-scope.ts';
 import type { LaunchService } from './launches.ts';
+import { agentFor, agentRecords } from './agent-records.ts';
 import { paneProcessTree, processStarts } from './processes.ts';
 import type { ProjectCatalog } from './projects.ts';
 import type { Store } from './store.ts';
@@ -21,7 +22,7 @@ import { sameWorktree } from './worktree.ts';
 /** One pane of a launched session, as tmux lists it. */
 export interface TmuxPane {
   sessionId: string; sessionName: string; windowId: string; paneId: string; panePid: string;
-  serverPid: string; serverStarted: string; socketPath: string; command: string; cwd: string; dead: boolean; linked: boolean; marker: string;
+  serverPid: string; serverStarted: string; socketPath: string; command: string; cwd: string; dead: boolean; linked: boolean; marker: string; exit?: {status:number|null;signal:number|null;at:string|null};
 }
 /** The narrow tmux and process access Finish branch needs. Sessions are always addressed by ID, never by a (reusable) name. */
 export interface FinishHost {
@@ -57,8 +58,8 @@ const now = () => new Date().toISOString();
 const taskProcesses = (pane: FinishPane) => pane.processes.filter((p) => p.pid !== pane.root?.pid && !p.infrastructure);
 /** What a session stop consents to, without volatile detail: identities, scope, activity class, task processes and occupancy.
  * Git tips are not part of it: writes by the task being stopped must not prevent stopping it; the Git step gets fresh consent. */
-function consentOf(worktree: WorktreeIdentity, branch: string, sessions: FinishSession[], others: FinishPreview['others'], run: FinishPreview['run']): unknown {
-  return { worktree, branch, run, others: others.map((o) => o.paneId).sort(),
+function consentOf(worktree: WorktreeIdentity, branch: string, sessions: FinishSession[], others: FinishPreview['others'], run: FinishPreview['run'], missing: NonNullable<FinishPreview['missing']>): unknown {
+  return { worktree, branch, run, others: others.map((o) => o.paneId).sort(), missing: missing.map((m) => m.launchId).sort(),
     sessions: sessions.map(sessionConsent).sort((a, b) => a.sessionId.localeCompare(b.sessionId)) };
 }
 function sessionConsent(s: FinishSession) {
@@ -105,18 +106,20 @@ export class FinishCoordinator {
   }
   /** The launches recorded for this exact worktree that still claim a session. */
   private launchesOf(worktree: WorktreeIdentity): LaunchInstance[] {
-    return this.deps.launches.batches().flatMap((b) => b.items).filter((i) => !i.closed && i.status !== 'failed' && i.sessionId && i.windowId && i.identity && sameWorktree(i.worktree, worktree));
+    return this.deps.launches.batches().flatMap((b) => b.items).filter((i) => !i.closed && !i.adopted && i.status !== 'failed' && i.sessionId && i.windowId && i.identity && sameWorktree(i.worktree, worktree));
   }
   /** One launched session as it is now; null when it no longer exists. Closable only with the exact server, full-UUID marker and
    * session ID, every pane inside this worktree and no window shared with another session. A matching name proves nothing. */
-  private async session(item: LaunchInstance, worktree: WorktreeIdentity, agents: Awaited<ReturnType<FinishDeps['agents']>>): Promise<FinishSession | null> {
+  /** One recorded session as the connected server lists it. Session IDs are local to a server, so an unlisted ID is unknown here;
+   * only `absent` against the recorded server generation can prove the launch's session gone. */
+  private async session(item: LaunchInstance, worktree: WorktreeIdentity, agents: Awaited<ReturnType<FinishDeps['agents']>>): Promise<FinishSession> {
     const identity = item.identity!;
     const base: Omit<FinishSession, 'closable' | 'reason' | 'panes' | 'clients'> = { launchId: item.id, sessionName: item.sessionName, sessionId: item.sessionId!, windowId: item.windowId!,
       server: { pid: identity.serverPid, started: identity.serverStarted, socketPath: identity.socketPath } };
     let listed: TmuxPane[] | null;
     try { listed = await this.deps.host.sessionPanes(item.sessionId!); }
     catch { return { ...base, closable: false, reason: 'This session could not be inspected. AltCLI will not close it.', panes: [], clients: 0 }; }
-    if (!listed) return null;
+    if (!listed) return { ...base, closable: false, reason: 'This session could not be verified present or absent. AltCLI will not close it or stop its recovery.', panes: [], clients: 0 };
     const panes: FinishPane[] = await Promise.all(listed.map(async (p) => {
       const agent = agents.find((a) => a.paneId === p.paneId && a.socketPath === p.socketPath);
       const cwd = await realpath(p.cwd).catch(() => p.cwd);
@@ -132,24 +135,34 @@ export class FinishCoordinator {
         ? 'Current process evidence is unavailable. Inspect again before closing this session.' : null;
     return { ...base, sessionName: listed[0]?.sessionName ?? item.sessionName, closable: !reason, reason, panes, clients: await this.deps.host.clients(item.sessionId!).catch(() => 0) };
   }
-  private async evidence(worktree: WorktreeIdentity): Promise<{ sessions: FinishSession[]; others: FinishPreview['others']; run: FinishPreview['run'] }> {
+  private async evidence(worktree: WorktreeIdentity): Promise<{ sessions: FinishSession[]; others: FinishPreview['others']; run: FinishPreview['run']; missing: NonNullable<FinishPreview['missing']> }> {
     const agents = await this.deps.agents();
-    const sessions = (await Promise.all(this.launchesOf(worktree).map((item) => this.session(item, worktree, agents)))).filter((s): s is FinishSession => !!s);
-    const launched = new Set(sessions.flatMap((s) => s.panes.map((p) => p.paneId)));
+    const launched = await Promise.all(this.launchesOf(worktree).map(async (item) => {
+      // The same endpoint, boot and server-generation checks as startup recovery, through this host's tmux access.
+      const gone = await this.deps.launches.sessionAbsence(item, this.deps.host).catch(() => null);
+      // A verified absent session has no entry: another server's session reusing its ID is an unrelated occupant, listed with others.
+      return { item, session: gone === true ? null : await this.session(item, worktree, agents) };
+    }));
+    const sessions = launched.flatMap((l) => l.session ? [l.session] : []);
+    // A running agent whose session is verifiably gone has nothing to close, but Finish ends it too. Its stop is recorded only
+    // after the recheck before the first kill, so this list is the same then.
+    const missing = launched.filter((l) => { const agent = !l.session && agentFor(this.store.db, l.item); return agent && agent.intent === 'running' && !agent.pendingLaunchId; })
+      .map((l) => ({ launchId: l.item.id, sessionName: l.item.sessionName })).sort((a, b) => a.launchId.localeCompare(b.launchId));
+    const panes = new Set(sessions.flatMap((s) => s.panes.map((p) => p.paneId)));
     const others: FinishPreview['others'] = [];
     for (const pane of await this.deps.host.allPanes()) {
-      if (!launched.has(pane.paneId) && inside(worktree.root, await realpath(pane.cwd).catch(() => pane.cwd))) others.push({ paneId: pane.paneId, location: pane.location, command: pane.command });
+      if (!panes.has(pane.paneId) && inside(worktree.root, await realpath(pane.cwd).catch(() => pane.cwd))) others.push({ paneId: pane.paneId, location: pane.location, command: pane.command });
     }
     const run = this.deps.owner(worktree.indexPath);
-    return { sessions, others: others.sort((a, b) => a.paneId.localeCompare(b.paneId)), run: run && { id: run.id, status: run.status } };
+    return { sessions, others: others.sort((a, b) => a.paneId.localeCompare(b.paneId)), run: run && { id: run.id, status: run.status }, missing };
   }
   async preview(value: unknown): Promise<FinishPreview> {
     const input = parseFinishInput(value);
     const { worktree, git } = await this.deps.projects.finishEvidence(input.projectId, input.worktreeId);
-    const { sessions, others, run } = await this.evidence(worktree);
+    const { sessions, others, run, missing } = await this.evidence(worktree);
     const active = sessions.some((s) => s.closable && s.panes.some((p) => p.dead || (p.activity !== null && ACTIVE.has(p.activity)) || taskProcesses(p).length > 0));
-    const preview: FinishPreview = { ...input, requestId: randomUUID(), digest: digestOf(consentOf(worktree, git.branch, sessions, others, run)), worktree, branch: git.branch,
-      sessions, others, git, run, blockers: this.blockers(input.projectId, worktree), active };
+    const preview: FinishPreview = { ...input, requestId: randomUUID(), digest: digestOf(consentOf(worktree, git.branch, sessions, others, run, missing)), worktree, branch: git.branch,
+      sessions, others, missing, git, run, blockers: this.blockers(input.projectId, worktree), active };
     for (const [id, held] of this.previews) if (held.expires < Date.now()) this.previews.delete(id);
     if (this.previews.size >= 32) throw new AppError('FINISH_PREVIEW_LIMIT', 'Too many Finish branch previews. Wait for older ones to expire.', 409);
     this.previews.set(preview.requestId, { preview, expires: Date.now() + 10 * 60_000 });
@@ -170,14 +183,15 @@ export class FinishCoordinator {
     return this.deps.authority.automated(async () => {
       const operation: TaskFinish = { requestId: input.requestId, input, preview, status: 'applying', step: 'sessions', revision: 0, message: 'Checking the previewed sessions before closing them.',
         sessions: preview.sessions.filter((s) => s.closable).map((s) => ({ sessionId: s.sessionId, sessionName: s.sessionName, launchId: s.launchId, status: 'pending', retained: [], survivors: [], evidence: null })),
-        child: null, updatedAt: now() };
+        child: null, retired: [], updatedAt: now() };
       // Eligibility is rechecked and the owner claimed in one transaction; an identical concurrent request gets the record.
       const { claimed, prior } = this.store.db.transaction(() => {
         const recorded = this.find(input.requestId);
         if (recorded) { if (!isDeepStrictEqual(recorded.input, input)) throw new AppError('ID_CONFLICT', 'This Finish branch ID belongs to a different request.', 409); return { prior: recorded, claimed: null }; }
         const blockers = this.blockers(preview.projectId, preview.worktree);
         if (blockers.length) throw new AppError('FINISH_BLOCKED', blockers[0]!, 409);
-        const saved = { ...operation, revision: 1 }; this.store.saveTaskFinish(saved, 0); return { claimed: saved, prior: null };
+        const saved = { ...operation, revision: 1 }; this.store.saveTaskFinish(saved, 0);
+        return { claimed: saved, prior: null };
       }).immediate();
       if (prior) return prior;
       this.previews.delete(input.requestId);
@@ -185,7 +199,7 @@ export class FinishCoordinator {
       catch (error) {
         // Never leave the owner looking in progress: nothing attempted is a verified no-effect failure; anything else is uncertain.
         const latest = this.find(input.requestId)!;
-        const attempted = latest.sessions.some((s) => s.status !== 'pending');
+        const attempted = latest.sessions.some((s) => s.status !== 'pending') || !!latest.retired?.length;
         return this.save({ ...latest, status: attempted ? 'uncertain' : 'failed', message: `${messageOf(error)} ${attempted ? 'Inspect the result; nothing is retried.' : 'Nothing was closed.'}` }, latest.revision);
       }
     }, scopesFor(preview.worktree));
@@ -196,11 +210,22 @@ export class FinishCoordinator {
     try {
       await this.assertScope(preview);
       const fresh = await this.evidence(preview.worktree);
-      if (digestOf(consentOf(preview.worktree, preview.branch, fresh.sessions, fresh.others, fresh.run)) !== preview.digest) return fail('Something changed since the preview (sessions, panes, processes, activity, occupancy or the run). Nothing was closed. Preview again.');
+      if (digestOf(consentOf(preview.worktree, preview.branch, fresh.sessions, fresh.others, fresh.run, fresh.missing)) !== preview.digest) return fail('Something changed since the preview (sessions, panes, processes, activity, occupancy or the run). Nothing was closed. Preview again.');
     } catch (error) { return fail(`The sessions could not be inspected again: ${messageOf(error)} Nothing was closed.`); }
     const targets = preview.sessions.filter((s) => s.closable);
     await this.deps.closeTerminals(new Set(targets.flatMap((s) => s.panes.map((p) => p.paneId))), 'Finish branch closed this session.');
     if (this.deps.authority.pending(scopesFor(preview.worktree)).length) return fail('Manual terminal input began. Nothing was closed.');
+    // Stopped intent is recorded only after the checkout and evidence are revalidated: with the first attempted kill, or alone
+    // when nothing needs closing. A no-effect failure before then leaves every agent's intent unchanged. The operation's
+    // `retired` receipt is saved in the same transaction, so inspection after a restart reads what actually happened.
+    let retire = (preview.missing ?? []).map((m) => m.launchId);
+    const record = (next: TaskFinish, launchIds: string[]) => this.store.db.transaction(() => {
+      for (const launchId of launchIds) this.deps.launches.stopAgent(launchId, 'finish', op.requestId);
+      const retired = retire.filter((launchId) => this.deps.launches.stopAgent(launchId, 'finish', op.requestId));
+      retire = [];
+      return this.save(retired.length ? { ...next, retired: [...next.retired ?? [], ...retired] } : next, op.revision);
+    }).immediate();
+    if (!targets.length && retire.length) op = record({ ...op, message: 'Stopping startup recovery for agents whose sessions are gone.' }, []);
     let killed = 0;
     for (const target of targets) {
       const item = this.deps.launches.batches().flatMap((b) => b.items).find((i) => i.id === target.launchId);
@@ -218,7 +243,7 @@ export class FinishCoordinator {
         break;
       }
       const retained = [...new Map(current.panes.flatMap((p) => [...(p.root ? [p.root] : []), ...p.processes]).map((p) => [p.pid, p])).values()];
-      op = this.save({ ...op, message: `Closing ${target.sessionName}.`, sessions: op.sessions.map((s) => s.sessionId === target.sessionId ? { ...s, status: 'attempted', retained } : s) }, op.revision);
+      op = record({ ...op, message: `Closing ${target.sessionName}.`, sessions: op.sessions.map((s) => s.sessionId === target.sessionId ? { ...s, status: 'attempted', retained } : s) }, [target.launchId]);
       try { await this.deps.host.kill(target.sessionId); } catch { /* Judged by verified absence below, never by the command's exit. */ }
       killed++;
       // Closing a server's last session also ends the server; give it a moment to exit before calling the result uncertain.
@@ -257,7 +282,8 @@ export class FinishCoordinator {
     if (!decided && uncertain.length) return this.save({ ...op, status: 'uncertain', message: `${uncertain.map((s) => s.sessionName).join(', ')}: closing could not be verified. Inspect again; nothing is retried.` }, op.revision);
     if (!decided && lingering.length) return this.save({ ...op, status: 'attention', message: `${closed} session${closed === 1 ? '' : 's'} closed, but ${lingering.map((s) => s.evidence === 'unknown' ? `${s.sessionName} (process evidence unavailable)` : `${s.sessionName} (${s.survivors.map((p) => `${p.command} ${p.pid}`).join(', ')})`).join('; ')} may still be running. Stop them yourself if needed, then inspect again.` }, op.revision);
     if (!decided && skipped.length) return this.save({ ...op, status: 'attention', message: `${closed} session${closed === 1 ? '' : 's'} closed; ${skipped.map((s) => s.sessionName).join(', ')} changed and ${skipped.length === 1 ? 'was' : 'were'} not closed. Record your inspection to continue, or preview again later.` }, op.revision);
-    const base = `${closed} app session${closed === 1 ? '' : 's'} closed${decided ? ' (settled by your recorded inspection)' : ''}.`;
+    const stopped = op.retired?.length ?? 0;
+    const base = `${closed} app session${closed === 1 ? '' : 's'} closed${decided ? ' (settled by your recorded inspection)' : ''}.${stopped ? ` Startup recovery stopped for ${stopped} agent${stopped === 1 ? '' : 's'} whose session${stopped === 1 ? ' was' : 's were'} gone.` : ''}`;
     if (op.input.outcome === 'close') return this.save({ ...op, status: 'done', message: `${base} The worktree and branch are kept.` }, op.revision);
     const run = this.deps.owner(op.preview.worktree.indexPath);
     return this.save({ ...op, status: 'awaiting_git', message: `${base} ${run ? 'The paused run still owns this worktree: after checking its writers stopped, take it over in Console. Then continue' : 'Continue'} to preview the ${op.input.outcome === 'remove' ? 'removal (branch kept)' : 'discard (branch deleted)'}, or stop here.` }, op.revision);
@@ -312,8 +338,23 @@ export class FinishCoordinator {
       return this.afterChild(op, child.status, child.message);
     }
     if (op.status !== 'uncertain' && op.status !== 'attention') return op;
+    // Older records have no receipt. Their claim, retirement step or schema 25 migration may have stopped agents.
+    // Recover only this request's stops, including when a session kill was already attempted.
+    const legacy = op.retired === undefined;
+    const stopped = op.retired ?? agentRecords(this.store.db)
+      .filter((r) => r.stoppedBy?.kind === 'finish' && r.stoppedBy.id === op.requestId).map((r) => r.launchId);
+    let current = op;
+    if (legacy) {
+      const missing = new Set((op.preview.missing ?? []).map((m) => m.launchId));
+      current = { ...op, retired: stopped.filter((launchId) => missing.has(launchId)) };
+    }
+    if (op.status === 'uncertain' && op.sessions.every((s) => s.status === 'pending')) {
+      if (!stopped.length) return this.save({ ...current, status: 'failed', message: 'Finish stopped before it closed a session or stopped any startup recovery. Nothing was changed; preview again if you still want to finish.' }, op.revision);
+      // Recovery was stopped while every session is still open: the owner inspects and records a decision to release the hold.
+      if (legacy && op.sessions.length && input.action === 'inspect') return this.save({ ...current, status: 'attention', message: `Finish stopped before closing ${op.sessions.map((s) => s.sessionName).join(', ')}, after this request stopped startup recovery for ${stopped.length} agent${stopped.length === 1 ? '' : 's'}. Inspect the host, then record your inspection to release the worktree.` }, op.revision);
+    }
     const sessions: FinishSessionResult[] = [];
-    for (const s of op.sessions) {
+    for (const s of current.sessions) {
       const target = op.preview.sessions.find((t) => t.sessionId === s.sessionId)!;
       if (s.status === 'attempted' || s.status === 'uncertain') {
         const gone = await this.deps.host.absent({ sessionId: s.sessionId, serverPid: target.server.pid, serverStarted: target.server.started });
@@ -323,7 +364,7 @@ export class FinishCoordinator {
       else sessions.push(s);
     }
     const decision = input.action === 'decide' ? { note: input.note!, at: now() } : op.decision;
-    return this.settleSessions({ ...op, sessions, ...(decision ? { decision } : {}) }, input.action === 'decide');
+    return this.settleSessions({ ...current, sessions, ...(decision ? { decision } : {}) }, input.action === 'decide');
   }
   /** Whether any finish is in a step that may act on sessions or Git right now; keyboard input waits for it. */
   busy(): boolean { return this.store.taskFinishes().some((op) => ['applying', 'uncertain', 'git_applying', 'git_uncertain'].includes(op.status)); }
@@ -334,7 +375,7 @@ export class FinishCoordinator {
 export function tmuxFinishHost(config: Config, listPanes: () => Promise<ListedPane[]>): FinishHost {
   const run = terminalRunner(config);
   const FORMAT = ['#{session_id}', '#{session_name}', '#{window_id}', '#{pane_id}', '#{pane_pid}', '#{pid}', '#{start_time}', '#{socket_path}',
-    '#{?pane_dead,exited,#{pane_current_command}}', '#{?pane_dead,#{pane_start_path},#{pane_current_path}}', '#{pane_dead}', '#{window_linked}', '#{@altcli_launch}'].join('\t');
+    '#{?pane_dead,exited,#{pane_current_command}}', '#{?pane_dead,#{pane_start_path},#{pane_current_path}}', '#{pane_dead}', '#{window_linked}', '#{@altcli_launch}','#{pane_dead_status}','#{pane_dead_signal}','#{pane_dead_time}'].join('\t');
   /** Sessions on the reachable server; null when no server runs. Anything else is unknown and throws. */
   async function sessions(): Promise<{ id: string; pid: string; started: string }[] | null> {
     try { return (await run(['list-sessions', '-F', '#{session_id}\t#{pid}\t#{start_time}'])).split('\n').filter(Boolean).map((line) => { const [id, pid, started] = line.split('\t'); return { id: id!, pid: pid!, started: started! }; }); }
@@ -348,9 +389,9 @@ export function tmuxFinishHost(config: Config, listPanes: () => Promise<ListedPa
       if (!listed?.some((s) => s.id === sessionId)) return null;
       return (await run(['list-panes', '-s', '-t', sessionId, '-F', FORMAT])).split('\n').filter(Boolean).map((line) => {
         const f = line.split('\t');
-        if (f.length !== 13) throw new AppError('INVALID_PANE', 'Unexpected tmux metadata. Refusing to infer session scope.', 409);
+        if (f.length !== 16) throw new AppError('INVALID_PANE', 'Unexpected tmux metadata. Refusing to infer session scope.', 409);
         return { sessionId: f[0]!, sessionName: f[1]!, windowId: f[2]!, paneId: f[3]!, panePid: f[4]!, serverPid: f[5]!, serverStarted: f[6]!, socketPath: f[7]!,
-          command: f[8]!, cwd: f[9]!, dead: f[10] !== '0', linked: f[11] !== '0', marker: f[12]! };
+          command: f[8]!, cwd: f[9]!, dead: f[10] !== '0', linked: f[11] !== '0', marker: f[12]!, ...(f[10]==='1'?{exit:{status:f[13]?Number(f[13]):null,signal:f[14]?Number(f[14]):null,at:f[15]&&/^\d{1,10}$/.test(f[15])?new Date(Number(f[15])*1000).toISOString():null}}:{}) };
       });
     },
     async clients(sessionId) { return (await run(['list-clients', '-t', sessionId, '-F', '#{client_tty}'])).split('\n').filter(Boolean).length; },

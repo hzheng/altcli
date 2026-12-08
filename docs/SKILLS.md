@@ -25,7 +25,7 @@ explicitly stops automatic remediation for out-of-scope questions. See the skill
 for limits.
 
 The `review-handoff` skill below is used only by Stage relay, which runs on task branches, `main` and
-the recorded default branch (unless the host sets `ALTCLI_ENABLE_LEGACY_RELAY=false`).
+the recorded default branch when Stage relay is enabled in Host configuration.
 
 `skills/review-handoff/SKILL.md` defines that flow's baseline, staging rules and
 final `RELAY-OUTCOME` line. Its contract remains unchanged.

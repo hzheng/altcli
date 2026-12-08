@@ -251,6 +251,27 @@ test('rename changes only the label, rejects stale edits and preserves historica
   assert.throws(() => parseRenameSession({ ...input, id: 'changed' }), /Unknown field/);
   assert.throws(() => parseRenameSession({ ...input, label: '\n' }), /label/);
 });
+test('reused pane numbers after a tmux restart keep old registrations out of workspace names and the registration picker', async () => {
+  const [codex, claude] = store.sessions();
+  store.saveSession({ ...codex!, label: 'ac-CC-core', identity: { ...codex!.identity, serverStarted: '90' } });
+  store.saveSession({ ...claude!, label: 'quantlab-cc', identity: { ...claude!.identity, serverPid: '19' } });
+  const panes = (await adapter.listPanes()).slice(0, 2);
+  const names = ['ql-CX-core', 'ql-CC-core'];
+  adapter.listPanes = async () => panes.map((p, i) => ({ ...p, location: names[i] + ':1.1' }));
+
+  const { agents } = (await plane.workspaces()).workspaces[0]!;
+  assert.deepEqual(agents.map(a => [a.label, a.session?.label, a.eligible]), names.map(name => [name, name, true]));
+  assert.deepEqual((await plane.state()).panes.map(p => p.registeredAs), [null, null]);
+  const current = agents[0]!.session!;
+  await plane.rename(current.id, { label: 'Current Codex', expectedLabel: current.label, expectedRegistrationId: current.registrationId });
+  assert.deepEqual((await plane.state()).panes.map(p => p.registeredAs), [current.id, null]);
+  assert.equal(store.sessions().find(s => s.id === codex!.id)?.label, 'ac-CC-core');
+  // Pane identities belong to one tmux server, so a registration from an earlier server never holds a name. A live agent's name still does.
+  const taken = await plane.rename(current.id, { label: 'ac-CC-core', expectedLabel: 'Current Codex', expectedRegistrationId: current.registrationId });
+  assert.equal(taken.label, 'ac-CC-core');
+  const other = agents[1]!.session!;
+  await assert.rejects(plane.rename(other.id, { label: 'ac-CC-core', expectedLabel: other.label, expectedRegistrationId: other.registrationId }), /already uses/);
+});
 test('inline naming binds an unregistered discovery identity without sending; stale process generations fail closed', async () => {
   const initial = (await plane.state()).sessions.find((session) => session.identity.paneId === '%3')!;
   adapter.foregrounds.set(initial.id, '500');

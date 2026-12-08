@@ -75,7 +75,7 @@ Human-approved plan decisions recorded in [ADR-0014](adr/ADR-0014-commit-relay-a
 | Topic | Current position |
 | --- | --- |
 | Stage relay branches | Task branches, literal `main` and the recorded default qualify. Other configured integration branches allow neither relay contract. See the December 5 amendment to ADR-0014. |
-| Legacy flag | Decided and implemented: `ALTCLI_ENABLE_LEGACY_RELAY` keeps its name, absent means enabled, explicit false disables with a visible notice. Renaming the variable remains a possible later cleanup. |
+| Legacy flag | Decided and implemented: Stage relay availability is a saved host preference. Existing installations import the legacy flag once, including an explicit opt-out. |
 | Pre-upgrade staging runs | Decided and implemented: completion recorded, no further dispatch, held for takeover. |
 | Pairless staging starts | Decided and implemented: refused for new starts; plain Send covers single instructions. |
 | Stage relay copy | Working labels **Stage relay**, **Commit relay**, **Send … & stage-relay to …**, **Stage-relay review by …**; exact copy open. |

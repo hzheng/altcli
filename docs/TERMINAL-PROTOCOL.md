@@ -454,3 +454,22 @@ proxy's WebSocket upgrades and buffering, HTTP input latency under output load,
 Safari/IME/touch behavior, disconnect/restart and installed CLI lifecycle evidence
 before enabling the flags on a deployed host. Repository tests are not evidence
 of a real coding agent or physical phone being accepted.
+
+### Recovery observations
+
+A managed hook reads the full launch marker and numeric tmux instance in the same
+query as the session name. It reserves a numbered file before interpreting the
+callback and flushes its metadata before the ordinary HTTP POST. The optional
+`spool` hint contains a stream hash and sequence. The host derives the stream
+from its recorded launch independently. A bounded importer records its SQLite
+cursor and the resulting observation together, then acknowledges the files.
+Missing sequences, unfinished writes, overflow and unreadable files leave a gap.
+Older launches write under the default hook-events directory. New launches receive
+the installation-specific directory through `ALTCLI_HOOK_EVENTS`.
+
+SessionStart source and SessionEnd reason are observations. Clear, fork and
+compaction do not complete workflow commands. A later callback cannot prove that
+its session was selected later. Historical IDs are available in Projects. On loss
+of tmux, automatic recovery may reopen the last unambiguous saved ID with a qualified CLI. An observed conflict requires inspection. A missed switch may leave an older ID saved.
+A manual resume previews the exact UUID and argv. A mismatch or missing handshake
+keeps the checkout reserved until a deliberate reconciliation.

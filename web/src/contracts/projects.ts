@@ -346,6 +346,10 @@ export interface FinishPreview extends FinishInput {
   sessions: FinishSession[];
   /** Other panes in this worktree. AltCLI never closes them; they still block removal and discard. */
   others: { paneId: string; location: string; command: string }[];
+  /** Running agents here whose sessions are verifiably gone from their recorded tmux server. Confirming stops their startup
+   * recovery after revalidation; nothing is closed for them.
+   * Absent from previews recorded before that rule. */
+  missing?: { launchId: string; sessionName: string }[];
   git: FinishGit;
   run: { id: string; status: string } | null;
   /** Hard refusals: nothing can be confirmed until they are resolved. */
@@ -369,6 +373,10 @@ export interface TaskFinish {
   /** Compare-and-set revision: overlapping confirm, continue and reconcile calls never execute a step twice. */
   revision: number;
   message: string; sessions: FinishSessionResult[];
+  /** Launches of agents whose sessions were gone and whose stopped intent this finish recorded, saved with those stops.
+   * Every finish claimed with receipts starts with an empty list. An older record lacks the field until inspection fills it
+   * from the stops recorded for its request and preview. */
+  retired?: string[];
   /** The removal or discard this finish started, inspected by its own request ID and never reissued. */
   child: { kind: 'removal' | 'discard'; requestId: string } | null;
   decision?: { note: string; at: string };

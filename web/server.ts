@@ -29,6 +29,7 @@ server.on('upgrade', (request, socket, head) => {
   else socket.destroy();
 });
 await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+bridge.bootstrap?.();
 console.log(`AltCLI ${dev ? 'development' : 'production'} host listening on loopback port ${port}.`);
 async function shutdown() {
   if (bridge.closing) return;

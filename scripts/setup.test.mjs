@@ -48,9 +48,9 @@ for (const custom of [false, true]) test(`one setup command installs and verifie
   assert.match(config, /fixture-model/); assert.match(config, /altcli-turn-complete/);
   const native = JSON.parse(readFileSync(join(f.codex, 'hooks.json'), 'utf8'));
   assert.match(native.hooks.UserPromptSubmit[0].hooks[0].command, /codex-start$/);
-  assert.equal(native.hooks.SessionStart[0].matcher, 'startup|resume');
+  assert.equal(native.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact|fork');
   assert.equal(native.hooks.Interrupt[0].hooks[0].timeout, 3);
-  assert.equal(JSON.parse(settings).hooks.SessionStart[0].matcher, 'startup|resume');
+  assert.equal(JSON.parse(settings).hooks.SessionStart[0].matcher, 'startup|resume|clear|compact|fork');
   for (const directory of [f.claude, f.codex]) {
     assert.equal(readdirSync(directory).filter((name) => name.includes('altcli-backup')).length, 1);
     for (const skill of ['review-handoff', 'commit-handoff', 'plan-handoff']) assert.equal(realpathSync(join(directory, 'skills', skill)), realpathSync(join(f.root, 'skills', skill)));
@@ -67,11 +67,13 @@ for (const custom of [false, true]) test(`one setup command installs and verifie
   assert.deepEqual(JSON.parse(readFileSync(join(f.codex, 'hooks.json'), 'utf8')), native);
   for (const directory of [f.claude, f.codex]) assert.equal(readdirSync(directory).filter((name) => name.includes('altcli-backup')).length, 1);
 });
-test('every ALTCLI_ENABLE_* switch the host reads is written into the generated environment template', () => {
+test('the generated template includes deployment switches and omits migrated host preferences', () => {
   const flags = [...new Set(readFileSync(join(source, 'web', 'src', 'server', 'config.ts'), 'utf8').match(/env\.ALTCLI_ENABLE_[A-Z_]+/g).map((m) => m.slice(4)))];
   const template = readFileSync(join(source, 'web', '.env.example'), 'utf8');
-  assert.ok(flags.length >= 4, `expected the host switches, found ${flags.join(', ')}`);
-  for (const flag of flags) assert.match(template, new RegExp(`^${flag}=(true|false)$`, 'm'), `${flag} is missing from web/.env.example`);
+  const migrated = ['ALTCLI_ENABLE_AUTO_RECOVERY', 'ALTCLI_ENABLE_LEGACY_RELAY'];
+  for (const flag of ['ALTCLI_ENABLE_INPUT', 'ALTCLI_ENABLE_TERMINAL', 'ALTCLI_ENABLE_AGENT_LAUNCH', ...migrated]) assert.ok(flags.includes(flag), flag);
+  for (const flag of migrated) assert.doesNotMatch(template, new RegExp(`^${flag}=`, 'm'));
+  for (const flag of flags.filter(name => !migrated.includes(name))) assert.match(template, new RegExp(`^${flag}=(true|false)$`, 'm'), `${flag} is missing from web/.env.example`);
 });
 test('setup stops on dependency installation failure before editing CLI or local configuration', (t) => {
   const f = fixture(t); const result = f.run({ SETUP_TEST_NPM_EXIT: '17' });

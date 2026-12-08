@@ -1,6 +1,6 @@
 import type { ManualSession } from './terminals.ts';
 import type { AttachmentDescriptor } from './attachments.ts';
-import type { AgentId, AgentType, CommandInput, CommandRecord, ConsoleState, EventInput, PaneIdentity, SessionRegistration, TurnEvent } from './api.ts';
+import type { AgentId, AgentType, CommandInput, CommandRecord, ConsoleState, HostPreferences, EventInput, PaneIdentity, SessionRegistration, TurnEvent } from './api.ts';
 import type { Group, ImplementationRun, ImplementationTurn, JournalRecord, StandaloneStart, WorkspaceGit } from './implementation.ts';
 import type { PlanningRun, PlanTurn } from './planning.ts';
 import type { Project } from './projects.ts';
@@ -101,7 +101,10 @@ export interface Execution {
   completion?: HookEvent;
 }
 export interface HookEvent extends Omit<EventInput, 'event'> {
-  event: 'session_started' | 'turn_started' | 'turn_complete' | 'turn_interrupted' | 'outcome';
+  spool?: { key: string; seq: number };
+  endReason?: 'clear'|'resume'|'logout'|'prompt_input_exit'|'other'|'unknown';
+  startSource?: 'startup'|'resume'|'clear'|'compact'|'fork';
+  event: 'session_started' | 'session_ended' | 'turn_started' | 'turn_complete' | 'turn_interrupted' | 'outcome';
   commandId?: string;
   sourceTurnId?: string;
   identity?: PaneIdentity;
@@ -120,10 +123,12 @@ export interface HookEvent extends Omit<EventInput, 'event'> {
 export interface HistoryCommand extends CommandRecord { runId: string | null; pairId: string | null; groupId: string | null;
   /** The worktree root its run executed in, so the console shows one checkout's history. */
   repository: string | null }
-export interface WorkflowState extends ConsoleState {
+export interface WorkflowState extends ConsoleState, HostPreferences {
+  /** Registration IDs of live workspace agents launched or explicitly adopted in their recorded checkout. */
+  liveLaunchSessionIds: string[];
+  recoveries?: import('./launches.ts').AgentRecovery[];
   manualSessions?: ManualSession[];
   groups: Group[];
-  legacyEnabled: boolean;
   sessions: ManagedSession[];
   commands: HistoryCommand[];
   runs: RelayRun[];
@@ -144,6 +149,10 @@ export interface RunAction { runId: string; action: 'pause' | 'takeover' | 'cont
 export type DiscoveredKind = AgentType | 'shell';
 /** One live pane inside a discovered workspace: read-only inventory, not a registration, lifecycle or readiness signal. */
 export interface WorkspaceAgent {
+  /** A discovered host CLI that must be explicitly managed before it can join a group. */
+  external?: true;
+  /** tmux has retained this pane after its process exited. */
+  dead?: true;
   identity: PaneIdentity;
   /** Current tmux location as session:window.pane; informational and may change. */
   location: string;
@@ -177,6 +186,7 @@ export interface Workspace {
 }
 export interface SkippedDirectory { cwd: string; panes: number; reason: string }
 export interface WorkspaceDiscovery {
+  directoryAgents?: import("./launches.ts").DirectoryAgent[];
   /** Project-centered inventory; workspaces below retain the exact-directory collaboration contract. */
   projects?: Project[];
   workspaces: Workspace[];

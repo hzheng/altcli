@@ -182,7 +182,7 @@ export function PaneActions(p: PaneActionsProps) {
     const sending = action === 'send' || action === 'send_stage_relay' || action === 'send_commit' || action === 'send_commit_relay';
     if (sending && !text.trim()) return images.items.length ? `Enter an instruction for ${name} to go with the images.` : action === 'send' || action === 'send_stage_relay' ? `Enter an instruction for ${name}.` : `Enter an instruction for ${name}; there are no uncommitted changes to hand off.`;
     if (stage) {
-      if (!p.state.legacyEnabled) return 'Stage relay is disabled on this host (ALTCLI_ENABLE_LEGACY_RELAY=false).';
+      if (!p.state.legacyEnabled) return 'Stage relay is disabled on this host. Enable it in Settings → Host configuration.';
       if (!pair) return 'Stage relay needs a two-member group. Select two agents in Projects.';
       if (!git?.stageRelay?.eligible || !git.branch) return git?.stageRelay?.reason || 'Recheck the branch before starting Stage relay.';
       if (s.selectedPolicy !== 'peer') return 'Stage relay uses peer review. Choose Peer relay in settings.';

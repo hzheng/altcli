@@ -2,20 +2,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { ClearContextInput, CommandRecord, HostConfig, PairInput, RegistrationInput, RegistrationResult, RenameSession, SessionRegistration } from '../contracts/api.ts';
+import type { ClearContextInput, CommandRecord, HostConfig, PaneIdentity, PairInput, RegistrationInput, RegistrationResult, RenameSession, SessionRegistration } from '../contracts/api.ts';
 import { clearContextCommand } from '../core/clear-context.ts';
 import { describeConfig } from './config.ts';
 import type { ActivityReset, BackgroundEvidence, Execution, HookEvent, HookReceipt, InstanceState, ManagedSession, ProcessRecord, RunAction, StartInput, WorkflowState, WorkspaceDiscovery, WorkspaceReset, WorkspaceResetResult } from '../contracts/workflow.ts';
 import { backgroundAuthorization, decisionActor } from './background/action-context.ts';
 import { AppError } from '../core/errors.ts';
-import { singleLine, slugify } from '../core/validation.ts';
+import { object, singleLine, slugify } from '../core/validation.ts';
 import { assertAgentCommand, assertIdentity, suggestAgentType } from '../core/policy.ts';
 import { Controller } from './controller.ts';
 import { WorkflowStore, wireText } from './workflow-store.ts';
 import { currentBranch, resolveWorktree, sameWorktree, worktreeFingerprint } from './worktree.ts';
 import { assertExternalDataDir, isWithin } from './paths.ts';
 import { isCodexHelper } from './processes.ts';
-import { discoverWorkspaces, mockCheckout } from './workspaces.ts';
+import { launchProcess } from './provider-checkpoint.ts';
+import { discoverWorkspaces, liveLaunchSessionIds, mockCheckout } from './workspaces.ts';
 import type { BranchState, CommitAssignment, Group, GroupInput, GroupSelection, ImplementationRun, ImplementationStart, PolicyChange, PublicationResult, ReviewPreviewInput, StandaloneStart } from '../contracts/implementation.ts';
 import { archiveCommit, assertClean, assertLogPath, assertWorktreeInput, branchState, checkoutHead, gitRead, createConsentedBranch, integrationNames, isAncestor, previewCommittedRange, readPublication, taskBaseline, stageRelayEligibility, validateExistingLog, validateNewBranch, validateReviewRange } from './commit-handoff.ts';
 import { classifyAgent, groupName } from '../core/workspaces.ts';
@@ -37,11 +38,12 @@ import { parseCheckpoint, parseInteraction } from '../core/interaction-validatio
 import { InputAuthority } from './input-authority.ts';
 import { scopesFor, type InputScopes } from '../core/input-scope.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
-import { LaunchService } from './launches.ts';
-import { MockAdapter } from './adapters/mock.ts';
+import type { DirectoryAgent, LaunchInstance } from '../contracts/launches.ts';
+import { LaunchService, unavailableLaunchSnapshot } from './launches.ts';
+import { MockAdapter, mockSessions } from './adapters/mock.ts';
 import { TerminalBroker } from './terminal-broker.ts';
 import { inspectAttach, type AttachTarget } from './tmux-attach.ts';
-import { paneProcesses } from './processes.ts';
+import { foregroundPid, paneProcesses } from './processes.ts';
 import type { ManualPane, ManualReconcile, ManualSession, TerminalOpen, TerminalTarget } from '../contracts/terminals.ts';
 import { parseManualReconcile } from '../core/terminal-validation.ts';
 import { AttachmentService, imageAgent } from './attachments.ts';
@@ -50,6 +52,9 @@ import { ObservedRead } from './observation.ts';
 
 /** The writer-guard wording for each way of aligning a task branch with main. */
 const ALIGN_ACTION = { update: 'Update', rebase: 'Rebase', reset: 'Reset' } as const;
+/** Pane identities belong to one tmux server. A registration from an earlier server on the same socket can never be bound again, so its name is free. */
+const earlierServer = (other: PaneIdentity, live: PaneIdentity) =>
+  other.socketPath === live.socketPath && (other.serverPid !== live.serverPid || other.serverStarted !== live.serverStarted);
 /** The only controller exposed to HTTP. The older Controller supplies transport/read-model helpers, not scheduling. */
 export class ControlPlane {
   readonly workflow: WorkflowStore;
@@ -80,7 +85,10 @@ export class ControlPlane {
   private readonly readWorktree: (root: string) => Promise<string>;
   constructor(transport: Controller, readWorktree?: (root: string) => Promise<string>) {
     this.transport = transport;
-    this.activity = new AgentActivityTracker(this.adapter);
+    Object.assign(this.config, this.store.initializeHostPreferences({
+      autoRecovery: this.config.autoRecovery ?? true, legacyEnabled: this.config.legacyEnabled ?? true,
+    }));
+    this.activity = new AgentActivityTracker(this.adapter,undefined,this.store.db);
     this.readWorktree = readWorktree ?? (transport.config.mode === 'mock' ? async () => 'mock-worktree' : worktreeFingerprint);
     this.workflow = new WorkflowStore(this.store, join(this.config.dataDir, 'assignments'));
     this.interactions = new InteractionStore(this.store);
@@ -100,6 +108,9 @@ export class ControlPlane {
     this.launches = new LaunchService(this.config, this.store, this.projects, this.authority, tree => {
       if(this.workflow.owner(tree.indexPath) || this.store.activeFor(tree.root)) throw new AppError('WORKTREE_BUSY', 'A run or delivery owns this checkout.', 409);
     }, async () => { this.syncMockLaunches(); return sessionNamesOf(await this.adapter.listPanes()); });
+    this.launches.onRestoredBoundaryLost=item=>{if(item.identity)this.activity.clearRestored(item.identity,item.profile.adapterHint==='claude'?'claude':'codex');};
+    this.launches.onRestoredActivity=(item,state,at,detail)=>{if(item.identity)this.activity.restore(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',state,at,detail);};
+    this.launches.onCoverageLoss=(item,detail)=>{if(item.identity)this.activity.invalidate(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',detail);};
     this.transport.inputGuard = agentId => this.authority.assertAutomated(this.agentScopes(agentId));
     this.terminals = new TerminalBroker({ config: this.config, authority: this.authority,
       resolve: target => this.terminalTarget(target), begin: (input, id, generation, prior, scope) => this.beginKeyboard(input, id, generation, prior, scope),
@@ -125,10 +136,21 @@ export class ControlPlane {
   async confirmFinish(value: unknown) { await this.workspaces(); return this.finish.confirm(value); }
   async continueFinish(value: unknown) { await this.workspaces(); return this.finish.continue(value); }
   async reconcileFinish(value: unknown) { await this.workspaces(); return this.finish.reconcile(value); }
-  previewLaunchCleanup(id: string) { return this.launches.previewCleanup(id); }
+  previewLaunchCleanup(id: string, restore=false, deadSession?: import('../contracts/launches.ts').DeadSessionAction) { return this.launches.previewCleanup(id,restore,undefined,deadSession); }
   confirmLaunchCleanup(id: string, value: unknown) { return this.launches.confirmCleanup(id, value); }
-  /** The effective host configuration for the Settings tab; read-only and without the token. */
   hostConfig(): HostConfig { return describeConfig(this.config); }
+  setHostPreference(value: unknown): HostConfig {
+    if (backgroundAuthorization()) throw new AppError('OWNER_REQUIRED', 'Only the owner can change host preferences.', 403);
+    if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'The host has disabled changes.', 403);
+    const body = object(value);
+    const { setting, enabled } = body;
+    if (Object.keys(body).length !== 2 || (setting !== 'autoRecovery' && setting !== 'legacyEnabled') || typeof enabled !== 'boolean') {
+      throw new AppError('INVALID_BODY', 'Choose a host preference and a boolean value.');
+    }
+    this.store.saveHostPreference({ setting, enabled });
+    this.config[setting] = enabled;
+    return this.hostConfig();
+  }
   /** Read-only host directory browsing for choosing a project's starting checkout. */
   directories(value: unknown) { return listDirectory(value, this.config.mode); }
   private ownedRuns(): RelayRun[] {
@@ -168,7 +190,7 @@ export class ControlPlane {
   /** Resolve the original target afresh; an unverifiable worktree keeps the global barrier. */
   private async keyboardScope(target: TerminalTarget): Promise<WorktreeIdentity | null> {
     const attached = await this.terminalTarget(target);
-    const recorded = 'launchId' in target ? this.launches.batches().flatMap(b => b.items).find(i => i.id === target.launchId)?.worktree
+    const recorded = 'launchId' in target ? this.launches.batches().flatMap(b => b.items).find(i => i.id === target.launchId)?.worktree ?? this.launches.directoryAdoptions().find(i => i.id === target.launchId)?.worktree
       : this.workspaceSessions(await this.workspaces()).find(s => s.id === target.agentId && s.registrationId === target.registrationId)?.worktree;
     if (!recorded) return null;
     const pane = await this.adapter.inspect(attached.identity.paneId);
@@ -334,9 +356,20 @@ export class ControlPlane {
     const base = await this.transport.state(sessions);
     const runsOf = this.workflow.runsOf(base.commands.map((c) => c.id));
     const commands = base.commands.map((c) => ({ ...c, runId: runsOf.get(c.id)?.runId ?? null, pairId: runsOf.get(c.id)?.pairId ?? null, groupId: runsOf.get(c.id)?.groupId ?? null, repository: runsOf.get(c.id)?.repository ?? null }));
-    const activities = sessions.map((session) => instances.find((i) => i.agentId === session.id)?.status === 'current' ? this.activity.read(session)
+    await this.launches.refreshDisplay(sessions.map(s=>s.identity));
+    const activities = sessions.map((session) => instances.find((i) => i.agentId === session.id)?.status === 'current' ? this.activity.read(session,true)
       : { agentId: session.id, state: 'unknown' as const, updatedAt: null, detail: 'The current CLI instance cannot be verified.' });
-    return { ...base, commands, sessions, groups: this.workspaceGroups(discovery), legacyEnabled: this.config.legacyEnabled === true, runs: this.workflow.runs(), executions: this.workflow.activeExecutions(), instances, activities,
+    const launches = this.launches.batches().flatMap(batch => batch.items);
+    const liveIds=this.config.mode==='tmux'
+      ? discovery.workspaces.flatMap(w=>w.agents.flatMap(a=>a.observable && !a.external && a.session ? [a.session.id] : []))
+      : liveLaunchSessionIds(discovery.workspaces,[...mockSessions(),...launches.flatMap(i=>!i.closed && i.identity?[{repository:i.worktree.root,identity:i.identity}]:[])]);
+    const recoveries = this.launches.recoveryViews(launches);
+    for (const snapshot of base.snapshots) {
+      if (snapshot.status !== 'unavailable') continue;
+      const session = sessions.find(s => s.id === snapshot.agentId);
+      if (session) Object.assign(snapshot, unavailableLaunchSnapshot(session, launches, recoveries));
+    }
+    return { ...base, commands, sessions, liveLaunchSessionIds: liveIds, recoveries, groups: this.workspaceGroups(discovery), autoRecovery: this.config.autoRecovery === true, legacyEnabled: this.config.legacyEnabled === true, runs: this.workflow.runs(), executions: this.workflow.activeExecutions(), instances, activities,
       manualSessions: this.authority.pending(), interactions: this.interactions.recent(), checkpoints: this.interactions.activeCheckpoints() };
   }
   /** Same CLI process as at registration? A registration made before pids were recorded stays unknown until renewed. */
@@ -352,14 +385,15 @@ export class ControlPlane {
     if(this.adapter instanceof MockAdapter) this.adapter.launched = this.launches.batches().flatMap(b=>b.items).filter(i=>i.identity&&!i.closed).map(i=>({identity:i.identity!,cwd:i.worktree.root,location:`${i.sessionName}:0.0`,command:i.profile.adapterHint==='manual'?'sh':i.profile.adapterHint,dead:false,inMode:false,synchronized:false}));
   }
   async workspaces(): Promise<WorkspaceDiscovery> {
-    const { workspaces, skipped, error, discoveredAt, projects } = await this.workspaceInventory();
-    return { workspaces, skipped, error, discoveredAt, projects };
+    const { workspaces, skipped, error, discoveredAt, projects, directoryAgents } = await this.workspaceInventory();
+    return { workspaces, skipped, error, discoveredAt, projects, directoryAgents };
   }
   /** Subdirectory panes cannot join a group, but still share its checkout and must remain observable internally. */
   private async workspaceInventory() {
     this.syncMockLaunches();
     const sessions = this.withoutClosedLaunches(this.store.sessions() as ManagedSession[]);
     const discovery = await discoverWorkspaces(this.adapter, this.config.mode, sessions, this.config.integrationBranches);
+    if(this.config.mode==='tmux')await this.launches.observeNames(discovery.directories.flatMap(w=>w.agents));
     await Promise.all(discovery.directories.flatMap((workspace) => workspace.agents.map(async (agent) => {
       if (!agent.observable) return;
       const existing = sessions.find((session) => session.id === agent.registeredAs);
@@ -379,6 +413,7 @@ export class ControlPlane {
       // Legacy registrations without a canonical cwd retain their explicit renewal contract.
       if (existing && !moved && (!existing.cwd || !existing.worktree)) { agent.session = existing; return; }
       const id = existing?.id ?? `agent-${createHash('sha256').update(JSON.stringify([agent.identity, workspace.cwd])).digest('hex').slice(0, 24)}`;
+      if(!existing)agent.label=this.launches.replacementLabel(agent.identity)??agent.label;
       const candidate: ManagedSession = { id, label: agent.label, agentType: agent.kind as 'codex' | 'claude', repository: workspace.worktree.root,
         expectedCommand: agent.command, identity: agent.identity, relayPrompt: existing?.relayPrompt ?? 'relay', registeredAt: new Date().toISOString(), registrationId: randomUUID(), worktree: workspace.worktree, cwd: workspace.cwd };
       candidate.cliPid = await this.adapter.foreground(candidate).catch(() => null);
@@ -391,7 +426,43 @@ export class ControlPlane {
       if (existing) this.renewalBases.set(id, existing.registrationId);
       this.discovered.set(id, session); agent.session = session;
     })));
-    return { ...discovery, projects: await this.projects.discover(discovery.workspaces, sessions) };
+    const projectDirectories = discovery.directories.filter(w => w.cwd === w.worktree.root || w.agents.some(a => a.observable));
+    const projects = await this.projects.discover(projectDirectories, sessions);
+    const directoryAgents:DirectoryAgent[]=[];
+    if(this.config.mode==='tmux'){
+      const items=this.launches.batches().flatMap(b=>b.items).filter(i=>!i.closed && i.identity);
+      const managedDirectories=this.launches.directoryAdoptions();
+      const seen=new Set<string>();
+      for(const pane of discovery.panes){
+        if(seen.has(pane.identity.paneId))continue;
+        seen.add(pane.identity.paneId);
+        const workspace=discovery.directories.find(w=>w.cwd===pane.cwd && w.socketPath===pane.identity.socketPath);
+        const copies=workspace?.agents.filter(a=>isDeepStrictEqual(a.identity,pane.identity)) ?? [];
+        const agent=copies[0] ?? classifyAgent(pane,[]);
+        if(!agent.observable || (agent.kind!=='codex' && agent.kind!=='claude'))continue;
+        const session=agent.session;
+        const item=session && this.recordedLaunch(session,items);
+        if(item && item.worktree.root===pane.cwd && isDeepStrictEqual(session.identity,pane.identity) &&
+          (!item.adopted || await launchProcess(item)))continue;
+        for (const copy of copies) copy.external=true;
+        const cliPid=session?.cliPid ?? await foregroundPid(pane.identity.panePid);
+        const saved=managedDirectories.find(r=>r.directory===pane.cwd && r.adopted.cliPid===cliPid && isDeepStrictEqual(r.identity,pane.identity));
+        const managed=saved && await launchProcess(saved);
+        const project=projects.find(p=>p.worktrees.some(t=>t.path===pane.cwd));
+        const tree=project?.worktrees.find(t=>t.path===pane.cwd && t.identity && t.head && !t.error);
+        directoryAgents.push({directory:pane.cwd,identity:pane.identity,location:pane.location,provider:agent.kind,cliPid,reason:agent.reason ?? (cliPid ? null : 'The host could not verify the foreground CLI process.'),
+          worktreeRoot:workspace?.worktree.root, ...(managed?{managementId:saved.id}:{}),...(project&&tree?{projectId:project.id,worktreeId:tree.id}:{})});
+      }
+      for(const saved of managedDirectories)if(!directoryAgents.some(a=>a.managementId===saved.id)){
+        directoryAgents.push({directory:saved.directory,identity:saved.identity,cliPid:null,managementId:saved.id,provider:saved.provider,
+          worktreeRoot:saved.worktree?.root,location:saved.sessionName,reason:'The managed CLI is no longer present in this directory.'});
+      }
+      for(const workspace of discovery.workspaces){
+        const ids=workspace.agents.filter(a=>a.eligible && !a.external && a.session).map(a=>a.identity.paneId);
+        workspace.group=ids.length?[...new Set(ids)]:null;
+      }
+    }
+    return { ...discovery, projects, directoryAgents };
   }
   async previewWorktree(input: WorktreePreviewInput) { await this.workspaces(); return this.projects.preview(input); }
   async createWorktree(input: WorktreeCreateInput) { return this.authority.automated(() => this.createWorktreeAdmitted(input), scopesFor(input.source)); }
@@ -557,8 +628,9 @@ export class ControlPlane {
     const { renamed, failed } = await this.launches.renameSessions(input.worktreeId, renames);
     const last = (branch: string) => branch.split('/').pop()!;
     this.store.db.transaction(() => {
+      this.launches.followBranch(input.worktreeId,input.branch,input.newBranch);
       for (const r of renamed) for (const session of this.store.sessions()) {
-        if (isDeepStrictEqual(session.identity, r.identity) && session.label === r.from && !this.store.sessions().some((other) => other.label === r.to)) this.store.saveSession({ ...session, label: r.to });
+        if (isDeepStrictEqual(session.identity, r.identity) && session.label === r.from && !this.store.sessions().some((other) => other.label === r.to && !earlierServer(other.identity, session.identity))) this.store.saveSession({ ...session, label: r.to });
       }
       for (const group of this.store.groups()) if (group.repository === input.worktree.root && group.name === last(input.branch)) { this.store.removeGroup(group.id); this.store.saveGroup({ ...group, name: last(input.newBranch) }); }
     }).immediate();
@@ -596,26 +668,40 @@ export class ControlPlane {
   private withoutClosedLaunches(sessions: ManagedSession[]): ManagedSession[] {
     const closed = this.launches.batches().flatMap(batch => batch.items.flatMap(item => {
       const identity = item.identity ?? item.placeholder;
-      return item.closed && identity ? [identity] : [];
+      return item.closed && !item.adopted && identity ? [identity] : [];
     }));
     return sessions.filter(session => !closed.some(identity => identity.socketPath === session.identity.socketPath &&
       identity.serverPid === session.identity.serverPid && identity.serverStarted === session.identity.serverStarted &&
       identity.paneId === session.identity.paneId));
   }
-  private workspaceSessions(discovery: WorkspaceDiscovery): ManagedSession[] {
+  private workspaceSessions(discovery: WorkspaceDiscovery, includeExternal = false): ManagedSession[] {
     const sessions = new Map((this.store.sessions() as ManagedSession[]).map((session) => [session.id, session]));
     for (const workspace of discovery.workspaces) for (const agent of workspace.agents) if (agent.session) sessions.set(agent.session.id, agent.session);
-    return this.withoutClosedLaunches([...sessions.values()]);
+    const inventory = this.withoutClosedLaunches([...sessions.values()]);
+    if (includeExternal || this.config.mode !== 'tmux') return inventory;
+    const external = discovery.directoryAgents ?? [];
+    const owned = this.ownedRuns().flatMap(run => run.participants.map(p => p.id));
+    return inventory.filter(s => owned.includes(s.id) || !external.some(a => isDeepStrictEqual(a.identity, s.identity)));
   }
   private async checkoutSessions(): Promise<ManagedSession[]> {
     const inventory = await this.workspaceInventory();
-    return this.workspaceSessions({ ...inventory, workspaces: inventory.directories });
+    return this.workspaceSessions({ ...inventory, workspaces: inventory.directories }, true);
+  }
+  private recordedLaunch(session:ManagedSession,items:LaunchInstance[]) {
+    return items.find(i=>!i.closed && i.worktree.root===session.repository && isDeepStrictEqual(i.identity,session.identity) &&
+      (!i.adopted || (i.adopted.cliPid===session.cliPid && i.profile.adapterHint===session.agentType)));
+  }
+  private assertManagedSelection(members:ManagedSession[]) {
+    if(this.config.mode!=='tmux')return;
+    const items=this.launches.batches().flatMap(b=>b.items);
+    if(members.some(member=>!this.recordedLaunch(member,items)))throw new AppError('EXTERNAL_AGENT','Add this agent from External agents before selecting it for the workspace group.',409);
   }
   private isRenewal(member: ManagedSession, current: ManagedSession): boolean {
     return this.renewalBases.get(member.id) === current.registrationId && this.discovered.get(member.id)?.registrationId === member.registrationId;
   }
   /** Persist only exact identities already revalidated for a deliberate edit or Start. */
   private bindMembers(members: ManagedSession[]): void {
+    this.assertManagedSelection(members);
     for (const member of members) {
       this.projects.assertWorktreeReady(member.repository);
       if (this.workflow.owner(member.worktree?.indexPath ?? member.repository)) throw new AppError('WORKTREE_BUSY', 'This worktree already has an execution owner. Inspect and take over before starting different work.', 409);
@@ -653,7 +739,7 @@ export class ControlPlane {
       const frozen = owned?.implementation?.group ?? owned?.planning?.group;
       if (frozen) return frozen;
       // Temporary input modes must not remove a verified CLI from its group or close its terminal.
-      const available = workspace.agents.flatMap((agent) => agent.session ? [agent.session.id] : []);
+      const available = [...new Set(workspace.agents.flatMap((agent) => !agent.external && agent.session ? [agent.session.id] : []))];
       const members = stored ? stored.members.filter((id) => available.includes(id)) : available;
       const signature = JSON.stringify([workspace.socketPath, workspace.cwd]);
       const id = stored?.id ?? `workspace-${createHash('sha256').update(signature).digest('hex').slice(0, 20)}`;
@@ -669,14 +755,15 @@ export class ControlPlane {
     if (!session) throw new AppError('NOT_REGISTERED', 'No registration with this id.', 404);
     this.unlocked(session);
     if (session.registrationId !== input.expectedRegistrationId || session.label !== input.expectedLabel) throw new AppError('TARGET_CHANGED', 'This registration changed. Refresh before renaming it.', 409);
-    if (sessions.some((other) => other.id !== id && other.label === input.label)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
+    const holds = (other: SessionRegistration) => other.id !== id && other.label === input.label && !earlierServer(other.identity, session.identity);
+    if (sessions.some(holds)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
     await this.validateMembers([session], session.cwd, true);
-    if (this.store.sessions().some((other) => other.id !== id && other.label === input.label)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
+    if (this.store.sessions().some(holds)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
     this.bindMembers([session]);
     const current = this.store.sessions().find((candidate) => candidate.id === id)!;
     if (current.label !== input.expectedLabel) throw new AppError('TARGET_CHANGED', 'This name changed. Refresh before renaming it.', 409);
     const renamed = { ...session, label: input.label };
-    this.store.saveSession(renamed);
+    this.store.saveSession(renamed);this.launches.observeLabel(renamed);
     return renamed;
   }
   private unlocked(session: SessionRegistration): void {
@@ -730,6 +817,7 @@ export class ControlPlane {
     if (members.some((s) => !s?.registrationId || !s.worktree)) throw new AppError('GIT_IDENTITY_REQUIRED', 'Re-register both panes to discover their canonical worktree and index before creating a pair.', 409);
     for (const member of members) this.unlocked(member!);
     if (!sameWorktree(members[0]!.worktree, members[1]!.worktree)) throw new AppError('DIFFERENT_WORKTREE', 'A relay requires the same canonical worktree and Git index.', 409);
+    this.assertManagedSelection(members as ManagedSession[]);
     const pair = this.transport.createPair(input);
     this.store.saveGroup({ id: pair.id, name: pair.name, repository: pair.repository, cwd: members[0]!.cwd ?? null, members: pair.sessions, revision: 1, createdAt: pair.createdAt, legacyPairId: pair.id });
     return pair;
@@ -746,6 +834,7 @@ export class ControlPlane {
     if (this.store.groups().some((g) => g.id === id)) throw new AppError('GROUP_EXISTS', 'A group with this name already exists.', 409);
     const group: Group = { id, name: input.name, repository: members[0]!.repository, cwd, members: input.members, revision: 1, createdAt: new Date().toISOString(), legacyPairId: null };
     this.store.db.transaction(() => {
+      this.assertManagedSelection(members);
       this.store.saveGroup(group);
       if (members.length === 2) this.store.savePair({ id, name: input.name, repository: group.repository, sessions: [members[0]!.id, members[1]!.id], createdAt: group.createdAt });
     }).immediate();
@@ -764,7 +853,7 @@ export class ControlPlane {
     const discovery = await this.workspaces();
     const current = this.workspaceGroups(discovery).find((candidate) => candidate.id === id);
     if (!current || current.revision !== input.expectedRevision) throw new AppError('GROUP_CHANGED', 'Another client changed this group. Recheck before saving.', 409);
-    const eligible = discovery.workspaces.find((workspace) => workspace.cwd === group.cwd && workspace.worktree.root === group.repository)!.agents.filter((agent) => agent.eligible);
+    const eligible = discovery.workspaces.find((workspace) => workspace.cwd === group.cwd && workspace.worktree.root === group.repository)!.agents.filter((agent) => agent.eligible && !agent.external);
     if (input.members.some((member) => !eligible.some((agent) => agent.session?.id === member))) throw new AppError('GROUP_CHANGED', 'The eligible agents changed. Recheck before selecting members.', 409);
     const latest = this.workspaceSessions(discovery);
     if (members.some((member) => latest.find((session) => session.id === member.id)?.registrationId !== input.registrations[member.id])) throw new AppError('TARGET_CHANGED', 'An instance changed while checking the selection.', 409);
@@ -879,7 +968,7 @@ export class ControlPlane {
   private async submitAdmitted(input: StartInput): Promise<CommandRecord> {
     // An existing request returns its recorded result even if the host has since disabled Stage relay.
     const fresh = !this.workflow.execution(input.requestId);
-    if (fresh && !this.config.legacyEnabled) throw new AppError('STAGE_RELAY_DISABLED', 'Stage relay is disabled on this host (ALTCLI_ENABLE_LEGACY_RELAY=false). Remove that line or set it to true and restart the host to use Stage relay.', 409);
+    if (fresh) this.assertStageEnabled();
     if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
     const discovery = await this.workspaces();
     const stored = this.store.sessions() as ManagedSession[];
@@ -909,13 +998,23 @@ export class ControlPlane {
     }
     if (fresh && unbound) {
       await this.validateMembers(participants, workspaceGroup?.cwd ?? undefined, true);
-      this.bindMembers(participants);
     }
+    // Settings may have changed during discovery. A duplicate still returns its original run.
+    if (!this.workflow.execution(input.requestId)) this.assertStageEnabled();
+    if (fresh) {
+      this.assertManagedSelection(participants);
+      if(this.config.mode==='tmux' && participants.some(p=>!discovery.workspaces.some(w=>w.agents.some(a=>!a.external && a.session?.id===p.id))))
+        throw new AppError('EXTERNAL_AGENT','Select live managed agents before starting a relay.',409);
+    }
+    if (fresh && unbound) this.bindMembers(participants);
     const turn = this.workflow.start(input, participants, pair?.id ?? null);
     await this.pump(turn.runId);
     const record = this.store.get(turn.commandId);
     if (!record) throw new AppError('RUN_PAUSED', 'The run is paused before delivery. Nothing was replayed.', 409);
     return record;
+  }
+  private assertStageEnabled(): void {
+    if (!this.config.legacyEnabled) throw new AppError('STAGE_RELAY_DISABLED', 'Stage relay is disabled in Settings → Host configuration.', 409);
   }
   /** A new Stage relay start requires the exact eligible branch and commit the server reads now. */
   private async assertStageStart(input: StartInput, root: string): Promise<void> {
@@ -1296,6 +1395,10 @@ export class ControlPlane {
   }
 
   async recordEvent(input: HookEvent): Promise<HookReceipt> {
+    if(input.event==='session_ended'||input.event==='session_started'&&input.startSource&&['fork','clear','compact'].includes(input.startSource)){
+      this.launches.importObservations(input.paneId);
+      return {accepted:false,reason:'Session transition observed for display.',event:null};
+    }
     this.lifecycleRevision++; this.lifecycleObservations++;
     try { return await this.recordObservedEvent(input); }
     finally { this.lifecycleRevision++; this.lifecycleObservations--; }
@@ -1309,6 +1412,7 @@ export class ControlPlane {
     native.revision++; native.active++;
     try {
       await this.observeCheckpointActivity(input);
+      if(input.spool)this.launches.importObservations(input.paneId);
       await this.activity.record(input, observed);
     } finally { native.revision++; native.active--; }
     if (input.event === 'turn_interrupted' && input.commandId) {

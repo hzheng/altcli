@@ -290,3 +290,15 @@ command confirmations disclose this access before authorization. Do not exempt w
 activity checks or bypass another writer to avoid assistant self-interference.
 See the [open choices](OPEN-DECISIONS.md#proposed-app-wide-assistance-and-completion-choices)
 and [planned adversarial checks](TESTING.md#proposed-app-wide-assistance-and-completion-checks).
+
+The recovery journal contains bounded lifecycle metadata, provider UUIDs, tmux
+identity, process generation, names and settlement facts. Its private stream
+directories accept regular owner-only records up to 4 KiB. Each stream retains at
+most 4096 pending records and an overflow marker. Import resolves the stream from
+the recorded launch. Historical entries never enter workflow delivery.
+
+Schema 25 stores only allowlisted launch environment values in private SQLite
+records. Recovery inventory omits these values. An exact resume UUID is a local
+provider conversation identifier visible in the preview and tmux start argv.
+The host preference authorizes reopening the last reliably saved ID after verified loss.
+A missing or conflicting selection requires inspection. Restoring a CLI grants no workflow continuation authority.

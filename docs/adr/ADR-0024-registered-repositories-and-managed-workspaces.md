@@ -139,3 +139,8 @@ agents and new base-checkout quick fixes; base-checkout execution, arbitrary ado
 would need a revised decision, not an undocumented bypass. A registry and a dedicated server certify neither
 operating-system isolation, exclusive filesystem use nor the absence of background work. Performance gains are
 expected from not inspecting unrelated directories, but none is claimed until measured.
+
+Schema 25 records a logical coding agent across its explicitly linked launch generations.
+This is the recorded agent identity for I2. Each execution has its own launch UUID and
+registration. Recovery reads enrolled generations only. The startup authority and its
+provider qualifications are specified in [ADR-0021](ADR-0021-project-entry-and-agent-launch.md#december-7-amendment--startup-recovery).

@@ -2,16 +2,17 @@ import { expect, test, type Page, type APIRequestContext } from '@playwright/tes
 import type { WorkspaceDiscovery, WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
 import type { DirectoryListing, FinishPreview, ProjectWorktree, TaskFinish, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreePreview } from '../src/contracts/projects';
-import { observationTransport, expandAgents, expandWorktree } from './ui';
+import { observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
 
 const token = 'a'.repeat(64); // test fixture only
 const headers = { Authorization: `Bearer ${token}` };
-async function fixture(page: Page, request: APIRequestContext, inputEnabled = true) {
-  const inventory = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
+async function fixture(page: Page, request: APIRequestContext, inputEnabled = true, supplied?:WorkspaceDiscovery, recoveries?:WorkflowState['recoveries']) {
+  const inventory = supplied ?? await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   inventory.projects = inventory.projects!.filter((p) => p.name === 'project');
   inventory.workspaces = inventory.workspaces.filter((w) => w.worktree.root === '/demo/project');
   const state = await (await request.get('/api/v1/state', { headers })).json() as WorkflowState;
   state.runs = []; state.executions = []; state.reservations = []; state.inputEnabled = inputEnabled;
+  if (recoveries) state.recoveries = recoveries;
   await page.route('**/api/v1/workspaces', (route) => route.fulfill({ json: inventory }));
   await page.route('**/api/v1/state', (route) => route.fulfill({ json: state }));
   await page.goto('/'); await page.getByLabel('Host access token').fill(token); await page.getByRole('button', { name: 'Open console' }).click();
@@ -1087,7 +1088,7 @@ test('Finish branch previews app sessions, needs the stop acknowledgement, close
     sessions: [{ launchId: crypto.randomUUID(), sessionName: 'CX-feature-finished', sessionId: '$3', windowId: '@3', server: { pid: '1', started: '2', socketPath: '/tmp/fixture' }, closable: true, reason: null, clients: 1,
       panes: [{ paneId: '%5', windowId: '@3', cwd: target.path, command: 'codex', dead: false, agent: 'CX-feature-finished', activity: 'working', root: proc('100', 'codex'), processes: [proc('100', 'codex'), proc('101', 'npm')] }] },
       { launchId: crypto.randomUUID(), sessionName: 'CC-feature-finished', sessionId: '$4', windowId: '@4', server: { pid: '1', started: '2', socketPath: '/tmp/fixture' }, closable: false, reason: 'A window is shared with another session. Close it yourself.', clients: 0, panes: [] }],
-    others: [{ paneId: '%9', location: 'mine:0.0', command: 'zsh' }],
+    others: [{ paneId: '%9', location: 'mine:0.0', command: 'zsh' }], missing: [{ launchId: crypto.randomUUID(), sessionName: 'CC-feature-gone' }],
     git: { branch: 'feature/finished', head: target.head!, targetRef: 'refs/heads/main', targetHead: 'b'.repeat(40), ahead: 2, behind: 1, dirty: false, changeCount: 0, integration: 'integrated', integratedBy: 'squash', integratedCommit: 'b'.repeat(40), note: null },
     run: null, blockers: [], active: true };
   const bodies: Record<string, unknown[]> = { confirm: [], continue: [] };
@@ -1108,9 +1109,10 @@ test('Finish branch previews app sessions, needs the stop acknowledgement, close
   await expect(finish).toBeVisible();
   expect((await panel.boundingBox())!.y).toBeGreaterThan((await finish.boundingBox())!.y);
   await expect(panel).toContainText('not closed: A window is shared with another session.'); await expect(panel).toContainText('zsh (mine:0.0)');
+  await expect(panel).toContainText('Recorded agents whose sessions are already gone: CC-feature-gone. Finishing stops their startup recovery.');
   await expect(panel).toContainText('2 ahead, 1 behind main'); await expect(panel).toContainText('Integration proven: squash commit');
   await expect(panel.getByRole('img', { name: 'Working' })).toBeVisible();
-  const close = panel.getByRole('button', { name: 'Close 1 session', exact: true });
+  const close = panel.getByRole('button', { name: 'Close 1 session and stop recovery for 1 agent', exact: true });
   await panel.getByLabel('Close the sessions, then remove the worktree (the branch is kept)').check();
   await expect(close).toBeDisabled(); expect(bodies.confirm).toEqual([]);
   await panel.getByRole('checkbox', { name: /Stop these sessions anyway/ }).check();
@@ -1133,4 +1135,238 @@ test('Finish branch previews app sessions, needs the stop acknowledgement, close
   await expect.poll(() => bodies.continue).toEqual([{ requestId: shown.requestId, revision: 3, removal: { ...removal, confirm: true } }]);
   await expect(page.getByRole('button', { name: 'Open feature/finished', exact: true })).toHaveCount(0);
   expect(bodies.confirm).toHaveLength(1);
+});
+
+test('an unavailable terminal opens cleanup and recreation for only its recorded tmux launch',async({page,request},info)=>{
+  const state=await (await request.get('/api/v1/state',{headers})).json() as WorkflowState;
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,tree=project.worktrees[0]!;
+  const session=state.sessions.find(s=>s.id==='codex')!,id=crypto.randomUUID(),other=crypto.randomUUID();
+  const snapshot=state.snapshots.find(s=>s.agentId===session.id)!;
+  Object.assign(snapshot,{status:'unavailable',text:'',error:'Unexpected tmux metadata. Refusing to infer target identity.',
+    launch:{projectId:project.id,worktreeId:tree.id,launchId:id}});
+  const config=await (await request.get('/api/v1/config',{headers})).json();
+  await page.route('**/api/v1/config',r=>r.fulfill({json:{...config,terminalEnabled:info.project.name==='desktop'}}));
+  await page.route('**/api/v1/state',r=>r.fulfill({json:state}));
+  const item={id,worktreeId:tree.id,worktree:tree.identity,sessionName:'same-name',profile:{adapterHint:'claude',args:[]},status:'running',message:'Previously observed.'};
+  await page.route('**/api/v1/launches',r=>r.fulfill({json:[{items:[{...item,id:other},item]}]}));
+  await page.route('**/api/v1/launches/missing',r=>r.fulfill({json:[other,id]}));
+  const previews:string[]=[];
+  await page.route('**/api/v1/launches/*/cleanup/preview',r=>{
+    previews.push(r.request().url());
+    return r.fulfill({json:{requestId:crypto.randomUUID(),digest:'cleanup',sessionName:item.sessionName,state:'missing',blockers:[]}});
+  });
+  await page.route('**/api/v1/launches/preview',r=>{
+    expect(r.request().postDataJSON()).toEqual({projectId:project.id,recreateLaunchIds:[id]});
+    return r.fulfill({json:{items:[],blockers:['Fixture ends at preview.']}});
+  });
+  await page.goto('/');await page.getByLabel('Host access token').fill(token);await page.getByRole('button',{name:'Open console'}).click();
+  await selectAgent(page,session.label);await showSurface(page,'Terminal');
+  const pane=page.getByRole('article',{name:session.label+' pane',exact:true});
+  await expect(pane).toContainText(snapshot.error!);
+  await pane.getByRole('button',{name:'Close or recreate tmux session…'}).click();
+  const card=page.locator('#launch-card-'+id);await expect(card).toBeFocused();
+  expect(previews).toEqual([]);
+  await card.getByRole('button',{name:'Clean up…',exact:true}).click();
+  await expect(card.getByRole('button',{name:'Remove launch card'})).toBeDisabled();
+  expect(previews).toHaveLength(1);expect(previews[0]).toContain('/'+id+'/cleanup/preview');
+  await card.getByRole('button',{name:'Cancel cleanup'}).click();
+  await card.getByRole('button',{name:'Recreate same-name…'}).click();
+  await expect(card.getByRole('alert')).toHaveText('Fixture ends at preview.');
+});
+
+test('an exited pane row deletes or prepares recreation under the displayed tmux name',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,tree=project.worktrees[0]!;
+  const workspace=inventory.workspaces.find(w=>w.worktree.root===tree.path)!,name='ql-CC-main',id=crypto.randomUUID();
+  const row={...workspace.agents[0]!,identity:{...workspace.agents[0]!.identity,paneId:'%82'},session:undefined,
+    location:name+':1.1',command:'exited',dead:true as const,eligible:false,reason:"The pane's process exited."};
+  workspace.agents.push(row);
+  const item={id,worktreeId:tree.id,worktree:tree.identity,identity:row.identity,sessionName:'old-name',executable:'/bin/fixture',
+    profile:{adapterHint:'claude',args:[]},status:'exited',message:'Exited'};
+  let removed=false,action='';const consent=crypto.randomUUID();
+  const closed={...item,closed:{cleanupId:consent},cleanup:{requestId:consent,status:'done',deadSession:{name,action:'recreate'}}};
+  await page.route('**/api/v1/launches',r=>r.fulfill({json:[{items:[removed?closed:item]}]}));
+  await page.route('**/api/v1/launches/missing',r=>r.fulfill({json:removed?[id]:[]}));
+  await page.route(`**/api/v1/launches/${id}/cleanup/preview`,r=>{
+    const choice=r.request().postDataJSON().deadSession;expect(choice.name).toBe(name);action=choice.action;
+    return r.fulfill({json:{requestId:consent,digest:'digest',state:'dead',sessionName:name,deadSession:choice,blockers:[]}});
+  });
+  await page.route(`**/api/v1/launches/${id}/cleanup`,r=>{
+    expect(r.request().postDataJSON()).toEqual({requestId:consent,digest:'digest',confirmInspected:true});
+    removed=true;workspace.agents=workspace.agents.filter(a=>a!==row);return r.fulfill({json:closed});
+  });
+  await page.route('**/api/v1/launches/preview',r=>{
+    expect(r.request().postDataJSON()).toEqual({projectId:project.id,recreateLaunchIds:[id]});
+    return r.fulfill({json:{requestId:crypto.randomUUID(),digest:'fresh',items:[{...item,sessionName:name,head:'a'.repeat(40),recreates:{launchId:id}}],blockers:[]}});
+  });
+  await fixture(page,request,true,inventory);await expandAgents(page,tree.path.split('/').pop()!);
+  const exited=page.getByRole('row').filter({hasText:name+':1.1'});
+  await exited.getByRole('button',{name:`Delete ${name}…`,exact:true}).click();
+  const deletion=page.getByRole('dialog',{name:`Delete ${name}`,exact:true});
+  await expect(deletion.getByRole('button',{name:'Remove dead session'})).toBeDisabled();
+  expect(action).toBe('delete');
+  await deletion.getByRole('button',{name:'Cancel cleanup'}).click();expect(removed).toBe(false);
+  await exited.getByRole('button',{name:`Recreate ${name}…`,exact:true}).click();
+  const recreation=page.getByRole('dialog',{name:`Recreate ${name}`,exact:true});
+  await recreation.getByRole('checkbox',{name:/I inspected/}).check();expect(action).toBe('recreate');
+  await recreation.getByRole('button',{name:'Remove and continue to recreation'}).click();
+  const form=page.getByRole('region',{name:'Launch agents in '+tree.path,exact:true});
+  await expect(form.getByRole('button',{name:`Recreate ${name}`,exact:true})).toBeEnabled();
+});
+
+test('agent recovery appears in the worktree Agents tab and stays off Console',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),stoppedId=crypto.randomUUID(),cleanupId=crypto.randomUUID(),conversation=crypto.randomUUID(),at=new Date().toISOString();
+  const profile={id:crypto.randomUUID(),label:'Claude',executable:'claude',revision:1,adapterHint:'claude',enabled:true,purpose:'agent',args:[]};
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/claude',sessionName:'saved-agent',profile,status:'uncertain',phase:'observed',identity:null,message:'Inspect the missing session.'};
+  const replacement={...item,id:crypto.randomUUID(),agentId:id,status:'failed',phase:'executing',
+    recreates:{launchId:id},message:'The replacement never started.'};
+  const stoppedItem={...item,id:stoppedId,sessionName:'old-agent',status:'reconciled',message:'Session cleaned up.',
+    cleanup:{requestId:cleanupId,digest:'c'.repeat(64),status:'done',acknowledgedAt:at},closed:{cleanupId,at}};
+  const liveItem={...item,id:crypto.randomUUID(),sessionName:'live-agent',status:'running'};
+  const base={generation:1,provider:'claude',nameSource:'hook-observed',nameAt:at,conversation:'unknown',conversationId:conversation,
+    history:[{id:conversation,at}],lastExit:null,lastActivity:null,attemptStep:null,pendingLaunchId:null,worktreeId:worktree.id};
+  const recovery={...base,agentId:id,launchId:id,label:'saved-agent',sessionName:'saved-agent',intent:'running',stoppedBy:null,
+    status:'needs-inspection',code:'coverage-unverified',detail:'Offline coverage is unknown.'};
+  const stopped={...base,agentId:stoppedId,launchId:stoppedId,label:'old-agent',sessionName:'old-agent',intent:'stopped',
+    stoppedBy:{kind:'cleanup',id:cleanupId,at},status:'stopped',code:'cleanup',detail:'Stopped by the confirmed cleanup action.'};
+  const live={...recovery,agentId:liveItem.id,launchId:liveItem.id,label:liveItem.sessionName,sessionName:liveItem.sessionName,status:'reused',code:'live',detail:'Original agent is running.'};
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[id]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[recovery,stopped,live]}));
+  await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item,stoppedItem,replacement,liveItem]}]}));
+  await fixture(page,request,true,undefined,[recovery,stopped,live] as WorkflowState['recoveries']);
+  const sections=page.getByRole('navigation',{name:'Sections'});
+  await sections.getByRole('button',{name:'Console',exact:true}).click();
+  const consolePanel=page.locator('.section-panel:visible');
+  await expect(consolePanel.getByText(/^Agent recovery\b/i)).toHaveCount(0);
+  await expect(consolePanel.getByText(/^Stopped agents and recovery/)).toHaveCount(0);
+  await expect(consolePanel.getByText(recovery.detail,{exact:false})).toHaveCount(0);
+  await sections.getByRole('button',{name:'Projects',exact:true}).click();
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  const summary=page.getByText('Stopped agents and recovery (2)',{exact:true});
+  const group=page.locator('details.launch-history').filter({has:summary});
+  const card=group.locator('#launch-card-'+replacement.id);
+  await expect(card).toContainText(recovery.detail);
+  await expect(card.getByRole('button',{name:/Resume saved conversation/})).toBeVisible();
+  const entry=group.locator('#launch-card-'+stoppedId);
+  await expect(entry.getByRole('button',{name:/Resume saved conversation/})).toBeVisible();
+  await summary.click();
+  await expect(card).toBeHidden();
+  await expect(entry).toBeHidden();
+  await expect(page.getByRole('group',{name:'Launch live-agent',exact:true})).toBeVisible();
+});
+
+test('a saved conversation requires an explicit choice and previews its literal resume UUID',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),conversation=crypto.randomUUID(),at=new Date().toISOString();
+  const profile={id:crypto.randomUUID(),label:'Claude',executable:'claude',revision:1,adapterHint:'claude',enabled:true,purpose:'agent',args:[]};
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/claude',sessionName:'saved-agent',profile,status:'uncertain',phase:'observed',identity:null,message:'Inspect the missing session.'};
+  const recovery={agentId:id,launchId:id,pendingLaunchId:null,worktreeId:worktree.id,intent:'running',status:'needs-inspection',
+    code:'coverage-unverified',detail:'Offline coverage is unknown.',history:[{id:conversation,at}],nameSource:'hook-observed',
+    nameAt:at,sessionName:item.sessionName,conversation:'ambiguous',conversationId:conversation};
+  const bodies:unknown[]=[],confirmed:unknown[]=[];
+  let transcript=false;
+  const requestId=crypto.randomUUID(),digest='b'.repeat(64);
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[id]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[recovery]}));
+  await page.route('**/api/v1/launches',route=>{
+    if(route.request().method()==='POST'){confirmed.push(route.request().postDataJSON());return route.fulfill({json:{requestId,items:[]}});}
+    return route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item]}]});
+  });
+  await page.route('**/api/v1/launches/preview',route=>{
+    bodies.push(route.request().postDataJSON());
+    if(!transcript)return route.fulfill({status:409,json:{error:{code:'CONVERSATION_UNSAVED',message:'Codex has no saved transcript for this conversation. Launch a new agent instead.'}}});
+    return route.fulfill({json:{requestId,digest,blockers:[],items:[{...item,recreates:{launchId:id},
+      resume:{conversationId:conversation,args:['--resume',conversation],environment:'recorded'}}]}});
+  });
+  await fixture(page,request);
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  await page.getByRole('button',{name:/Resume saved conversation/}).click();
+  const card=page.getByRole('group',{name:'Launch saved-agent',exact:true});
+  await expect(card.getByRole('alert')).toContainText('no saved transcript');
+  await expect(card.getByRole('button',{name:'Recreate saved-agent…'})).toBeEnabled();
+  expect(confirmed).toEqual([]);
+  transcript=true;
+  await card.getByRole('button',{name:/Resume saved conversation/}).click();
+  const form=page.getByRole('region',{name:'Launch agents in '+worktree.path,exact:true});
+  await expect(form).toContainText(conversation);
+  await expect(form).toBeFocused();
+  await expect(form.getByRole('table')).toContainText(JSON.stringify(['/fixture/claude','--resume',conversation]));
+  const input={projectId:project.id,recreateLaunchIds:[id],resume:true,conversationIds:{[id]:conversation}};
+  expect(bodies).toEqual([input,input]);expect(confirmed).toEqual([]);
+  await form.getByRole('button',{name:'Resume in saved-agent',exact:true}).click();
+  await expect.poll(()=>confirmed).toEqual([{requestId,previewDigest:digest,confirm:true,resume:true}]);
+});
+
+for(const restored of [false,true])test(restored
+  ? 'a refused reconciliation closes the form when the provider has restored the replacement'
+  : 'a refused replacement reconciliation reloads the record, so the next confirmation uses its current state',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),at=new Date().toISOString();
+  const profile={id:crypto.randomUUID(),label:'Codex',executable:'codex',revision:1,adapterHint:'codex',enabled:true,purpose:'agent',args:['--no-daemon']};
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/codex',sessionName:'resumed-agent',profile,status:'starting',phase:'observed',identity:null,message:'Program started.'};
+  const agentId=crypto.randomUUID(),originalId=crypto.randomUUID(),batchId=crypto.randomUUID();
+  let settled=false,stateDigest='before-step';
+  const recovery=()=>({agentId,launchId:settled?id:originalId,pendingLaunchId:settled?null:id,worktreeId:worktree.id,intent:'running',status:settled?'restored':'awaiting-provider',
+    code:settled?'confirmed':'awaiting-provider',detail:settled?'Provider conversation confirmed.':'Codex resume requires manual inspection.',history:[],nameSource:'hook-observed',nameAt:at,sessionName:item.sessionName,
+    conversation:'unknown',conversationId:null,stateDigest});
+  const sent:unknown[]=[];
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[recovery()]}));
+  await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:batchId,items:[settled?{...item,status:'running'}:item]}]}));
+  await page.route(`**/api/v1/launches/${id}/reconcile`,route=>{
+    const body=route.request().postDataJSON() as {expectedDigest?:string};sent.push(body.expectedDigest);
+    return body.expectedDigest===stateDigest?route.fulfill({json:{...item,status:'reconciled'}}):
+      route.fulfill({status:409,json:{error:{code:'RECOVERY_CHANGED',message:'Inspect the current replacement before keeping it unbound.'}}});
+  });
+  await fixture(page,request);
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  await expect(page.getByText('awaiting-provider · Codex resume requires manual inspection.')).toBeVisible();
+  await page.getByRole('button',{name:'Reconcile after host inspection…'}).click();
+  await page.getByLabel('Inspection note').fill('Inspected the resumed pane.');
+  const confirm=page.getByRole('button',{name:'Record inspected reconciliation'});
+  stateDigest='after-step';settled=restored;
+  await confirm.click();
+  await expect(page.getByRole('alert').filter({hasText:'Inspect the current replacement'})).toBeVisible();
+  if(restored){
+    await expect(page.getByText('restored · Provider conversation confirmed.')).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+    expect(sent).toEqual(['before-step']);
+    return;
+  }
+  await confirm.click();
+  await expect.poll(()=>sent).toEqual(['before-step','after-step']);
+});
+
+test('Finish branch stops recovery for agents whose sessions are gone, while an empty preview stays blocked', async ({ page, request }) => {
+  const inventory = await fixture(page, request); const project = inventory.projects![0]!;
+  const target = tree('/home/fixture/tasks/finished', 'feature/finished'); project.worktrees.push(target);
+  const previewOf = (missing: FinishPreview['missing']): FinishPreview => ({ projectId: project.id, worktreeId: target.id, requestId: crypto.randomUUID(), digest: 'd'.repeat(64), worktree: target.identity!,
+    branch: 'feature/finished', sessions: [], others: [], missing, run: null, blockers: [], active: false,
+    git: { branch: 'feature/finished', head: target.head!, targetRef: 'refs/heads/main', targetHead: 'b'.repeat(40), ahead: 2, behind: 1, dirty: false, changeCount: 0, integration: 'integrated', integratedBy: 'squash', integratedCommit: 'b'.repeat(40), note: null } });
+  let shown = previewOf([]); const bodies: unknown[] = [];
+  await page.route('**/api/v1/projects/worktrees/finish/preview', (route) => route.fulfill({ json: shown }));
+  await page.route('**/api/v1/projects/worktrees/finish', (route) => { bodies.push(route.request().postDataJSON());
+    const op: TaskFinish = { requestId: shown.requestId, input: { requestId: shown.requestId, digest: shown.digest, outcome: 'close', stopActive: false, confirm: true }, preview: shown, status: 'done', step: 'sessions', revision: 2,
+      message: '0 app sessions closed. Startup recovery stopped for 1 agent whose session was gone. The worktree and branch are kept.', sessions: [], child: null, updatedAt: new Date().toISOString() };
+    project.finishes = [op]; return route.fulfill({ json: op }); });
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expandWorktree(page, 'feature/finished');
+  const finish = await worktreeAction(page, 'Finish feature/finished'); await finish.click();
+  const panel = page.getByRole('region', { name: 'Finish feature/finished', exact: true });
+  await expect(panel).toContainText('There are no app-launched sessions to close.');
+  await expect(panel.getByRole('button', { name: 'Continue without closing sessions', exact: true })).toBeDisabled();
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  shown = previewOf([{ launchId: crypto.randomUUID(), sessionName: 'CC-feature-gone' }]); await finish.click();
+  await expect(panel).toContainText('Recorded agents whose sessions are already gone: CC-feature-gone.');
+  await expect(panel).not.toContainText('There are no app-launched sessions to close.');
+  const stop = panel.getByRole('button', { name: 'Stop recovery for 1 agent', exact: true });
+  await expect(stop).toBeEnabled(); await stop.click();
+  await expect.poll(() => bodies).toEqual([{ requestId: shown.requestId, digest: shown.digest, outcome: 'close', stopActive: false, confirm: true }]);
 });

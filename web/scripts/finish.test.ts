@@ -12,7 +12,7 @@ import { LaunchService } from '../src/server/launches.ts';
 import { loadConfig, type Config } from '../src/server/config.ts';
 import { resolveWorktree } from '../src/server/worktree.ts';
 import { FinishCoordinator, type FinishDeps, type FinishHost, type TmuxPane } from '../src/server/finish.ts';
-import type { FinishProcess, TaskFinish, WorktreeDiscard } from '../src/contracts/projects.ts';
+import type { FinishPreview, FinishProcess, TaskFinish, WorktreeDiscard } from '../src/contracts/projects.ts';
 import type { LaunchBatch, LaunchInstance } from '../src/contracts/launches.ts';
 import type { WorktreeIdentity } from '../src/contracts/workflow.ts';
 
@@ -369,4 +369,217 @@ test('restart before a child was recorded releases only the Git step for a fresh
   assert.equal(inspected.status, 'awaiting_git'); assert.equal(inspected.child, null);
   assert.ok(existsSync(path)); assert.equal(store.worktreeDiscards().length, 0);
   assert.equal(catalog.projectHeld(target.projectId), true);
+});
+
+/** Durable agent records for fixture launches, and a recovery service that reads tmux through the fixture host only. */
+async function agents(...items: LaunchInstance[]) {
+  const { newAgent, saveAgent } = await import('../src/server/agent-records.ts');
+  for (const item of items) saveAgent(store.db, newAgent(item, item.updatedAt)!);
+  return new LaunchService(config, store, catalog, authority, () => {}, async () => new Set(),
+    { absent: (s) => host.absent(s), sessionPanes: (id) => host.sessionPanes(id), kill: async () => { throw new Error('Recovery must never kill here.'); } });
+}
+const intent = async (item: LaunchInstance) => (await import('../src/server/agent-records.ts')).agentFor(store.db, item);
+test('a close-only Finish retires only the consented agent; a live session it excluded keeps running intent through recovery', async () => {
+  const { target, item, path } = await fixture();
+  const shared = recordLaunch((await resolveWorktree(path))!, host.add('$9', randomUUID(), path, proc('400', 'codex'), [], { linked: true }));
+  const recovery = await agents(item, shared);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.sessions.map((s) => [s.sessionId, s.closable]), [['$3', true], ['$9', false]]);
+  const done = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(done.status, 'done', done.message); assert.deepEqual(host.killed, ['$3']);
+  assert.equal((await intent(item))?.stoppedBy?.kind, 'finish');
+  await recovery.runRecovery();
+  assert.equal((await intent(shared))?.intent, 'running', 'an excluded live session is not retired by the completed Finish');
+  assert.ok(host.sessions.has('$9'));
+});
+test('Finish lists a running agent whose session is verifiably gone and stops its recovery once the confirmation is revalidated', async () => {
+  const { target, item, path } = await fixture();
+  const gone = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  const recovery = await agents(item, gone);
+  assert.ok((await recovery.missingSessions()).includes(gone.id));
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.missing, [{ launchId: gone.id, sessionName: gone.sessionName }]);
+  const done = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(done.status, 'done', done.message); assert.deepEqual(host.killed, ['$3']);
+  const stop = (await intent(gone))?.stoppedBy; assert.equal(stop?.kind, 'finish'); assert.equal(stop?.id, preview.requestId);
+  // No recovery pass is needed before the list and recreation checks agree.
+  assert.ok(!(await recovery.missingSessions()).includes(gone.id));
+});
+test('a completed removal stops every agent recorded for its checkout in the same transaction', async () => {
+  const { target, item, path } = await fixture();
+  const gone = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  await agents(item, gone);
+  git(root, 'merge', '--ff-only', 'feature/finished');
+  const removal = await catalog.remove({ ...await catalog.previewRemoval(target), confirm: true }, async () => {}, async () => 0);
+  assert.equal(removal.status, 'removed', removal.message);
+  for (const launch of [item, gone]) assert.deepEqual((await intent(launch))?.stoppedBy, { kind: 'removal', id: removal.input.requestId, at: removal.updatedAt });
+});
+test('a session the connected server does not list is unknown: Finish neither retires nor closes it', async () => {
+  const { target, item, path } = await fixture();
+  // The original server still runs on another socket, so absence cannot be established from here.
+  const elsewhere = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  host.absence = (id) => id === '$5' ? null : !host.sessions.has(id);
+  await agents(item, elsewhere);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.missing, []);
+  assert.deepEqual(preview.sessions.map((s) => [s.sessionId, s.closable]), [['$3', true], ['$5', false]]); assert.match(preview.sessions[1]!.reason!, /verified present or absent/);
+  const done = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(done.status, 'done', done.message); assert.deepEqual(host.killed, ['$3']);
+  assert.equal((await intent(elsewhere))?.intent, 'running');
+});
+test('a new server reusing a verified-gone session ID is an unrelated occupant, and the original agent is still retired', async () => {
+  const { target, item, path } = await fixture();
+  const gone = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  host.add('$5', 'not-a-launch', path, proc('600', 'zsh'), [], { serverPid: '5151', serverStarted: '1800000000', marker: '' });
+  host.absence = (id) => id === '$5' ? true : !host.sessions.has(id);
+  await agents(item, gone);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.missing, [{ launchId: gone.id, sessionName: gone.sessionName }]);
+  assert.deepEqual(preview.sessions.map((s) => s.sessionId), ['$3']); assert.ok(preview.others.some((o) => o.command === 'zsh'));
+  const done = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(done.status, 'done', done.message); assert.deepEqual(host.killed, ['$3']); assert.ok(host.sessions.has('$5'));
+  assert.equal((await intent(gone))?.stoppedBy?.kind, 'finish');
+});
+test('a stale preview records no stopped intent: a branch change fails before any kill and every agent keeps running', async () => {
+  const { target, item, path } = await fixture();
+  const gone = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  await agents(item, gone);
+  const preview = await finish.preview(target);
+  assert.equal(preview.missing?.length, 1);
+  git(path, 'switch', '-c', 'feature/other');
+  const refused = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(refused.status, 'failed'); assert.deepEqual(host.killed, []);
+  for (const launch of [item, gone]) assert.equal((await intent(launch))?.intent, 'running');
+});
+test('with nothing to close, a confirmed Finish stops recovery for the gone agents after revalidation and reports it', async () => {
+  const { target, item } = await fixture([]);
+  host.sessions.delete('$3');
+  await agents(item);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.sessions, []); assert.deepEqual(preview.missing, [{ launchId: item.id, sessionName: item.sessionName }]);
+  const done = await finish.confirm(confirmOf(preview, 'close', false));
+  assert.equal(done.status, 'done', done.message); assert.match(done.message, /Startup recovery stopped for 1 agent whose session was gone/);
+  assert.deepEqual(host.killed, []); assert.equal((await intent(item))?.stoppedBy?.id, preview.requestId);
+});
+test('a restart before the retirement transaction inspects as a no-effect failure and replays nothing', async () => {
+  const { target, item } = await fixture([]);
+  host.sessions.delete('$3'); await agents(item);
+  let reached!: () => void; const atEffects = new Promise<void>((resolve) => { reached = resolve; });
+  const stalled = coordinator({ closeTerminals: () => { reached(); return new Promise<void>(() => {}); } });
+  const preview = await stalled.preview(target);
+  void stalled.confirm(confirmOf(preview, 'close', false)); await atEffects;
+  const restarted = coordinator();
+  const held = store.taskFinishes().find((op) => op.requestId === preview.requestId)!;
+  assert.equal(held.status, 'uncertain'); assert.deepEqual(held.retired, [], 'a new operation carries an empty receipt from its claim');
+  const inspected = await restarted.reconcile({ requestId: held.requestId, revision: held.revision, action: 'inspect' });
+  assert.equal(inspected.status, 'failed'); assert.match(inspected.message, /Nothing was changed/); assert.doesNotMatch(inspected.message, /recovery stopped/);
+  assert.equal((await intent(item))?.intent, 'running'); assert.equal(catalog.projectHeld(target.projectId), false);
+});
+for (const restart of [false, true]) test(`after the retirement transaction, ${restart ? 'a restart' : 'an error'} inspects to the receipt it saved`, async () => {
+  const { target, item } = await fixture([]);
+  host.sessions.delete('$3'); await agents(item);
+  const preview = await finish.preview(target);
+  // Fail every later save (a restart) or only the next one (an error the confirmation then records).
+  const save = store.saveTaskFinish.bind(store); let interrupted = false, failures = 0;
+  store.saveTaskFinish = (operation, expected) => {
+    if (interrupted && (restart || failures === 0)) { failures++; throw new Error('simulated interruption'); }
+    save(operation, expected); if (operation.retired?.length) interrupted = true;
+  };
+  const result = finish.confirm(confirmOf(preview, 'close', false));
+  if (restart) await assert.rejects(result, /simulated interruption/); else assert.equal((await result).status, 'uncertain');
+  store.saveTaskFinish = save;
+  assert.equal((await intent(item))?.stoppedBy?.id, preview.requestId);
+  const after = restart ? coordinator() : finish;
+  const held = store.taskFinishes().find((op) => op.requestId === preview.requestId)!;
+  assert.equal(held.status, 'uncertain'); assert.deepEqual(held.retired, [item.id]);
+  assert.doesNotMatch(held.message, /Nothing was closed/);
+  const inspected = await after.reconcile({ requestId: held.requestId, revision: held.revision, action: 'inspect' });
+  assert.equal(inspected.status, 'done', inspected.message); assert.match(inspected.message, /Startup recovery stopped for 1 agent/);
+});
+test('recovery and Finish agree that a prior-boot session is gone when its server PID now belongs to another process', async () => {
+  const { agentFor, bootGeneration, saveAgent } = await import('../src/server/agent-records.ts');
+  assert.ok(bootGeneration(), 'this host reports a boot-session identifier');
+  const { target, item, path } = await fixture();
+  const old = recordLaunch((await resolveWorktree(path))!, host.add('$5', randomUUID(), path, proc('500', 'codex'))); host.sessions.delete('$5');
+  // The saved server PID is alive in another process, so the host alone cannot establish absence.
+  host.absence = (id) => id === '$5' ? null : !host.sessions.has(id);
+  const recovery = await agents(item, old);
+  for (const launch of [item, old]) { const record = agentFor(store.db, launch)!; record.boot = randomUUID(); saveAgent(store.db, record); }
+  assert.deepEqual(await recovery.missingSessions(), [old.id]);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.missing, [{ launchId: old.id, sessionName: old.sessionName }]);
+  // A prior-boot record whose marked session is listed on the reachable server is live, not gone.
+  assert.deepEqual(preview.sessions.map((s) => [s.sessionId, s.closable]), [['$3', true]]);
+  const done = await finish.confirm(confirmOf(preview, 'close'));
+  assert.equal(done.status, 'done', done.message); assert.deepEqual(host.killed, ['$3']);
+  assert.equal((await intent(old))?.stoppedBy?.kind, 'finish');
+});
+/** A Finish record saved by a version that did not write a retirement receipt. */
+function preReceipt(preview: FinishPreview, sessions: TaskFinish['sessions']): TaskFinish {
+  const op: TaskFinish = { requestId: preview.requestId, input: confirmOf(preview, 'close', false), preview, status: 'applying', step: 'sessions', revision: 1,
+    message: 'Checking the previewed sessions before closing them.', sessions, child: null, updatedAt: new Date().toISOString() };
+  store.saveTaskFinish(op, 0); return op;
+}
+const pendingSession = (item: LaunchInstance) => ({ sessionId: item.sessionId!, sessionName: item.sessionName, launchId: item.id, status: 'pending' as const, retained: [], survivors: [], evidence: null });
+test('inspection of a pre-receipt Finish reports its missing-agent stop after a session close was attempted', async () => {
+  const { target, tree, item } = await fixture([]);
+  const gone = recordLaunch(tree.identity!, host.add('$5', randomUUID(), tree.path, proc('500', 'codex')));
+  const other = recordLaunch(tree.identity!, host.add('$6', randomUUID(), tree.path, proc('600', 'codex')));
+  host.sessions.delete('$5'); host.sessions.delete('$6');
+  await agents(item, gone, other);
+  const preview = await finish.preview(target);
+  const op = preReceipt(preview, [{ ...pendingSession(item), status: 'attempted', retained: [proc('100', 'codex')] }]);
+  launches.stopAgent(item.id, 'finish', op.requestId);
+  launches.stopAgent(gone.id, 'finish', op.requestId);
+  launches.stopAgent(other.id, 'finish', randomUUID());
+  await host.kill(item.sessionId!);
+  const restarted = coordinator();
+  const held = store.taskFinishes().find((f) => f.requestId === op.requestId)!;
+  const inspected = await restarted.reconcile({ requestId: op.requestId, revision: held.revision, action: 'inspect' });
+  assert.equal(inspected.status, 'done', inspected.message);
+  assert.deepEqual(inspected.retired, [gone.id]);
+  assert.match(inspected.message, /1 app session closed\. Startup recovery stopped for 1 agent/);
+  assert.deepEqual(host.killed, ['$3']);
+});
+test('a pre-receipt Finish whose claim already stopped a live target keeps its hold until the owner records an inspection', async () => {
+  const { target, item } = await fixture([]);
+  await agents(item);
+  const { missing: _, ...older } = await finish.preview(target);
+  const op = preReceipt(older, [pendingSession(item)]);
+  launches.stopAgent(item.id, 'finish', op.requestId); // what the claim transaction recorded before receipts
+  const restarted = coordinator();
+  const held = store.taskFinishes().find((f) => f.requestId === op.requestId)!; assert.equal(held.status, 'uncertain');
+  const inspected = await restarted.reconcile({ requestId: op.requestId, revision: held.revision, action: 'inspect' });
+  assert.equal(inspected.status, 'attention', inspected.message); assert.match(inspected.message, /stopped startup recovery for 1 agent/);
+  assert.equal(catalog.projectHeld(target.projectId), true); assert.deepEqual(host.killed, []);
+  assert.equal((await intent(item))?.stoppedBy?.id, op.requestId, 'nothing is replayed or reverted');
+  const decided = await restarted.reconcile({ requestId: op.requestId, revision: inspected.revision, action: 'decide', note: 'Inspected: the session stays open.' });
+  assert.equal(decided.status, 'done', decided.message); assert.equal(catalog.projectHeld(target.projectId), false);
+});
+for (const retired of [true, false]) test(`a pre-receipt missing-only Finish inspected ${retired ? 'after' : 'before'} its retirement step reports what was recorded`, async () => {
+  const { target, item } = await fixture([]);
+  host.sessions.delete('$3'); await agents(item);
+  const preview = await finish.preview(target);
+  assert.deepEqual(preview.missing, [{ launchId: item.id, sessionName: item.sessionName }]);
+  const op = preReceipt(preview, []);
+  if (retired) launches.stopAgent(item.id, 'finish', op.requestId);
+  const restarted = coordinator();
+  const held = store.taskFinishes().find((f) => f.requestId === op.requestId)!;
+  const inspected = await restarted.reconcile({ requestId: op.requestId, revision: held.revision, action: 'inspect' });
+  if (retired) { assert.equal(inspected.status, 'done', inspected.message); assert.match(inspected.message, /Startup recovery stopped for 1 agent/); assert.deepEqual(inspected.retired, [item.id]); }
+  else { assert.equal(inspected.status, 'failed'); assert.match(inspected.message, /Nothing was changed/); assert.equal((await intent(item))?.intent, 'running'); }
+  assert.equal(catalog.projectHeld(target.projectId), false);
+});
+test('the schema 25 migration of a pending Finish keeps its hold when inspection finds the session still open', async () => {
+  const { target, item } = await fixture([]);
+  const { missing: _, ...older } = await finish.preview(target);
+  const op = preReceipt(older, [pendingSession(item)]);
+  store.db.exec('DELETE FROM agent_records; PRAGMA user_version=24');
+  store.close(); store = new Store(config.dataDir);
+  catalog = new ProjectCatalog(store, config); authority = new InputAuthority(store); launches = new LaunchService(config, store, catalog, authority, () => {}, async () => new Set());
+  assert.deepEqual((await intent(item))?.stoppedBy?.id, op.requestId, 'the migration tied the stop to the pending Finish');
+  const restarted = coordinator();
+  const held = store.taskFinishes().find((f) => f.requestId === op.requestId)!; assert.equal(held.status, 'uncertain');
+  const inspected = await restarted.reconcile({ requestId: op.requestId, revision: held.revision, action: 'inspect' });
+  assert.equal(inspected.status, 'attention', inspected.message); assert.equal(catalog.projectHeld(target.projectId), true); assert.deepEqual(host.killed, []);
 });

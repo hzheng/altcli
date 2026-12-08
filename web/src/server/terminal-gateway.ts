@@ -5,7 +5,7 @@ export interface TerminalGateway {
   connect(socket: WebSocket): void;
   shutdown(): Promise<void>;
 }
-interface TerminalHost { gateway?: TerminalGateway; shutdownBackground?: () => Promise<void>;
+interface TerminalHost { bootstrap?: () => void; gateway?: TerminalGateway; shutdownBackground?: () => Promise<void>;
   consumeBackgroundAction?: (token: string, method: string, path: string, body: unknown) => import('../contracts/background-actions.ts').BackgroundAuthorization;
   active: boolean; closing: boolean; loopbackOrigin?: string }
 const root = globalThis as typeof globalThis & { altcliTerminalHost?: TerminalHost };

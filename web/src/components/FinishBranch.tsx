@@ -84,10 +84,14 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
     await onChanged(found ? 'The Finish branch request was recorded; its result is shown on the worktree.' : 'No record of that Finish branch request was found, so nothing was closed. Preview again if you still want to finish.');
   }, 'Inspection failed. Nothing was resent.');
   const closable = preview?.sessions.filter((s) => s.closable) ?? [];
+  // Running agents whose sessions are verifiably gone: confirming stops their startup recovery even with nothing to close.
+  const retiring = preview?.missing ?? [];
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const effects = [closable.length ? `Close ${plural(closable.length, 'session')}` : '', retiring.length ? `stop recovery for ${plural(retiring.length, 'agent')}` : ''].filter(Boolean).join(' and ');
   const removeReason = preview && !(preview.git.integration === 'integrated' && preview.git.dirty === false) ? 'Needs proven integration and a clean worktree.' : '';
   const reason = !preview ? '' : preview.blockers[0] || (outcome === 'remove' ? removeReason : '')
     || (preview.active && !stopActive ? 'Some sessions may have unfinished work or background processes: confirm stopping them anyway.' : '')
-    || (outcome === 'close' && !closable.length ? 'There are no app-launched sessions to close.' : '');
+    || (outcome === 'close' && !closable.length && !retiring.length ? 'There are no app-launched sessions to close.' : '');
   return <div className="create-worktree finish-branch">
     <button type="button" className="quiet" aria-label={`Finish ${name}`} aria-describedby={disabled ? noticeId : undefined} onClick={() => void check()}>Finish branch</button>
     {preview && <div className="notice" role="region" aria-label={`Finish ${name}`}>
@@ -99,6 +103,7 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
             {tasks.length > 0 && <span className="warning-text"> · running {tasks.slice(0, 4).map((q) => `${q.command} ${q.pid}`).join(', ')}{tasks.length > 4 ? ` and ${tasks.length - 4} more` : ''}</span>}</li>; })}</ul></li>)}</ul>
         : <p>No app-launched sessions are open in this worktree.</p>}
       {preview.others.length > 0 && <p className="fine">Also in this worktree, not closed by AltCLI: {preview.others.map((o) => `${o.command} (${o.location})`).join(', ')}. Removal and discard need them closed or moved; do that yourself.</p>}
+      {!!preview.missing?.length && <p className="fine">Recorded agents whose sessions are already gone: {preview.missing.map((m) => m.sessionName).join(', ')}. Finishing stops their startup recovery.</p>}
       <p>Branch <span className="mono">{preview.git.branch}</span> at <span className="mono">{short(preview.git.head)}</span>{preview.git.targetRef && <> · {preview.git.ahead ?? '?'} ahead, {preview.git.behind ?? '?'} behind <span className="mono">{refName(preview.git.targetRef)}</span> at <span className="mono">{short(preview.git.targetHead)}</span></>}
         {' · '}{preview.git.dirty === null ? 'uncommitted changes unknown' : preview.git.dirty ? `${preview.git.changeCount} uncommitted change${preview.git.changeCount === 1 ? '' : 's'}` : 'clean'}.</p>
       <p>{preview.git.integration === 'integrated' ? <>Integration proven: {preview.git.integratedBy === 'squash' ? 'squash commit' : 'merged ancestry at'} <span className="mono">{short(preview.git.integratedCommit)}</span>.</>
@@ -110,7 +115,7 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
       {outcome === 'discard' && <p className="warning-text">Discard deletes the directory, including ignored files, and the branch. You confirm the exact branch name after the sessions close.</p>}
       {preview.active && <label className="readiness"><input type="checkbox" checked={stopActive} disabled={busy} onChange={(e) => setStopActive(e.target.checked)} />Stop these sessions anyway. Work in progress and anything not saved in them is lost, and background processes they started may keep running.</label>}
       {reason && <p className="fine" role="status">{reason}</p>}
-      <button type="button" disabled={busy || !!reason} onClick={() => void confirm()}>{closable.length ? `Close ${closable.length} session${closable.length === 1 ? '' : 's'}` : 'Continue without closing sessions'}</button>
+      <button type="button" disabled={busy || !!reason} onClick={() => void confirm()}>{effects ? effects.charAt(0).toUpperCase() + effects.slice(1) : 'Continue without closing sessions'}</button>
       <button type="button" className="quiet" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
     </div>}
     {holding && <div className="notice" role="region" aria-label={`Finishing ${name}`}>
