@@ -75,7 +75,7 @@ export function CreateWorktree({ project, token, disabled, onChanged, onLaunch, 
         <button type="button" className="primary" disabled={blocked || !currentPreview || !confirmed} onClick={() => void create()}>Create confirmed worktree</button>
       </div>}
     </form>}
-    {unresolved.map((op) => <div className="notice" key={op.input.requestId}>
+    {unresolved.map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree creation {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.path)}</p>
       <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void reconcile(op.input.requestId)}>Inspect creation result</button>
     </div>)}

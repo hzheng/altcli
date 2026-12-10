@@ -1166,6 +1166,11 @@ test('an unavailable terminal opens cleanup and recreation for only its recorded
   await expect(pane).toContainText(snapshot.error!);
   await pane.getByRole('button',{name:'Close or recreate tmux session…'}).click();
   const card=page.locator('#launch-card-'+id);await expect(card).toBeFocused();
+  await expect(page.locator('#launch-card-'+other).getByRole('button',{name:/in Console$/})).toHaveCount(0);
+  await card.getByRole('button',{name:`Show ${session.label} in Console`}).click();
+  await expect(pane).toBeFocused();
+  await pane.getByRole('button',{name:`Agent settings for ${session.label}`}).click();
+  await expect(card).toBeFocused();
   expect(previews).toEqual([]);
   await card.getByRole('button',{name:'Clean up…',exact:true}).click();
   await expect(card.getByRole('button',{name:'Remove launch card'})).toBeDisabled();

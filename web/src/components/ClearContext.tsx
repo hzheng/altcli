@@ -12,7 +12,7 @@ export function ClearContext({ token, agent, activity, blocked, children, busy, 
   token: string; agent: ManagedSession; activity?: AgentActivity; blocked: string; busy: boolean; viewKey: string;
   override: Override | null;
   children: (button: ReactNode, feedback: ReactNode) => ReactNode;
-  submit: (work: () => Promise<void>) => Promise<void>; refresh: () => Promise<void>; onUncertain: (id: string) => void;
+  submit: (work: () => Promise<void>) => Promise<void>; refresh: () => Promise<void>; onUncertain: (id: string, detail: string) => void;
 }) {
   const [confirmation, setConfirmation] = useState(''), [message, setMessage] = useState('');
   const command = clearContextCommand(agent.agentType);
@@ -42,14 +42,17 @@ export function ClearContext({ token, agent, activity, blocked, children, busy, 
         dispatched = true;
         const result = await api<CommandRecord>(token, 'sessions/clear-context', { body: input });
         if (result.status === 'delivered') setMessage(`${command} sent to ${agent.label}. Check the terminal for the fresh conversation.`);
+        else if (result.status === 'rejected') setMessage(result.error ?? 'The server refused the context reset.');
         else {
-          setMessage(result.error ?? 'Delivery is unresolved. Inspect the terminal before proceeding.');
-          if (result.status !== 'rejected') onUncertain(input.requestId);
+          setMessage('');
+          onUncertain(input.requestId, result.error ?? 'Delivery could not be confirmed.');
         }
       } catch (error) {
-        if (dispatched && (!(error instanceof HttpError) || error.status >= 500 || error.code === 'CLEAR_PENDING')) onUncertain(input.requestId);
-        setMessage(dispatched && !(error instanceof HttpError) ? 'The response is unknown. Inspect the terminal; nothing is resent.'
-          : error instanceof Error ? error.message : 'Terminal input could not be released. Nothing was sent.');
+        const detail = error instanceof Error ? error.message : 'The request failed.';
+        if (dispatched && (!(error instanceof HttpError) || error.status >= 500 || error.code === 'CLEAR_PENDING')) {
+          setMessage('');
+          onUncertain(input.requestId, detail);
+        } else setMessage(detail);
       } finally { await refresh(); }
     });
   }

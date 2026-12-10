@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { controlItems, type ControlInput } from './control-items';
 
 const base: ControlInput = { keyboard: null, manual: [], run: null, otherWorktrees: [], unknownRequest: false, transportHold: false,
-  resetAgents: [], unknownAgents: [], unknownActivity: [], inputBlocks: [], agentReason: '', setupHeld: false, stale: false, checking: false, inputEnabled: true };
+  resetAgents: [], unknownAgents: [], unknownActivity: [], inputBlocks: [], agentReason: '', setupReason: '', stale: false, checking: false, inputEnabled: true };
 
 describe('controlItems', () => {
   it('gives each notice a short label and separate guidance', () => {
     for (const status of ['running', 'waiting', 'paused']) {
       const { items } = controlItems({ ...base, run: { status }, unknownRequest: true, transportHold: true, stale: true, checking: true,
-        inputEnabled: false, setupHeld: true, keyboard: { kind: 'other-browser', label: 'Claude' }, manual: [{ live: false, runs: 1 }],
-        otherWorktrees: ['/demo/other'], inputBlocks: [{ label: 'Codex', reason: 'Copy mode' }], resetAgents: ['Claude'],
+        inputEnabled: false, setupReason: 'Inspect the unfinished worktree operation.', keyboard: { kind: 'other-browser', label: 'Claude' }, manual: [{ live: false, runs: 1 }],
+        otherWorktrees: ['/demo/other'], inputBlocks: [{ agentId: 'codex', label: 'Codex', reason: 'Copy mode' }], resetAgents: ['Claude'],
         unknownAgents: ['Codex'], unknownActivity: ['Claude'], agentReason: 'Recheck this agent.' });
       for (const item of items) {
         expect(item.short.trim()).not.toBe('');
@@ -52,11 +52,11 @@ describe('controlItems', () => {
     expect(controlItems({ ...base, keyboard: { kind: 'unresolved', label: 'an unresolved manual-input record' }, manual: [{ live: false, runs: 0 }] }).summary).toBe('you · manual input unresolved');
   });
   it('lists blockers that no confirmation resolves without offering one', () => {
-    const blocked = controlItems({ ...base, stale: true, inputEnabled: false, setupHeld: true, inputBlocks: [{ label: 'Codex', reason: 'Tmux copy mode.' }],
+    const blocked = controlItems({ ...base, stale: true, inputEnabled: false, setupReason: 'Inspect the unfinished worktree operation.', inputBlocks: [{ agentId: 'codex', label: 'Codex', reason: 'Tmux copy mode.' }],
       unknownAgents: ['Claude'], agentReason: 'Recheck Codex before sending.' });
     expect(blocked.attention).toBe(false);
     expect(blocked.items.every((item) => !item.takeControl)).toBe(true);
-    expect(blocked.items.map((item) => item.id)).toEqual(['stale', 'read-only', 'setup', 'input:Codex', 'process', 'agent']);
+    expect(blocked.items.map((item) => item.id)).toEqual(['stale', 'read-only', 'setup', 'input:codex', 'process', 'agent']);
   });
   it('marks recoverable checkout records as needing a decision', () => {
     const records = controlItems({ ...base, unknownRequest: true, transportHold: true, resetAgents: ['Codex'], unknownActivity: ['Claude'] });

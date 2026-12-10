@@ -21,7 +21,7 @@ export function PlanSetup(p: {
   displayed?: string;
   blockedReason: string; busy: boolean; submit: (work: () => Promise<void>) => Promise<void>;
   consent: string; setConsent: (update: (current: string) => string) => void; runMark: string; recheck: number; draftKey: string;
-  refresh: () => Promise<void>; onRecheck: () => Promise<void>; onMessage: (message: string) => void; onUncertain: (id: string) => void;
+  refresh: () => Promise<void>; onRecheck: () => Promise<void>; onMessage: (message: string) => void; onUncertain: (id: string, detail: string) => void;
   /** An accepted start: the console shows the terminals. */
   onSent: () => void;
   /** What starting overrides (controller runs, delivery holds, manual input), listed in the readiness check and cleared at start. */
@@ -94,8 +94,9 @@ export function PlanSetup(p: {
         if (record.status === 'rejected') setStartError(`REJECTED: ${record.error ?? 'The server refused this start.'}`);
         else { p.onMessage(`${record.status.toUpperCase()}: ${record.error ?? 'Plan started. The server owns this run.'}`); setText((current) => current === brief ? '' : current); images.clearExact(sentImages.map((item) => item.key)); p.onSent(); }
       } catch (error) {
-        setStartError(error instanceof Error ? error.message : 'Phase start failed.');
-        if (dispatched && (!(error instanceof HttpError) || error.status >= 500)) p.onUncertain(requestId);
+        const detail = error instanceof Error ? error.message : 'Phase start failed.';
+        if (dispatched && (!(error instanceof HttpError) || error.status >= 500)) p.onUncertain(requestId, detail);
+        else setStartError(detail);
       } finally { await Promise.all([p.refresh(), p.onRecheck()]); }
     });
   }

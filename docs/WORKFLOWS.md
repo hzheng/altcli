@@ -384,8 +384,11 @@ In Projects, **Ask an agent to suggest batches** sends a standalone read-only ad
 The checkout row shows the worktree, its commit and change count, Control access,
 and the current run or next phase. Select the commit state for the path, inspected
 branch and **Recheck**. **Agents (N)** lists every agent in the checkout, its group
-membership, activity evidence, observation time and controller ownership. Selecting
-a pane’s activity word opens its row. **Run settings** shows the next run’s policy
+membership, activity evidence, observation time and controller ownership. When a pane shows
+**activity unknown · Mark ready**, inspect its terminal and select the badge to confirm readiness.
+Other activity labels open the agent’s row. The gear opens that agent’s settings in the worktree’s
+**Agents** tab. The monitor there returns to its terminal or, for an excluded agent, its Console status.
+**Run settings** shows the next run’s policy
 and branch choices. **Run details** shows the owned run’s frozen policy and roster.
 These panels share one slot per worktree. Switching away from a recovery confirmation
 requires confirming it afresh. Global Settings holds console preferences and host configuration.
@@ -405,10 +408,11 @@ check. Selecting an agent sends nothing.
 
 Plan setup addresses the whole group. On wide windows, use **Control below** or
 **Control beside** in the Plan control header. On phones, **Open control drawer**
-opens it from the checkout toolbar. **Control access**
-lists decisions under **Needs you**, with routine guidance under **Other notes**. Takeover asks once: **Take control…** ends this
+opens it from the checkout toolbar. Checkout issues share one row with a direct recovery action when available.
+**Review N issues** opens the full list in **Control access**. Decisions appear under **Needs you**,
+with request IDs and input records behind **Details** and routine guidance under **Other notes**. Takeover asks once: **Take control…** ends this
 checkout's controller run, clears an uncertain-request warning, releases an older delivery hold
-and records your decision on earlier manual input, stopping at the first refusal. The checkout row and the global Attention entry lead to recovery. **Mark <agent> Ready** is in Control access. The current run’s next step stays in the checkout row. It is never required
+and records your decision on earlier manual input, stopping at the first refusal. The checkout row and the global Attention entry lead to recovery. For unknown activity, use **Mark ready** on the agent’s badge after inspecting its terminal. The current run’s next step stays in the checkout row. It is never required
 first: each action's readiness check beside it lists the consequences of any hold and clears those
 holds when the action runs. Terminal observation opens automatically. A terminal's **Terminal /
 Display** toggle enables or ends input on that connection, and toggling again resets a failed one;

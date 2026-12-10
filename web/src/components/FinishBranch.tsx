@@ -118,7 +118,7 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
       <button type="button" disabled={busy || !!reason} onClick={() => void confirm()}>{effects ? effects.charAt(0).toUpperCase() + effects.slice(1) : 'Continue without closing sessions'}</button>
       <button type="button" className="quiet" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
     </div>}
-    {holding && <div className="notice" role="region" aria-label={`Finishing ${name}`}>
+    {holding && <div className="notice" id={`operation-${holding.requestId}`} tabIndex={-1} role="region" aria-label={`Finishing ${name}`}>
       <p><strong>Finish branch · {holding.status.replace('_', ' ')}</strong></p><p>{holding.message}</p>
       {holding.sessions.some((s) => s.status !== 'closed' || s.evidence !== 'clear') && <ul aria-label="Session results">{holding.sessions.map((s) => <li key={s.sessionId}>{s.sessionName}: {s.status}
         {s.evidence === 'survivors' && ` · still running: ${s.survivors.map((p) => `${p.command} ${p.pid}`).join(', ')}`}{s.evidence === 'unknown' && ' · process evidence unavailable'}</li>)}</ul>}

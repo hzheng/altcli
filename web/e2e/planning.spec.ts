@@ -88,6 +88,25 @@ test('a refused Start Plan shows the server reason beside its button and Recheck
   await expect(page.getByRole('status').filter({ hasText: 'Planning must preserve' })).toHaveCount(0);
   await recheckConsole(page); await expect(setup.getByRole('alert')).toHaveCount(0);
 });
+test('an unconfirmed Plan start reports the failure once and keeps the host error in request details', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Planners', members: ['codex','claude'] });
+  const ids: string[] = [];
+  await page.route('**/api/v1/planning', async route => {
+    ids.push(route.request().postDataJSON().requestId);
+    await route.fulfill({ status: 503, json: { error: { message: 'The host lost contact with tmux.' } } });
+  });
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.getByLabel('Shared task brief').fill('Plan this feature.'); await (await readiness(page, 'Ready for planning')).check();
+  await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
+  const warning = page.getByRole('alert').filter({ hasText: 'Request delivery uncertain' });
+  await expect(warning).toBeInViewport();
+  await expect(page.getByRole('region', { name: 'Plan setup' }).getByRole('alert')).toHaveCount(0);
+  await warning.getByRole('button', { name: /Details/ }).click();
+  const issue = page.locator('#access-item-request'); await expect(issue).toBeFocused();
+  const diagnostic = issue.getByText('The host lost contact with tmux.', { exact: true });
+  await expect(diagnostic).toBeHidden(); await issue.getByText('Request details', { exact: true }).click();
+  await expect(diagnostic).toBeVisible(); expect(ids).toEqual([await issue.locator('code').innerText()]);
+});
 test('solo Plan can preauthorize automatic Implementation without creating a second planner', async ({ page, request }) => {
   await post(request, 'sessions', { paneId: '%3', label: 'Solo worker' });
   const group = await post(request, 'groups', { name: 'Solo plan', members: ['solo-worker'] }); let start: PlanStart | null = null;

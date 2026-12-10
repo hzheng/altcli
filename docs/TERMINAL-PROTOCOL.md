@@ -219,7 +219,9 @@ enabled, Settings also explains the worktree scope and global fallback and the t
 
 The checkout row keeps **Agents (N)** immediately left of **Run settings**, including
 in Stage relay. Agents shows group membership, activity evidence and ownership.
-The activity word opens the corresponding agent’s row. When an agent needs attention,
+When the pane shows **activity unknown · Mark ready**, clicking it confirms that you inspected
+the terminal, found an empty prompt and verified that there are no background writers. Other
+activity labels open the corresponding agent’s row. When an agent needs attention,
 a single ⚠️ in its heading opens the matching run in Attention, or the agent’s
 activity details when there is no matching item. Its help also identifies a manual
 input hold on the checkout. **Activity details ▸** expands that agent’s evidence directly below its warning,
@@ -262,14 +264,15 @@ Each Implementation pane has its own composer and terminal connection.
   successors replace a recipient’s unsent draft on dispatch. The initial Plan, context
   resets and initial API requests without draft consent keep the draft guard.
 - **Control access:** one nonmodal panel in the selected worktree's Console, opened beside the
-  worktree selector and reachable even when that worktree has no agents. A checkout warning’s
-  **Details ▸** opens Control access at that warning. **Details ▾** collapses the panel.
-  Setup warnings open Projects for inspection. Projects, Settings
+  worktree selector and reachable even when that worktree has no agents. Checkout issues share one row. An uncertain delivery leads with a reminder to inspect the terminal.
+  **Review N issues** opens Control access at the leading issue. A single issue offers **Details** or
+  a direct action. **Recheck agents** refreshes CLI identity, **Show terminal** opens the blocked pane
+  and **Inspect in Projects** opens the recorded worktree operation. Projects, Settings
   and Helper do not show it. Its open state is remembered per worktree, and takeover names the
   exact checkout. **Needs you** describes the holds that require attention. **Take control…**
   confirms ending the checkout’s controller run, clearing an uncertain-request warning,
   releasing an older delivery hold and recording the decision on earlier manual input, in that
-  order. **Mark <agent> Ready**, workspace reset and **Other notes** are in the same panel.
+  order. Workspace reset sits beside the identity issue. **Other notes** includes optional agent readiness actions.
   The checkout row shows the owned run’s next step and opens **Run details** for checkpoint
   and queued-handoff inspection. Viewing these panels sends no command.
 

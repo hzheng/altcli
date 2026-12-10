@@ -1059,6 +1059,8 @@ test('launch status refresh shows checking, unchanged results, changes and failu
     await read.click();await expect(sibling.getByRole('alert')).toContainText('Helper startup timed out.');
     await read.click();await expect(sibling.getByRole('status')).toContainText('Verified SHA-256 '+ 'b'.repeat(64));
     expect(diagnostics).toBe(2);
+    await sibling.getByRole('button',{name:`Show ${other.sessionName} in Console`,exact:true}).click();
+    await expect(page.getByRole('article',{name:`${other.sessionName} pane`,exact:true})).toBeFocused();
   } finally {release();}
 });
 for(const scenario of ['dead','missing','live','lost','polled'] as const)test(`launch cleanup: ${scenario} session requires explicit acknowledgement and preserves other sessions`,async({page,request},info)=>{

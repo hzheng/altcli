@@ -60,6 +60,59 @@ test.beforeEach(async ({ request }) => {
   expect((await request.patch('/api/v1/sessions/claude', { headers, data: { label: 'Claude Code', expectedLabel: 'Claude', expectedRegistrationId: session.registrationId } })).ok()).toBe(true);
 });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
+test('agent shortcuts reveal the matching Projects row and open the matching Console pane across checkouts', async ({ page }, info) => {
+  await unlock(page, TOKEN, false);
+  const writes: string[] = [];
+  page.on('request', r => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push(r.url()); });
+  await openTab(page, 'Projects');
+  await expandAgents(page, 'project');
+  await page.getByRole('tab', { name: 'Branch', exact: true }).click();
+  await page.getByRole('button', { name: 'Project other', exact: true }).click();
+  await openTab(page, 'Console');
+  await page.getByRole('group', { name: 'Pane layout' }).getByRole('button', { name: 'Focus', exact: true }).click();
+  await selectAgent(page, 'Claude Code');
+  await showSurface(page, 'Control');
+  const claude = pane(page, 'Claude Code');
+  const settings = claude.getByRole('button', { name: 'Agent settings for Claude Code' });
+  await expect(settings).toHaveText('⚙️');
+  await expect(settings).toHaveAccessibleDescription(/Projects → Worktree → Agents/);
+  if (info.project.name === 'desktop') {
+    await settings.hover(); await expect(claude.getByRole('tooltip').filter({ hasText: /settings in Projects/ })).toBeInViewport({ ratio: 1 });
+  }
+  await settings.click();
+  const row = workspace(page, 'project').getByRole('row').filter({ has: page.getByLabel('Include Claude Code') });
+  await expect(row).toBeFocused();
+  await expect(page.getByRole('tab', { name: 'Agents', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Project other', exact: true }).click();
+  await expandAgents(page, 'other');
+  await workspace(page, 'other').getByRole('button', { name: 'Show demo in Console' }).click();
+  await expect(pane(page, 'demo')).toBeFocused();
+  await openTab(page, 'Projects'); await page.getByRole('button', { name: 'Project project', exact: true }).click();
+  const terminal = row.getByRole('button', { name: 'Show Claude Code in Console' });
+  await expect(terminal).toHaveText('🖥️');
+  await expect(terminal).toHaveAccessibleDescription(/terminal in Console/);
+  if (info.project.name === 'desktop') {
+    await terminal.hover(); await expect(row.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
+  }
+  await terminal.click();
+  await expect(claude).toBeFocused();
+  await expect(claude.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
+  expect(writes).toEqual([]);
+});
+test('an excluded agent links to its Console status and back without joining the group', async ({ page, request }) => {
+  const current = await state(request);
+  current.groups.find(g => g.cwd === '/demo/project')!.members = ['codex'];
+  await page.route('**/api/v1/state', route => route.fulfill({ json: current }));
+  await unlock(page, TOKEN, false);
+  const status = (await checkoutAgents(page)).getByRole('row').filter({ hasText: 'Claude Code' });
+  await status.getByRole('button', { name: 'Agent settings for Claude Code' }).click();
+  const row = workspace(page, 'project').getByRole('row').filter({ has: page.getByLabel('Include Claude Code') });
+  await expect(row).toBeFocused(); await expect(row.getByRole('checkbox')).not.toBeChecked();
+  const shortcut = row.getByRole('button', { name: 'Show Claude Code in Console' });
+  await expect(shortcut).toHaveAccessibleDescription(/status in Console/);
+  await shortcut.click();
+  await expect(status).toBeFocused(); await expect(pane(page, 'Claude Code')).toHaveCount(0);
+});
 test('Clear context confirms the exact agent, sends a bare native command, and creates no run', async ({ page, request }, info) => {
   await unlock(page, TOKEN, false); await showSurface(page, 'Terminal');
   const card = pane(page, 'Codex'), clear = card.getByRole('button', { name: 'Clear context…', exact: true });
@@ -100,11 +153,17 @@ test('Clear context is blocked by ownership and working activity; an uncertain r
   });
   await expect(clear).toBeDisabled(); await expect(clear).toHaveAccessibleDescription(/Wait for this agent/);
   await page.unroute('**/api/v1/state'); await expect(clear).toBeEnabled();
-  let sends = 0;
-  await page.route('**/api/v1/sessions/clear-context', async route => { sends++; await route.abort('failed'); });
+  const sends: string[] = [];
+  await page.route('**/api/v1/sessions/clear-context', async route => { sends.push(route.request().postDataJSON().requestId); await route.abort('failed'); });
   await clear.click(); await card.getByRole('button', { name: 'Clear Codex context', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Request delivery uncertain' })).toBeVisible(); await expect(clear).toBeDisabled();
-  await showSurface(page, 'Control'); await showSurface(page, 'Terminal'); expect(sends).toBe(1);
+  await page.getByRole('button', { name: 'Details: Request delivery uncertain' }).click();
+  const issue = page.locator('#access-item-request');
+  await expect(issue).toBeFocused(); await expect(issue.locator('code')).toBeHidden();
+  await issue.getByText('Request details', { exact: true }).click();
+  expect(sends).toEqual([await issue.locator('code').innerText()]); await expect(issue.locator('details p')).toHaveText(/.+/);
+  await expect(card.getByRole('status').filter({ hasText: /response is unknown|failed to fetch/i })).toHaveCount(0);
+  await showSurface(page, 'Control'); await showSurface(page, 'Terminal'); expect(sends).toHaveLength(1);
 });
 test('the context line identifies the inspected commit when the worktree inventory reports a different branch', async ({ page, request }) => {
   const inventory = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
@@ -323,11 +382,13 @@ test('an interrupted worker displays Interrupted, including durable execution ev
   const current = await state(request);
   expect(current.executions.filter((turn) => turn.runId === command.id)).toHaveLength(1);
 });
-test('Unknown offers an explicit status reset beside the warning, preserving the workspace', async ({ page, request }) => {
+for (const entry of ['pane', 'agent row', 'Control access'] as const)
+test(`unknown activity can be marked ready in one click from the ${entry}`, async ({ page, request }) => {
   // Browser interaction uses a current-CLI fixture; real identity/ownership rejection is covered by server tests.
-  let recovered = false; let resets = 0; let displayed: WorkflowState;
+  let held = entry === 'pane', recovered = false; let resets = 0; let displayed: WorkflowState;
   await page.route('**/api/v1/state', async (route) => {
     const response = await route.fetch(); const body = await response.json() as WorkflowState;
+    if (held) body.reservations = [{ repository: '/demo/project', activeCommandId: 'held-delivery' }];
     body.sessions = body.sessions.map((s) => s.id === 'claude' ? { ...s, cliPid: '101' } : s);
     body.instances = body.instances.map((i) => i.agentId === 'claude' ? { ...i, status: 'current' } : i);
     body.activities = body.sessions.map((s) => ({ agentId: s.id, state: s.id === 'claude' && recovered ? 'ready' : 'unknown', updatedAt: recovered ? '2026-09-20T12:00:00.000Z' : null,
@@ -344,32 +405,34 @@ test('Unknown offers an explicit status reset beside the warning, preserving the
   // Select the pane so it is visible on narrow screens too.
   await selectAgent(page, 'Claude Code');
   const word = pane(page, 'Claude Code').locator('.activity-word');
-  await expect(word).toHaveText('activity unknown');
   const row = page.locator('#agent-detail-claude');
-  await expect(row).toBeHidden(); await word.press('Enter'); await expect(row).toBeFocused();
-  await expect(row).toContainText('No current lifecycle evidence.');
-  const shortcut = row.getByRole('button', { name: 'Reset status in Control access…' });
-  await shortcut.press('Enter');
-  const accessPanel = page.getByRole('region', { name: 'Control access', exact: true });
-  await expect(accessPanel.getByRole('button', { name: 'Mark Claude Code Ready', exact: true })).toBeFocused();
-  expect(resets).toBe(0);
-  await accessPanel.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(shortcut).toBeFocused();
-  await page.getByRole('region', { name: 'Agents in this checkout' }).getByRole('button', { name: 'Close' }).click();
-  await expect(word).toBeFocused();
-  await showSurface(page, 'Control');
-  await expect(pane(page, 'Claude Code').locator('.pane-heading')).toContainText('activity unknown');
-  await expect(page.locator('.stage-status')).toHaveCount(0);
-  await showSurface(page, 'Terminal');
-  const access = await openAccess(page);
-  await expand(access, /^Other notes/); await expect(access.getByText(/may still be working/).first()).toBeVisible();
-  const status = access.getByRole('group', { name: 'Status of Claude Code' });
-  const reset = status.getByRole('button', { name: 'Mark Claude Code Ready', exact: true });
+  if (held) {
+    await expect(word).toHaveText('activity unknown'); await word.click();
+    await expect(row).toBeFocused(); await expect(row.getByRole('button', { name: /mark .* ready/i })).toHaveCount(0);
+    await page.getByRole('region', { name: 'Agents in this checkout' }).getByRole('button', { name: 'Close' }).click();
+    expect(resets).toBe(0); held = false;
+  }
+  await expect(word).toHaveText('activity unknown · Mark ready');
+  let reset = word;
+  if (entry === 'agent row') {
+    await checkoutAgents(page); await expect(row).toContainText('No current lifecycle evidence.');
+    reset = row.getByRole('button', { name: 'Mark Claude Code ready', exact: true });
+  } else if (entry === 'Control access') {
+    const access = await openAccess(page);
+    await expand(access, /^Other notes/); await expect(access.getByText(/may still be working/).first()).toBeVisible();
+    reset = access.getByRole('group', { name: 'Status of Claude Code' }).getByRole('button', { name: 'Mark Claude Code ready', exact: true });
+  } else {
+    await expect(row).toBeHidden(); await reset.focus();
+    await expect(reset).toHaveAccessibleName('Mark Claude Code ready');
+  }
   await expect(reset).toBeEnabled(); await expect(reset).toHaveAttribute('title', /empty prompt with no background writers/); expect(resets).toBe(0);
   await reset.click();
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Status reset to Ready');
-  await expect(word).toHaveText('ready'); await word.click(); await expect(row).toContainText('confirmed by you');
-  await expect(reset).toHaveCount(0); expect(resets).toBe(1);
+  await expect(word).toHaveText('ready');
+  if (entry === 'pane') await expect(row).toBeHidden();
+  else await expect(reset).toHaveCount(0);
+  await word.click(); await expect(row).toBeFocused(); await expect(row).toContainText('confirmed by you');
+  expect(resets).toBe(1);
   const after = await state(request);
   expect(after.sessions).toEqual(before.sessions); expect(after.groups).toEqual(before.groups); expect(after.commands).toEqual(before.commands);
 });
@@ -385,14 +448,45 @@ test('readiness is explicit and a delivered command retains execution ownership'
   await expect(page.getByRole('region', { name: 'Who controls the agents' })).toHaveCount(0);
   await expect(ready).not.toBeChecked();
 });
+test('checkout issues share one warning and let you open the blocked terminal or recheck the agents directly', async ({ page }) => {
+  let replaced = true;
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch(), body = await response.json() as WorkflowState;
+    if (replaced) body.instances = body.instances.map(i => i.agentId === 'codex' ? { ...i, status: 'replaced' } : i);
+    body.panes = body.panes.map(p => p.identity.paneId === '%1' ? { ...p, inMode: true } : p);
+    await route.fulfill({ response, json: body });
+  });
+  await unlock(page, TOKEN, false);
+  const writes: string[] = [];
+  page.on('request', r => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push(r.url()); });
+  const warnings = page.locator('.checkout-alerts');
+  await expect(warnings.getByRole('status')).toHaveCount(1);
+  const review = warnings.getByRole('button', { name: 'Review 2 issues' });
+  await review.click();
+  const access = page.getByRole('region', { name: 'Control access', exact: true });
+  await expect(access.locator('#access-item-identity')).toBeFocused();
+  const items = access.getByRole('list', { name: 'What to notice' });
+  await expect(items.getByRole('listitem')).toHaveCount(2);
+  await items.getByRole('button', { name: 'Show terminal' }).click();
+  await expect(pane(page, 'Claude Code')).toBeFocused();
+  await access.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(review).toBeFocused();
+  await Promise.all([page.waitForResponse('**/api/v1/workspaces'), warnings.getByRole('button', { name: 'Recheck agents' }).click()]);
+  replaced = false;
+  await expect(review).toHaveCount(0);
+  await warnings.getByRole('button', { name: 'Show terminal' }).click();
+  await expect(pane(page, 'Claude Code')).toBeFocused();
+  expect(writes).toEqual([]);
+});
 test('an unresolved squash into this checkout disables Stage relay and says where to inspect it', async ({ page }) => {
+  const requestId = crypto.randomUUID();
   // The server refuses work on both checkouts of an applying or uncertain squash; Console must not offer a start it will refuse.
   await page.route('**/api/v1/workspaces', async (route) => {
     const data = await (await route.fetch()).json() as WorkspaceDiscovery;
     const project = data.projects!.find((p) => p.worktrees.some((tree) => tree.path === '/demo/project'))!;
     const identity = (root: string) => ({ root, gitDir: `${root}/.git`, indexPath: `${root}/.git/index` });
     project.integrations = [{ status: 'uncertain', message: 'The squash commit step failed.', updatedAt: new Date().toISOString(), commit: null, input: {
-      projectId: project.id, worktreeId: 'tree-ui', requestId: crypto.randomUUID(), worktree: identity('/demo/ui'), branch: 'feature/ui', head: 'b'.repeat(40), through: 'b'.repeat(40),
+      projectId: project.id, worktreeId: 'tree-ui', requestId, worktree: identity('/demo/ui'), branch: 'feature/ui', head: 'b'.repeat(40), through: 'b'.repeat(40),
       previousCommit: null, dirty: false, targetRef: 'refs/heads/main', targetHead: MAIN.head, target: identity('/demo/project'), mergeBase: MAIN.head, commitCount: 1, commits: [],
       tree: 'c'.repeat(40), message: 'feat: ui', commands: [], consent: 'd'.repeat(64), confirm: true } }];
     await route.fulfill({ json: data });
@@ -400,11 +494,20 @@ test('an unresolved squash into this checkout disables Stage relay and says wher
   const writes: string[] = []; page.on('request', (sent) => { if (sent.method() !== 'GET' && !observationTransport(sent.url())) writes.push(sent.url()); });
   await unlock(page);
   const reason = 'Squash of feature/ui into main is uncertain. Inspect it in Projects before starting work.';
-  await expect(page.getByRole('button', { name: 'Details: Worktree setup needs inspection' })).toBeVisible();
+  const inspect = page.locator('.checkout-alerts').getByRole('button', { name: 'Inspect in Projects' });
+  await expect(inspect).toBeVisible();
   await expect((await openAccess(page)).locator('#access-item-setup')).toContainText(reason);
   await expect(page.getByRole('region', { name: 'Actions for Codex', exact: true })).toContainText(reason);
   await expect(await readiness(page, 'Ready to send')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeDisabled();
+  await openTab(page, 'Projects');
+  await page.getByRole('button', { name: 'Project other', exact: true }).click();
+  await openTab(page, 'Console');
+  await page.getByRole('region', { name: 'Control access', exact: true }).getByRole('button', { name: 'Close', exact: true }).click();
+  await inspect.click();
+  const operation = page.locator(`#operation-${requestId}`);
+  await expect(operation).toBeFocused();
+  await expect(operation.getByRole('button', { name: 'Inspect squash result' })).toBeVisible();
   expect(writes).toEqual([]);
 });
 test('the toolbar shows the owned run with one next step: Pause controller pauses without interrupting, and Run details sends nothing', async ({ page, request }) => {
@@ -579,11 +682,11 @@ test('a plain Send leaves partner activity untracked; only a handoff makes it wa
   await unlock(page);
   const row = (label: string) => page.locator(label === 'Codex' ? '#agent-detail-codex' : '#agent-detail-claude');
   await post(request, 'commands', { requestId: '44444444-4444-4444-8444-444444444444', agentId: 'codex', kind: 'instruction', text: 'plain work', confirmReady: true, pairId: main.id });
-  await checkoutAgents(page); await expect(row('Codex')).toContainText('waiting'); await expect(row('Codex')).toContainText('Delivered "plain work"');
+  await checkoutAgents(page); await expect(row('Codex').locator('.state')).toHaveText('waiting'); await expect(row('Codex')).toContainText('Delivered "plain work"');
   await expect(row('Claude Code')).toContainText('unknown'); await expect(row('Claude Code')).toContainText('Not part of this turn');
   await complete(request, '44444444-4444-4444-8444-444444444444', 'accept_without_improvement');
   await post(request, 'commands', { requestId: '55555555-5555-4555-8555-555555555555', agentId: 'codex', kind: 'instruction', text: 'reviewed work', handoff: true, confirmReady: true, pairId: main.id });
-  await expect(row('Claude Code')).toContainText('waiting'); await expect(row('Claude Code')).toContainText('Waiting for Codex to finish');
+  await expect(row('Claude Code').locator('.state')).toHaveText('pending'); await expect(row('Claude Code')).toContainText('Waiting for Codex to finish');
 });
 test('native inactive agents wait for their relay turn and return to idle after the chain', async ({ page, request }) => {
   const pair = await post(request, 'pairs', { name: 'Relay activity', sessions: ['codex', 'claude'] });
@@ -608,14 +711,14 @@ test('native inactive agents wait for their relay turn and return to idle after 
   activities.codex = 'working';
   const relay = crypto.randomUUID();
   await post(request, 'commands', { requestId: relay, agentId: 'codex', kind: 'relay', confirmReady: true, pairId: pair.id, autoContinue: true });
-  await expect(badge('Claude Code')).toHaveText('waiting'); await expect(row('Claude Code')).toContainText('Waiting for Codex to finish');
+  await expect(badge('Claude Code')).toHaveText('pending'); await expect(row('Claude Code')).toContainText('Waiting for Codex to finish');
   activities.claude = 'ready'; await recheckConsole(page);
-  await expect(badge('Claude Code')).toHaveText('waiting');
+  await expect(badge('Claude Code')).toHaveText('pending');
   activities.claude = 'working'; await recheckConsole(page);
   await expect(badge('Claude Code')).toHaveText('working'); // Real activity must not be hidden by its relay role.
   activities.codex = 'idle';
   await complete(request, relay, 'accept_and_improve');
-  await expect(badge('Codex')).toHaveText('waiting'); await expect(row('Codex')).toContainText('Waiting for Claude Code to finish');
+  await expect(badge('Codex')).toHaveText('pending'); await expect(row('Codex')).toContainText('Waiting for Claude Code to finish');
   await expect(badge('Claude Code')).toHaveText('working');
   const run = (await state(request)).runs.find((candidate) => candidate.id === relay)!;
   activities.claude = 'idle'; await recheckConsole(page);
@@ -656,7 +759,7 @@ test('a finished response under a controller paused for background-work safety s
   // While the paused controller still holds the command, no status reset is offered; the notes say the agents may still be working
   // and Take control comes first.
   const access = await openAccess(page);
-  await expect(access.getByRole('button', { name: 'Mark Claude Code Ready', exact: true })).toHaveCount(0);
+  await expect(access.getByRole('button', { name: 'Mark Claude Code ready', exact: true })).toHaveCount(0);
   await expect(access.getByRole('list', { name: 'What to notice' })).toContainText('may still be working');
   await expect(access.getByRole('button', { name: 'Take control…', exact: true })).toBeEnabled();
   // A working peer keeps its native status while the quiet agent links to this run's Attention item.
@@ -696,7 +799,7 @@ test('every member of a keyboard-held relay shows the pause, and a missing check
   await expect(codex.locator('.state')).toHaveText('attention'); await expect(codex).toContainText('Controller paused'); await expect(codex).toContainText('Native turn is idle.');
   await expect(claude.locator('.state')).toHaveText('attention'); await expect(claude).toContainText('nothing is being sent to this agent');
   await expect(claude).not.toContainText('Waiting for Codex to finish');
-  await expect(claude.getByRole('button', { name: 'Reset status in Control access…' })).toHaveCount(0);
+  await expect(claude.getByRole('button', { name: 'Mark Claude Code ready', exact: true })).toHaveCount(0);
   await openController(page);
   const card = page.getByRole('region', { name: 'Who controls the agents' });
   await expect(card).toContainText('No input checkpoint to review yet'); await expect(card).toContainText('(not yet: Claude Code)'); await openAccess(page);

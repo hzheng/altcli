@@ -4,6 +4,7 @@ import type { SessionRegistration } from '../contracts/api';
 import type { Group } from '../contracts/implementation';
 import type { ManagedSession, RelayRun, Workspace, WorkspaceAgent, WorkspaceDiscovery, WorkspaceResetResult } from '../contracts/workflow';
 import type { ProjectWorktree } from '../contracts/projects';
+import type { WorktreeHold } from '../core/worktree-holds';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
 import { LifecycleResults, WorktreeActions } from './RemoveWorktree';
@@ -16,6 +17,10 @@ import type { Override } from './Holds';
 export const nameOf = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 export const workspaceKey = (w: Workspace) => `${w.socketPath}\0${w.cwd}`;
 type WorktreeTab = 'agents' | 'branch';
+export type ProjectReveal = { nonce: number } & (
+  { projectId: string; worktreeId: string; launchId: string } | { projectId: string; worktreeId: string; agentId: string } | WorktreeHold['destination']
+);
+export type ConsoleAgentLink = (tree: ProjectWorktree, target: ManagedSession | { launchId: string }) => ReactNode;
 interface Props {
   token: string; disabled: boolean;
   manualSessions: import('../contracts/terminals').ManualSession[];
@@ -26,14 +31,15 @@ interface Props {
   discovery: WorkspaceDiscovery | null; discoveryError: string; onRecheck: () => Promise<void>;
   sessions: SessionRegistration[]; pairs: Group[]; lockedRepositories: string[];
   onSelectWorkspace: (workspace: Workspace) => void;
+  consoleLink: ConsoleAgentLink;
   selectedRoot: string | null; onSelectWorktree: (worktree: ProjectWorktree) => void;
   inputEnabled: boolean; runs: RelayRun[];
   /** Something changed on the server: show the notice and refresh. */
   onChanged: (notice: string) => Promise<void>;
   /** Increases whenever the view changes; confirmations in this section are revoked when it is hidden. */
   viewEpoch?: number;
-  /** Opens one worktree's card on its Agents tab, as an attention item asks; a new nonce reveals it again. Navigation only. */
-  reveal?: { projectId: string; worktreeId: string; launchId: string; nonce: number } | null;
+  /** Reveal the agent or recovery notice. Navigation only. */
+  reveal?: ProjectReveal | null;
 }
 /** Read-only workspace navigation; only explicit name/membership edits persist configuration. */
 export function Workspaces(props: Props) {
@@ -52,8 +58,17 @@ export function Workspaces(props: Props) {
   useEffect(() => {
     if (!revealed) return;
     setProjectId(revealed.projectId); setDirectoryRoot(null);
-    setExpandedWorktrees(previous => ({ ...previous, [revealed.worktreeId]: true })); selectTab(revealed.worktreeId, 'agents');
-    requestAnimationFrame(() => (document.getElementById(`launch-card-${revealed.launchId}`) ?? document.getElementById(`worktree-${revealed.worktreeId}`))?.scrollIntoView({ block: 'nearest' }));
+    const treeId = revealed.worktreeId;
+    if (treeId) {
+      setExpandedWorktrees(previous => ({ ...previous, [treeId]: true }));
+      selectTab(treeId, 'requestId' in revealed ? 'branch' : 'agents');
+    }
+    requestAnimationFrame(() => {
+      const entry = document.getElementById('requestId' in revealed ? `operation-${revealed.requestId}`
+        : 'agentId' in revealed ? `project-agent-${revealed.worktreeId}-${revealed.agentId}` : `launch-card-${revealed.launchId}`);
+      if (entry && !('launchId' in revealed)) entry.focus();
+      (entry ?? document.getElementById(`worktree-${revealed.worktreeId}`))?.scrollIntoView({ block: 'nearest' });
+    });
   // Each request is its nonce: rerenders of the same request never reveal again.
   }, [revealed?.nonce]);
   const workspaces = discovery?.workspaces ?? [];
@@ -134,7 +149,7 @@ export function Workspaces(props: Props) {
             if (workspace) onSelectWorkspace(workspace); else onSelectWorktree(tree);
           }}>Open console</button>}
           agents={<section className="workspace-detail" aria-label={`Workspace ${nameOf(workspace?.cwd ?? tree.path)}`}>
-            <LaunchAgents reveal={expanded && tab === 'agents' && revealed?.worktreeId === tree.id ? revealed : undefined} requested={launchRequest?.treeId === tree.id ? launchRequest.nonce : 0} token={props.token} projectId={project.id} tree={tree} workspace={workspace} sessions={props.sessions} enabled={props.launchEnabled === true && props.inputEnabled} inputEnabled={props.inputEnabled} override={props.overrideFor?.(tree.path, 'launch') ?? null} onChanged={props.onChanged} viewEpoch={viewEpoch} busy={props.disabled}>
+            <LaunchAgents reveal={expanded && tab === 'agents' && revealed?.worktreeId === tree.id && 'launchId' in revealed ? revealed : undefined} consoleLink={props.consoleLink} requested={launchRequest?.treeId === tree.id ? launchRequest.nonce : 0} token={props.token} projectId={project.id} tree={tree} workspace={workspace} sessions={props.sessions} enabled={props.launchEnabled === true && props.inputEnabled} inputEnabled={props.inputEnabled} override={props.overrideFor?.(tree.path, 'launch') ?? null} onChanged={props.onChanged} viewEpoch={viewEpoch} busy={props.disabled}>
               {rowActions => <WorkspaceDetail workspace={workspace} tree={tree} {...props} rowActions={rowActions}/>}
             </LaunchAgents>
             {props.tmuxHost && expanded && tab === 'agents' && directoryAgents.length > 0 && directoryRoster(directoryAgents, viewEpoch)}
@@ -183,7 +198,7 @@ function WorktreeCard({ domId, name, selected, expanded, onToggle, title, metada
   </details></li>;
 }
 /** Agents and groups of one workspace. Keyed by workspace so form drafts never carry over to another card. */
-function WorkspaceDetail({ workspace, tree, rowActions, token, disabled, sessions, pairs, lockedRepositories, onChanged }: Props & { workspace?: Workspace; tree: ProjectWorktree; rowActions: (agent: WorkspaceAgent) => ReactNode }) {
+function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disabled, sessions, pairs, lockedRepositories, onChanged }: Props & { workspace?: Workspace; tree: ProjectWorktree; rowActions: (agent: WorkspaceAgent) => ReactNode }) {
   const [resetting, setResetting] = useState(false);
   const [pendingMembers, setPendingMembers] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
@@ -228,8 +243,9 @@ function WorkspaceDetail({ workspace, tree, rowActions, token, disabled, session
       <tbody>{agentRows.map(({ agent: a, actions }) => {
         const session = a.session ?? sessions.find((candidate) => candidate.id === a.registeredAs) as ManagedSession | undefined;
         const agent = `${a.kind === 'codex' ? 'Codex' : a.kind === 'claude' ? 'Claude' : a.command} ${a.identity.paneId}`;
-        return <tr key={a.identity.paneId}><td><label className="agent-choice"><input type="checkbox" aria-label={`Include ${a.label}`} checked={!!session && selected.includes(session.id)}
-          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void saveSelection(event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id))} />{agent}</label></td>
+        return <tr key={a.identity.paneId} id={a.session && `project-agent-${tree.id}-${a.session.id}`} tabIndex={a.session ? -1 : undefined}><td><label className="agent-choice"><input type="checkbox" aria-label={`Include ${a.label}`} checked={!!session && selected.includes(session.id)}
+          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void saveSelection(event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id))} />{agent}</label>
+          {a.session && consoleLink(tree, a.session)}</td>
         <td>{session ? <AgentName key={`${session.id}:${session.registrationId}:${session.label}`} session={session} agent={agent} disabled={locked || !a.eligible} onSave={rename} /> : a.label}</td>
         <td className="mono">{a.command}</td><td className="mono muted">{a.location} · {a.identity.paneId}</td>
         <td>{a.eligible ? <span className="badge">{a.kind}</span> : <span className="muted">{a.reason}</span>}{actions}</td>

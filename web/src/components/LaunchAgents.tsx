@@ -9,11 +9,12 @@ import { launchCards } from '../client/launch-cards';
 import { useTildify } from '../client/home';
 import { isDirectCodexProfile, lacksCodexNoDaemon, usesCodexCodeModeHost } from '../core/policy';
 import { isTmuxAgentName, removedSessionName, resumableAfterStop, TMUX_AGENT_NAME_HINT } from '../core/session-names';
+import type { ConsoleAgentLink } from './Workspaces';
 import { LaunchCleanup } from './LaunchCleanup';
 import { prepared, useLatest, useMounted, useOverride, type Override } from './Holds';
 /** Only agent profiles launch worktree agents; Helper and Background assistant profiles never do. */
 const agentProfiles = (all: LaunchProfile[]) => all.filter(p => p.purpose === 'agent');
-export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,inputEnabled,override,onChanged,viewEpoch=0,requested=0,reveal,busy:outerBusy=false,children}:{token:string;projectId:string;tree:ProjectWorktree;workspace?:Workspace;sessions:SessionRegistration[];enabled:boolean;inputEnabled:boolean;override:Override|null;onChanged:(notice:string)=>Promise<void>;viewEpoch?:number;requested?:number;reveal?:{launchId:string;nonce:number};busy?:boolean;children:(rowActions:(agent:WorkspaceAgent)=>ReactNode)=>ReactNode}) {
+export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,inputEnabled,override,onChanged,viewEpoch=0,requested=0,reveal,consoleLink,busy:outerBusy=false,children}:{token:string;projectId:string;tree:ProjectWorktree;workspace?:Workspace;sessions:SessionRegistration[];enabled:boolean;inputEnabled:boolean;override:Override|null;onChanged:(notice:string)=>Promise<void>;viewEpoch?:number;requested?:number;consoleLink:ConsoleAgentLink;reveal?:{launchId:string;nonce:number};busy?:boolean;children:(rowActions:(agent:WorkspaceAgent)=>ReactNode)=>ReactNode}) {
   const [open,setOpen]=useState(false),[profiles,setProfiles]=useState<LaunchProfile[]>([]),[agents,setAgents]=useState<{profileId:string}[]>([]),[preview,setPreview]=useState<LaunchPreview|null>(null),[batches,setBatches]=useState<LaunchBatch[]>([]);
   const [recoveries,setRecoveries]=useState<AgentRecovery[]>([]),[selectedId,setSelectedId]=useState<string|null>(null);
   const [release,setRelease]=useState<string|null>(null);
@@ -146,6 +147,7 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
       const tmuxName = agent ? agent.location.slice(0, agent.location.lastIndexOf(':')) : item.sessionName;
       const warning=needsAttention||inspection?.state==='error';
       return <div className={`launch-card${warning?' needs-attention':''}`} key={item.id} id={`launch-card-${item.id}`} tabIndex={-1} role="group" aria-label={`Launch ${label}`}><strong>{label} · {isStopped?'stopped':isMissing?'tmux session missing':`last observed: ${item.status}`}</strong>
+      {consoleLink(tree, agent?.session ?? { launchId: item.id })}
       {warning&&<span className="badge warning">Needs attention</span>}
       {record&&<div className="fine"><p>{record.status} · {record.detail}</p>
         <p>Last verified name {record.sessionName} ({record.nameSource}, {new Date(record.nameAt).toLocaleString()}). {record.lastActivity&&`Last observed ${record.lastActivity.state} at ${new Date(record.lastActivity.at).toLocaleString()}.`}

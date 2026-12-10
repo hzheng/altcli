@@ -300,7 +300,7 @@ export class ControlPlane {
         if (!!pane.dead !== !!before.dead) throw new AppError('INPUT_INVENTORY', 'A pane exited during manual input. Inspect and record a human decision.', 409);
         if (!agent && (!before.command || pane.command !== before.command)) throw new AppError('INPUT_INVENTORY', 'A non-agent command changed or lacks its original evidence. Inspect and record a human decision.', 409);
         if (agent && pane.cwd !== before.cwd) throw new AppError('INPUT_INVENTORY', 'An agent directory changed during manual input. Inspect and record a human decision.', 409);
-        if (this.config.mode !== 'mock' && agent && (!session || !['idle','ready'].includes(this.activity.read(session).state))) throw new AppError('UNKNOWN_ACTIVITY', 'Agent panes need known settled activity. Inspect unowned CLIs and use Reset status where eligible, or record a human decision.', 409);
+        if (this.config.mode !== 'mock' && agent && (!session || !['idle','ready'].includes(this.activity.read(session).state))) throw new AppError('UNKNOWN_ACTIVITY', 'Agent panes need known settled activity. Inspect unowned CLIs and mark them ready where eligible, or record a human decision.', 409);
         if (pane.processes.some(p => p.pid !== session?.cliPid && !(session?.agentType === 'codex' && isCodexHelper(p.command)) && !before.processes.some(b => b.pid === p.pid && b.command === p.command))) throw new AppError('BACKGROUND_ACTIVE', 'New background processes remain after manual input.', 409);
       }
       for (const affected of manual.runs) {

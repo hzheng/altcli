@@ -31,13 +31,13 @@ small { display:block; font-size:11px; color:var(--muted); font-weight:400; }
 .status .state { display:inline-flex; align-items:center; gap:8px; text-transform:uppercase; font-size:10px; letter-spacing:.4px; }
 .state-icon { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; vertical-align:middle; border:2px solid var(--muted); box-sizing:border-box; }
 .state-icon.idle { border-color:#3d4d53; background:#3d4d53; }
-/* Waiting: a hollow, dashed ring that breathes; idle is a small solid dot, so the two read differently even without color. */
-.state-icon.waiting { border-style:dashed; border-color:#9fc7d2; background:transparent; animation:breathe 1.8s ease-in-out infinite; }
+/* Waiting or pending a peer's turn: a hollow, dashed ring that breathes; idle is a small solid dot, so the two read differently even without color. */
+.state-icon.waiting, .state-icon.pending { border-style:dashed; border-color:#9fc7d2; background:transparent; animation:breathe 1.8s ease-in-out infinite; }
 .state-icon.attention, .state-icon.interrupted { border-color:#e7c793; background:#e7c793; }
 .state-icon.working, .state-icon.sending { border-color:#3a5140; border-top-color:var(--accent); animation:spin .9s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 @keyframes breathe { 0%, 100% { opacity:.45; } 50% { opacity:1; } }
-@media (prefers-reduced-motion: reduce) { .state-icon.working, .state-icon.sending { animation:none; border-color:var(--accent); } .state-icon.waiting { animation:none; } }
+@media (prefers-reduced-motion: reduce) { .state-icon.working, .state-icon.sending { animation:none; border-color:var(--accent); } .state-icon.waiting, .state-icon.pending { animation:none; } }
 .row-tools { display:flex; gap:8px; align-items:center; flex-shrink:0; margin-top:2px; }
 .segmented { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .segmented button { border:0; border-radius:0; font-size:11px; padding:6px 12px; }
@@ -262,12 +262,11 @@ footer { display:flex; justify-content:space-between; color:#82979d; font-size:1
 .access-scope { margin-top:0; overflow-wrap:anywhere; }
 .access-items { list-style:none; margin:12px 0 0; padding:0; display:grid; gap:6px; font-size:12px; }
 .access-items li { overflow-wrap:anywhere; }
+.access-items > li + li { border-top:1px solid var(--line); padding-top:6px; }
+.access-items details { margin-top:4px; }
 .access-items li.attention { color:#e7c793; }
 .access-items .badge { margin-right:4px; }
 .access-section { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); min-width:0; }
-.access-section > .panel { margin-top:0; }
-.access-section > .panel + .panel { margin-top:10px; }
-.access-section .latest-run { margin-top:0; }
 .access-item { display:grid; gap:8px; justify-items:start; margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
 /* One Take control: its confirmation lists every step before anything is sent. */
 .take-control { margin-top:14px; }
@@ -339,7 +338,6 @@ footer { display:flex; justify-content:space-between; color:#82979d; font-size:1
 .latest-run[open] > summary { margin-bottom:8px; }
 .latest-run p + p { margin-top:6px; }
 .latest-run details { margin-top:8px; }
-.reset-reason { flex-basis:100%; font-size:11px; color:#e7c793; }
 /* Watch zone: a recessed stage holds the terminal captures, set apart from the raised controller and settings cards above. */
 .terminal-stage { background:var(--stage-bg); border:1px solid #33454b; border-radius:14px; padding:10px; box-shadow:inset 0 1px 0 rgba(255,255,255,.03), inset 0 8px 18px rgba(0,0,0,.35); }
 .zone-label { font-size:10px; font-weight:650; letter-spacing:1.2px; text-transform:uppercase; }
@@ -438,6 +436,9 @@ footer { display:flex; justify-content:space-between; color:#82979d; font-size:1
   border:1px solid var(--line); border-radius:8px; background:#0e1618; color:var(--text); font-size:12px; font-weight:400; line-height:1.45; letter-spacing:0;
   text-transform:none; white-space:normal; text-align:left; box-shadow:0 8px 20px rgba(0,0,0,.45); pointer-events:none; }
 .hint-bubble.end { left:auto; right:0; }
+.workspace-detail td .hint-bubble, #checkout-agents td .hint-bubble {
+  top:50%; left:calc(100% + 6px); transform:translateY(-50%); max-width:min(240px, 55vw);
+}
 .hint:hover > .hint-bubble, .hint:has(> :focus-visible) > .hint-bubble, .hint.open > .hint-bubble { display:block; }
 .status-icon { font-size:16px; line-height:1; cursor:help; border-radius:6px; padding:2px; }
 .status-icon:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }

@@ -107,7 +107,7 @@ export interface PaneActionsProps {
   /** The checkout's newest run and its status; a run started or finished anywhere revokes readiness. */
   runMark: string;
   recheck: number; draftKey: string;
-  refresh: () => Promise<void>; onRecheck: () => Promise<void>; onMessage: (message: string) => void; onUncertain: (id: string) => void;
+  refresh: () => Promise<void>; onRecheck: () => Promise<void>; onMessage: (message: string) => void; onUncertain: (id: string, detail: string) => void;
   /** An accepted start: the console shows the recipient's terminal. */
   onSent: () => void;
   /** The selected card: only it shows its readiness check. */
@@ -237,8 +237,9 @@ export function PaneActions(p: PaneActionsProps) {
           p.onSent();
         }
       } catch (error) {
-        setStartError(error instanceof Error ? error.message : 'Start failed.');
-        if (dispatched && (!(error instanceof HttpError) || error.status >= 500)) p.onUncertain(requestId);
+        const detail = error instanceof Error ? error.message : 'Start failed.';
+        if (dispatched && (!(error instanceof HttpError) || error.status >= 500)) p.onUncertain(requestId, detail);
+        else setStartError(detail);
       } finally { await Promise.all([p.refresh(), p.onRecheck()]); }
     });
   }
