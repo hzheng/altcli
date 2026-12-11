@@ -1,22 +1,29 @@
 # AltCLI web workspace
 
-Next.js App Router, React, TypeScript, Tailwind, SQLite/better-sqlite3, Vitest, and
-Playwright. Node 24 is suggested.
+This workspace runs the React console and the Node control plane in one Next.js
+process. Use Node 24 on the host that owns the tmux socket.
 
-Repository operations run from the root with plain `node`; every npm task runs here:
+From the repository root:
 
 ```bash
-node scripts/setup.mjs        # from the repository root; dependencies, hooks, skills and local config
-cd web
-npm run dev                   # npm run (no task) lists dev, build, start, typecheck, test:smoke, test, e2e, check
+node scripts/setup.mjs
+npm --prefix web run dev
 ```
 
-The backend listens on `127.0.0.1:8787`. `src/app/api/v1/` contains thin Node route
-handlers; `src/server/` owns privileged operations. `src/core/` contains deterministic
-validation/policy and `src/contracts/` contains portable API types. The initial
-transport is polling, not WebSocket/SSE, and captures are not a transcript.
+Open `http://127.0.0.1:8787` and enter the token from `web/.env.local`. For a
+production build, run `npm --prefix web run build` followed by
+`npm --prefix web start`. Both launch modes use `server.ts`, the custom loopback
+host that also handles native terminal WebSocket upgrades. Use one backend per
+SQLite store. [Host setup](../docs/SETUP.md)
 
-See the root [README](../README.md) and
-[host setup guide](../docs/SETUP.md). tmux is the default adapter; `mock` exists
-for the automated tests. Panes are registered from the console, not from a script.
-`ALTCLI_ENABLE_INPUT=false` makes the console read-only.
+| Path | Responsibility |
+| --- | --- |
+| `src/components/`, `src/client/` | Console, Projects, agent tools and browser state |
+| `src/app/api/v1/` | HTTP routes for observation, confirmed commands and provider lifecycle events |
+| `src/server/` | Control plane, workflow store, Git and tmux operations, terminal gateway and app-wide assistants |
+| `src/core/`, `src/contracts/` | Workflow rules and portable JSON types |
+
+The browser polls host state. A native terminal streams output over a WebSocket
+and sends permitted input over HTTP. The host can fall back to captured text. The
+default adapter is tmux. Automated browser tests use the mock adapter and isolated
+stores. [Terminal protocol](../docs/TERMINAL-PROTOCOL.md) · [Testing guide](../docs/TESTING.md)

@@ -1,9 +1,14 @@
-# Shared contracts
+# Shared API contracts
 
-`openapi.yaml` describes the current JSON HTTP boundary. TypeScript types live in
-`web/src/contracts/api.ts`. They are deliberately free of React/Node/SQLite imports.
+[openapi.yaml](openapi.yaml) describes the host’s versioned HTTP API. Its JSON types
+live in [web/src/contracts/](../web/src/contracts/), grouped by workflow, Plan,
+Implementation, projects, terminals, launches and assistants. Keep the schema and
+types in sync when a route changes. They are maintained by hand.
 
-The schema and types are maintained together manually for this scaffold. There is
-no generated Swift code or claim of automatic schema/type consistency. Add contract
-validation/code generation before freezing a native-client API. Future structured
-handoff events require a separate protocol; they are not currently ingested.
+CLI hooks send correlated lifecycle events to the host. Plan and committed
+Implementation agents publish structured result files to the location in their
+assignment. The controller validates the result and completion evidence before
+advancing. Stage relay uses the reviewer's final outcome line. [Handoff contracts](../docs/SKILLS.md)
+
+Native terminal output uses a separate WebSocket protocol. The iOS client is
+reserved for future work. [Terminal protocol](../docs/TERMINAL-PROTOCOL.md) · [iOS scope](../ios/README.md)

@@ -175,10 +175,8 @@ from the earlier V4 lossless migration and does not revise its historical counts
 
 The source attributes acceptance of Global AI, the Background assistant,
 profile/model choices and live app context to an earlier conversation. That
-attribution is retained here; the canonical additions are **proposed future
-direction, not implemented** in [ADR-0022](adr/ADR-0022-app-wide-ai-instances.md)
-and [ADR-0023](adr/ADR-0023-app-tools-and-delegated-authority.md). They do not
-amend agent instructions, enable unattended execution or grant delegated authority.
+attribution is retained here; the September 30 integration recorded those additions as proposals in [ADR-0022](adr/ADR-0022-app-wide-ai-instances.md)
+and [ADR-0023](adr/ADR-0023-app-tools-and-delegated-authority.md). The October amendments and [implementation roadmap](../ROADMAP.md#proposed-app-wide-assistance-and-completion-work) record the later authority decisions and implementation status.
 Native multiwriter operation already belongs to the accepted ADR-0020 amendments.
 
 Current terminal, recovery, launch and image statements were checked against the

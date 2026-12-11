@@ -1,6 +1,9 @@
 # Security and operational boundary
 
-**Current versus target:** the lifecycle boundary below originated at `46f228b`; later local Plan/Implementation and setup support is recorded in the ADRs and commit history. [ADR-0013](adr/ADR-0013-confirmed-branch-setup.md) owns the two narrow controller Git-write exceptions: confirmed new-branch checkout and separately confirmed task-worktree creation. No general Git-write API exists.
+The host owns workflow execution and verifies each handoff. The controller inspects Git
+during a relay. Separate, confirmed operations can create a branch or worktree,
+squash into an integration checkout, reuse or rename a task branch, or remove or
+discard its worktree. Each has its own preview and ownership rules. [ADR-0013](adr/ADR-0013-confirmed-branch-setup.md)
 
 AltCLI controls coding agents with their existing host privileges. It is not a
 sandbox, process attestation system or lock against external filesystem writers.
@@ -8,11 +11,11 @@ A malicious agent running as the same Unix user can access the token or tmux soc
 
 ## Access
 
-The backend binds to 127.0.0.1. Every API read/write, including hook intake and run
-actions, requires the 256-bit owner bearer token. Exact host/origin allowlists,
+The backend binds to 127.0.0.1. Browser API calls and lifecycle hooks authenticate with the 256-bit owner bearer
+token. Helper and Background use scoped loopback capabilities for their tools. Exact host/origin allowlists,
 cross-site refusal, bounded JSON and literal terminal arguments remain enforced.
-Output is displayed as React text. Do not introduce HTML interpretation or a
-shell-execution endpoint. The token grants read access to all pane previews on the
+The console renders captured output as text. Background host commands require
+the authority described under [app-wide assistant authority](#app-wide-assistant-authority). The token grants read access to all pane previews on the
 configured tmux server, even panes not registered as workers.
 
 Keep token/config/store backups private. Setup uses restrictive file modes; browser
@@ -44,7 +47,7 @@ cryptographic attestation of a CLI.
 One backend process per database is supported. Startup pauses active runs and
 never replays uncertain sends. A browser is an observer/controller client, never
 the scheduler. Locking or closing it does not pause the server. Multiple views
-share the same run policy and budget. Use the run's Pause action before takeover.
+share the same run policy and budget. Use **Pause controller** to stop future handoffs or **Take control…** to reconcile and release the checkout.
 
 Pause does not interrupt an in-flight send or running/background process. Explicit
 takeover requires the human to inspect all participants, stop writers and reconcile
@@ -75,7 +78,7 @@ replaces each file. Two files are not a single transaction; retain backups until
 validation succeeds. Concurrent external edits and configuration formats outside
 the supported subset require manual reconciliation.
 
-SQLite version 7 prevents old runtimes from ignoring phase-aware runs or uncertain worktree-creation ownership. Delivery
+The host refuses to open a store written with a newer schema. See [store upgrades](SETUP.md#upgrade-an-existing-store) for the current version and rollback procedure. Delivery
 history, lifecycle inbox, run/turn records and prompt text are plaintext outside
 managed worktrees. Workflow/audit retention is not yet pruned. Raw screen snapshots
 are not stored. Hook correlation context is private local data. No runtime log or database
@@ -243,6 +246,8 @@ have been used are retained without expiry in this increment, so storage grows u
 refuses new uploads; unused drafts expire after 24 hours. Agents treat listed images as read-only task
 material that cannot expand permissions. Remote or container programs cannot read a host path, and no
 URL is fetched on an image's behalf.
+
+<a id="proposed-app-wide-assistant-authority"></a>
 
 ## App-wide assistant authority
 

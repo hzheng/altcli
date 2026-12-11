@@ -3,12 +3,16 @@
 **Agent conversation recovery (December 8, 2026).** Schema 25 records logical agents,
 running intent and historical provider IDs. Projects offers confirmed exact-ID resume
 and fresh recreation. At startup, automatic recovery uses the last reliably saved ID for a confirmed missing agent. A missing or conflicting selection needs inspection.
+Schema 26 persists the host’s **Automatic agent recovery** and **Stage relay availability**
+preferences. Recovery of a conversation never resumes a paused workflow.
 See [ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md#december-7-amendment--startup-recovery).
 
 **Registered repositories and task workspaces (October 1, 2026).** [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md)
 replaces discovery-based enrollment: records decide membership and inspection decides condition. Its registry,
 settled-store upgrade gate and schema-20 migration are implemented locally; the remaining increments are listed
-[below](#registered-repositories-and-task-workspaces), and until they land the runtime behaves as before.
+[below](#registered-repositories-and-task-workspaces). The current console still discovers
+projects and lists Git worktrees. External tmux agents require explicit addition before use.
+Registry-only admission and the dedicated endpoint remain pending.
 
 **Implementation update: September 24, 2026.** Native terminals and explicit agent
 launching are implemented; setup enables their host flags (absent means off); see the
@@ -51,15 +55,15 @@ settled waiting checkpoints keep their explicit restore path.
 The local commit path now implements
 the entry-layer group migration, Steps 1–2, and settled-boundary role/policy changes
 from Step 3. Recovery pauses without replay and uses explicit takeover; automated
-restart reconciliation remains deferred. Eligible agents need no registration UI;
-each has a membership checkbox and inline display name. Workspace cards open the
+workflow restart reconciliation remains deferred. Launch agents from a profile or confirm
+**Add agent…** for an external CLI before choosing group membership and display names. Workspace cards open the
 console directly. Project navigation now uses shared Git metadata and lists all
 linked worktrees, including empty checkouts. Explicit task-worktree creation has
 preview/consent, durable setup ownership and read-only uncertain-result inspection;
 no environments or agents are moved. Unowned panes moved by the user are rediscovered
 in their verified current worktree. Projects now previews and confirms non-force
 removal of clean unused linked worktrees after ancestry or exact squash integration;
-branches/history remain and uncertain results retain their owner. Each agent directory has one group, with all eligible agents selected
+branches/history remain and uncertain results retain their owner. Each worktree root has one group, with all eligible managed agents selected
 by default, including 3+; execution still requires one or two. The same group spans both phases.
 The local Plan increment implements the sequential one/two-member path
 of Steps 4–6: N-shaped assignments, captured results, exact-version endorsements,
@@ -73,8 +77,8 @@ from those older milestone headings.
 
 Source implementation and acceptance are recorded separately.
 The [September 30 app-wide assistance and completion track](#proposed-app-wide-assistance-and-completion-work)
-records A1's implemented read increment and the remaining proposed work;
-it does not authorize future runtime capabilities.
+records the implemented Helper reads, Attention inbox, bounded Background investigations
+and authorized actions, together with remaining rollout and acceptance work.
 Current architecture: [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md).
 Historical pre-hardening roadmap: [snapshot](docs/history/2026-09-16-pre-hardening/ROADMAP.md).
 
@@ -125,8 +129,8 @@ semantics. Do not make these automatic by trusting outcome prose alone.
 The xterm.js/node-pty terminal is implemented under ADR-0020; its host release
 gates are listed below. Third AI supervisor only after deterministic ownership and reliable
 lifecycle evidence; advisory first, bounded actions, no unrestricted terminal tool.
-The proposed [separate app-wide assistants](docs/adr/ADR-0022-app-wide-ai-instances.md)
-are a distinct future track, not a mandatory reviewer or a change to that runtime deferral.
+The [separate app-wide assistants](docs/adr/ADR-0022-app-wide-ai-instances.md)
+have their own implemented roles and acceptance track. A third reviewer remains deferred.
 Native Swift/iOS consumes the host API later; it does not execute local coding CLIs.
 
 ## Release gate
@@ -345,12 +349,10 @@ remote-worker scope remains as described in Steps 7–8.
 
 ## Proposed app-wide assistance and completion work
 
-September 30, 2026: **A1's read increment is implemented**; the remaining increments
-below are proposed. October 2, 2026: the [ADR-0022 amendment](docs/adr/ADR-0022-app-wide-ai-instances.md#october-2-amendment-attention-first-background-assistant)
-(D56) settles the first Background design. Its deterministic attention, Agents tab, role
-profiles, read contracts and assessment validator are implemented locally
-([guide](docs/BACKGROUND-ASSISTANT.md)), followed by the recorded runtime, bounded jobs and Claude adapter (schema 23). D57 separately accepts confirmed/delegated actions and Log (schema 24). The earlier increments selectively integrate the
-[next-step source](docs/SOURCES.md#september-30-next-step-design-source).
+Helper provides the A1 app-wide reads. The October 2 decisions added the Attention
+inbox, opt-in Claude investigations, owner-confirmed or delegated actions, and their
+Log. The table tracks what has shipped locally and what still needs exit evidence.
+[Background assistant](docs/BACKGROUND-ASSISTANT.md) · [Design source](docs/SOURCES.md#september-30-next-step-design-source)
 Existing Steps 1–8 and terminal M0–M6 keep their identities and acceptance gates.
 
 | Track | Increment and source status | Remaining exit evidence |

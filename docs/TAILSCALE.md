@@ -22,7 +22,9 @@ tailscale serve status
 Use the exact HTTPS origin returned by Serve and add it to
 ALTCLI_ALLOWED_ORIGINS without a path or trailing slash. Restart the backend.
 Connect the iPhone through Tailscale and open that address in Safari. Supply the
-owner token through the form, never a URL. A full reload requires the token again.
+owner token through the form, never a URL. By default a full reload requires the token again. If you enable **Stay unlocked
+on this device** in Console preferences, the browser stores the token until you
+choose **Lock**. Anyone using that browser profile then has the same access.
 
 Use Serve, not public Funnel. Serve does not start/supervise the Node service,
 keep a sleeping host awake, or create coding-agent sessions.
@@ -30,7 +32,8 @@ keep a sleeping host awake, or create coding-agent sessions.
 ## Server-owned run behavior
 
 Locking, closing or disconnecting a browser does not pause an armed server run.
-Use Pause before manual takeover. Multiple clients share the persisted turn budget
+To stop further handoffs, choose **Pause controller**. To take ownership back,
+inspect the participants and confirm **Take control…** in **Control access**. Multiple clients share the persisted turn budget
 and execution owner; changing the displayed project does not change routing.
 A backend restart pauses owned runs without replay and requires human reconciliation.
 Unknown lifecycle/background evidence pauses rather than being treated as idle.

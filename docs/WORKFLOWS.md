@@ -1,21 +1,16 @@
 # Project, worktree and collaboration workflows
 
-Status: target product design, not the current operating guide. For the existing console use [SETUP](SETUP.md). Decisions are owned by the [ADR index](../Architecture_Decision.md); implementation status is in [ROADMAP](../ROADMAP.md).
-
-Local implementation update, September 19: the console now offers explicit Plan
-and Implementation choices. Sequential one/two-planner drafting/refinement,
-captured versions, independent approval/automation settings, overrides, and the
-branch-gated transition are implemented in source. Start settings are frozen;
-Request changes updates the shared brief only at a captured, settled boundary.
-Live guidance queues, membership replacement, larger enabled planning groups,
-parallel drafting and native CLI plan-mode permissions remain target behavior,
-not installed-host acceptance claims.
+For the steps to configure a host and start a run, see [Local setup](SETUP.md).
+The workflows below cover the current local console and the accepted design for
+later increments. Today Plan and Implementation use one or two agents in the
+same checkout. Larger planning rosters, parallel drafts, native CLI plan-mode
+permissions and remote publication remain roadmap work. [Implementation sequence](../ROADMAP.md#migration-and-implementation-sequence)
 
 ## Executive decision
 
-AltCLI's main entry point is **a project**, then a worktree and task/agent group. Projects are identified by canonical shared Git metadata, not origin URLs. tmux discovers projects and live agents; Git lists all linked worktrees, including empty checkouts. Explicitly used/created projects are remembered across restart. Agents group by canonical cwd beneath each worktree. The app validates placement and offers separately confirmed task-worktree creation; it never moves sessions or configures their environments.
+AltCLI's main entry point is **a project**, then a worktree and task/agent group. Projects are identified by canonical shared Git metadata, not origin URLs. tmux discovers projects and live agents; Git lists all linked worktrees, including empty checkouts. Explicitly used/created projects are remembered across restart. Only agents at the checkout root can join its group. To use a hand-started CLI, confirm **Add agent…** in Projects. Agents in other directories can be managed for terminal access. The app validates placement and offers separately confirmed task-worktree creation; it never moves sessions or configures their environments.
 
-**Group includes every cardinality.** Each workspace has one group, with all eligible agents included by default and a checkbox for every session. One selected instance is solo, two a pair, three or more a larger group. No Register/Create/Use group step is needed. The Name column supports inline display-name edits without changing instance IDs. Larger selections are saved, but execution currently requires one or two and displays that limit. Group selection is fixed into a run membership snapshot, not continuously inferred from discovery.
+**Group includes every cardinality.** Each workspace has one group, with eligible managed agents included by default and a checkbox for each member candidate. One selected instance is solo, two a pair, three or more a larger group. Choose membership on the worktree’s Agents tab. The Name column supports inline display-name edits without changing instance IDs. Larger selections are saved, but execution currently requires one or two and displays that limit. Group selection is fixed into a run membership snapshot, not continuously inferred from discovery.
 
 **Two task phases remain:** optional **Plan**, then **Implementation**, or start directly in Implementation. Plan runs in the same clean existing workspace and writes per-agent drafts, then one shared plan, to AltCLI's data directory rather than the checkout. No planning worktrees, code branches, staging, force-add, or commits are introduced. Use captured versions and explicit results. One-member Plan reaches **Plan ready (solo)**; multi-agent agreement requires the complete current-version required endorsement set. Later N-agent planning preserves N initial drafts plus one unified plan and sequential shared-plan refinement.
 
@@ -33,7 +28,7 @@ Start locally with all selected agents in the same canonical cwd/worktree/index.
 App discovers projects from tmux and remembered local repository identities
     -> Git supplies each project's worktree inventory, including empty checkouts
     -> User chooses an existing worktree or explicitly creates a task worktree
-    -> User prepares its environment and starts coding CLIs there
+    -> User prepares its environment, then launches agents or adds existing tmux CLIs
     -> User opens the worktree (agents in its root directory) and confirms its members
        all eligible preselected; checkboxes choose solo / pair / larger group
        current execution requires 1 or 2; larger selections remain visible
@@ -61,9 +56,11 @@ Implementation
 
 ### What V4 preserves and changes
 
-V4 retains the Plan/Implementation distinction, ignored planning documents, optional checkpoint, single tracked implementation log, exact revision/decision rules, provider-neutral adapters, N-party planning logic, safe output validation, deprecated-mode contract, and implementation-first rollout recommendation from V3. It revises the affected sections rather than appending a contradictory alternative.
-
-The entry model is now project → worktree → task/group, with solo support and a two-member execution limit separate from larger selections. Environment preparation and agent placement remain user-owned. Explicit task-worktree creation supersedes the earlier no-creation boundary, not the prohibition on automatic provisioning. Detailed permission boundaries, migration consequences, and acceptance scenarios are integrated into the linked ADRs and guides.
+The original V4 design introduced the project, worktree and group selection flow.
+The current implementation stores Plan drafts and the handoff journal in AltCLI’s
+data directory. A tracked relay log is optional. Stage relay retains the original
+staging rules. The decision history and the implemented handoff contracts are
+documented separately. [Design history](DESIGN-MIGRATION.md) · [Handoff skills](SKILLS.md)
 
 ## Separate workspaces, groups, phases, policies, and handoffs
 
@@ -74,11 +71,11 @@ The entry model is now project → worktree → task/group, with solo support an
 | **Project** | A local repository identified by its canonical Git common directory on the host. Matching origins do not combine separate clones. |
 | **Worktree** | An independent checkout/index within a project. Identity does not depend on branch; show its path and current branch or detached HEAD. Empty worktrees remain visible. |
 | **Workspace** | A worktree's root directory with the live agents started there. Collaborators share this cwd; agents in a subdirectory are reported, not offered for a group. Historical API `repository` fields still contain worktree roots, not project IDs. |
-| **Available agents** | Eligible discovered instances in a workspace. This changing inventory is not a running group's membership. |
+| **Available agents** | Eligible launched or explicitly added agents at the checkout root. This changing inventory is not a running group's membership. |
 | **Group** | One or more distinct registered agent instances selected to collaborate in a workspace. Replaces the earlier product term pair. A run binds an exact group membership revision. A separate naming/setup wizard is not required. |
 | **Planning group / roster** | The ordered required members assigned to Plan. N-shaped selections; current execution supports one or two, with 3+ including Gemini execution enabled later. |
 | **Implementation group** | One eligible instance for solo work, or two distinct instances for Peer relay / Worker + reviewer. It may be a subset of a later larger planning group. |
-| **Task** | The objective, requirements, scope, and acceptance target. It may begin with planning and records one implementation branch, always a task branch, plus the permanent task baseline commit. |
+| **Task** | The objective, requirements, scope and acceptance target. Committed Implementation records one task branch and its baseline. Stage relay binds to the eligible branch and HEAD at start. |
 | **Run** | A bounded, server-managed execution for a task. It binds the workspace, group snapshots, policies, and selected phase. |
 | **Task phase** | Plan or Implementation. Defines the artifact being produced and what edits are permitted, not how many agents are present. |
 | **Planning step** | Independent draft(s), unified-plan preparation/refinement, and the implementation approval checkpoint. |
@@ -86,8 +83,8 @@ The entry model is now project → worktree → task/group, with solo support an
 | **Turn / assignment** | One action bound to a distinct instance, phase, inputs, and permitted output. Initial draft executions may overlap only on disjoint files under the cap. |
 | **Plan candidate** | A captured plan revision/hash associated with its brief, baseline, epoch, and required group revision. |
 | **Implementation candidate** | Recorded project content awaiting the applicable review or human verification. A solo output is not independently accepted merely because it was committed. |
-| **Handoff / publication** | A completed identified result at the phase's authoritative destination: a captured document plus controller record in Plan; a committed log entry and permitted changes on a local or remote branch in commit relay. |
-| **Commit relay** | The preferred implementation handoff contract, including report-only reviews and one direct handoff commit per completed turn. Solo work uses its publication discipline without a fictitious peer. |
+| **Handoff / publication** | Plan captures a versioned document and result. Commit relay records a result in the handoff journal and verifies the commit when the turn publishes one. |
+| **Commit relay** | The preferred implementation handoff contract, with one published result and at most one direct handoff commit per completed turn. Solo work uses its publication discipline without a fictitious peer. |
 | **Stage relay** (uncommitted relay) | Index/worktree contract for two peers on a task branch, `main` or the recorded default: stage accepted incoming work and leave reviewer improvements unstaged. Its protocol remains separately frozen; the run is bound to the branch and commit it started on. |
 | **Lifecycle evidence** | Adapter-specific evidence of correlated execution completion and remaining activity. It is distinct from result publication. |
 | **Result channel** | Captured plan result, published handoff result recorded in the journal, or legacy outcome line, according to phase and handoff contract. |
@@ -132,7 +129,7 @@ Project -> Worktree (root directory)
     -> Start confirms a frozen run membership snapshot
 ```
 
-For a fresh workspace, all eligible agents are included. Every session has a checkbox, so the user can select one, two or more members, or temporarily clear the selection. Unknown or unverified processes cannot be selected. Each worktree card carries its own Agents & group editor; Open console opens that worktree. Empty worktrees show setup guidance. Border/background alone indicates selection. Opening never starts work or persists default grouping.
+For a fresh workspace, all eligible managed agents are included. Each has a checkbox, so the user can select one, two or more members, or temporarily clear the selection. Unknown or unverified processes cannot be selected. Each worktree card has an Agents tab; Open console opens that worktree. Empty worktrees show setup guidance. Border/background alone indicates selection. Opening never starts work or persists default grouping.
 
 The current UI uses one workspace group for both phases; each checkbox change persists membership immediately. Inline Name edits save on Enter/blur and cancel on Escape. When an AltCLI-launched tmux session has a different name, **Rename tmux to …** on its status card applies the saved agent name to that session. Discovery proposes exact instances without saving them; Start revalidates and binds them internally. A separate implementation subset belongs to later larger-roster planning, not a second current workspace group.
 
@@ -169,11 +166,11 @@ Keep implementation handoff mode fixed for the execution segment. Plan-to-Implem
 | Git mutations by the controller during a turn | None | None; publication validation stays read-only | None |
 | Concurrency | N disjoint assignments under enabled membership/concurrency limits; then one unified-plan writer | One writer/publisher per implementation branch, including solo | One writer per shared index |
 | Travels between hosts | Only through explicit controller transfer | Push/fetch of the task branch | Never |
-| Status | New, second in sequence | New, built first; task branches only | Protocol frozen; supported on `main`/default since September 27, 2026 |
+| Status | New, second in sequence | New, built first; task branches only | Default on `main`/recorded default. Two peers can select it on a task branch. |
 
 The engine uses a common normalized lifecycle contract across the columns. Each CLI adapter obtains that evidence from its own supported mechanism. The artifact/result channel differs by phase, and the frozen legacy mode can retain its existing adapter implementation. Never require Gemini to invent Claude `prompt_id` or `background_tasks` fields merely to fit a shared interface.
 
-The setup exceptions to controller read-only Git inspection are **confirmed new-branch checkout** and separately **confirmed task-worktree creation**, as specified in [ADR-0013](adr/ADR-0013-confirmed-branch-setup.md). Neither is a planning turn or a change to the frozen staging protocol. Separately confirmed removal of a clean, unused, integrated task worktree, one confirmed squash commit into the integration branch's own clean checkout, and confirmed forced discard of a task worktree and branch are permitted under ADR-0013. No automatic removal, file cleanup, staging, handoff commits, existing-branch resets or history rewrites are permitted. Confirmed update from main, rebase onto main, reset to main and branch rename of a linked task worktree are permitted under [Reusable task worktrees](adr/ADR-0013-confirmed-branch-setup.md#reusable-task-worktrees-update-rename-and-move); Update, Rebase, Reset and Rename use one explicit confirmation of the previewed consequences, without agent activity or process-evidence gates; Update and Rebase warn about active editing and manual conflict resolution, while Reset warns about lost uncommitted tracked work. Directory move is accepted design, not yet implemented.
+The setup exceptions to controller read-only Git inspection are **confirmed new-branch checkout** and separately **confirmed task-worktree creation**, as specified in [ADR-0013](adr/ADR-0013-confirmed-branch-setup.md). Neither is a planning turn or a change to the frozen staging protocol. Separately confirmed removal of a clean, unused, integrated task worktree, one confirmed squash commit into the integration branch's own clean checkout, and confirmed forced discard of a task worktree and branch are permitted under ADR-0013. Agents own staging and publication during handoff turns. Each worktree operation requires its own confirmation. Confirmed update from main, rebase onto main, reset to main and branch rename of a linked task worktree are permitted under [Reusable task worktrees](adr/ADR-0013-confirmed-branch-setup.md#reusable-task-worktrees-update-rename-and-move); Update, Rebase, Reset and Rename use one explicit confirmation of the previewed consequences, without agent activity or process-evidence gates; Update and Rebase warn about active editing and manual conflict resolution, while Reset warns about lost uncommitted tracked work. Directory move is accepted design, not yet implemented.
 
 ## Project-centered UI, groups, phases, and actions
 
@@ -185,15 +182,17 @@ The normal path becomes:
 Discover local projects
     -> Choose an existing worktree or explicitly create one
     -> Open the worktree
-    -> Check/uncheck members and optionally edit inline names
+    -> Launch agents or confirm Add agent for existing tmux CLIs at the checkout root
+    -> Select group members and optionally edit their names
     -> Choose phase, roles, and automation/checkpoint settings
     -> Resolve branch consent when necessary
     -> Start after fresh validation
 ```
 
-Do not require "Add pane, add another pane, create a named pair" as the main path. **Group** is the current product term. Registration/identity still exists behind the interface, but validated discovery and the Start confirmation can establish it without a separate wizard for each pane. Show or edit stable labels where needed, especially for multiple instances of one runtime. No new task requires a group name just to begin.
-
-Opening or pinning a card is read-only. It does not start a run, type into terminals, create a branch, or grant all visible agents participation. Several cards can be pinned to a dashboard. Starting tasks on cards sharing one underlying index is still serialized by the same execution lock.
+In **Projects → worktree → Agents**, use **External agents → Add agent…** to
+inspect and add a running CLI. AltCLI-launched agents already appear in the
+worktree. Edit the checkboxes to choose a group. Opening its Console leaves the
+checkout and its run alone. The run binds exact participants when you start it.
 
 Illustrative initial screen:
 
@@ -205,7 +204,7 @@ PROJECT: AltCLI
   Settings redesign   altcli-feat-settings  No agents yet
 ```
 
-Dirty or blocked workspaces remain visible and readable. Plan and existing-candidate review require clean entry; Commit snapshots current uncommitted work without completing pending requests. On a dirty checkout the author's card, with an empty instruction and the Commit & relay follow-up, offers Commit current changes & relay: snapshot first, then review only the validated new commit. Dirty input alone does not disable it or add a warning during Send. Readiness messages explain other start blockers; failures do not make the workspace disappear. Distinguish no tmux server, no Git workspace, unknown CLI, dirty files, directory mismatch, active/unknown writers, and detached HEAD. **Recheck** reruns discovery/validation; it does not repair the user's environment.
+Dirty or blocked workspaces remain visible and readable. Plan and existing-candidate review require clean entry; Commit snapshots current uncommitted work without completing pending requests. On a dirty checkout the author's card, with an empty instruction and the Commit & relay follow-up, offers Commit current changes & relay: snapshot first, then review from the selected baseline through the validated snapshot. Selecting current HEAD limits the review to the new snapshot. Dirty input alone does not disable it or add a warning during Send. Readiness messages explain other start blockers; failures do not make the workspace disappear. Distinguish no tmux server, no Git workspace, unknown CLI, dirty files, directory mismatch, active/unknown writers, and detached HEAD. **Recheck** reruns discovery/validation; it does not repair the user's environment.
 
 ### Default group selection
 
@@ -330,8 +329,8 @@ requests peer review if the worktree changes. It needs two agents and Peer relay
 automatic continuation and the turn limit come from Collaboration settings.
 Accepted changes are staged and the final commit is separate. On task branches,
 Control opens on **Commit relay** with Commit and Commit & relay in the menu.
-Choose **Stage relay** for a run that reviews the index and worktree. Native keyboard
-input still needs explicit release and reconciliation before starting Stage relay.
+Choose **Stage relay** for a run that reviews the index and worktree. The readiness check lists the writers it will stop and the manual input it will
+reconcile for this checkout before starting Stage relay.
 
 - **Start in Plan:** confirms the selected group and settings, then starts its N draft assignments under enabled membership/concurrency limits. It does not authorize source-code edits, branch changes, or selecting every discovered pane.
 - **Send:** one standalone instruction with no automatic commit, branch setup, or relay. It uses the same exact-instance confirmation and execution ownership, but does not invoke the commit-handoff skill or require a clean checkout. An explicit user instruction is needed to authorize a commit. Branch and handoff settings apply only to committed relay actions. A saved continuation preference never silently arms a chain or creates a competing writer.
@@ -455,49 +454,26 @@ run must be taken over before the removal or discard step, which shows a fresh p
 
 ## App-wide assistance
 
-**Partly implemented.** Global AI's A1 read increment ([GLOBAL-AI](GLOBAL-AI.md)) and
-model-free attention in the **Agents** tab ([BACKGROUND-ASSISTANT](BACKGROUND-ASSISTANT.md))
-are implemented locally; the Background assistant's AI runtime is not.
+**Attention** opens the cross-project inbox in **Agents → Background assistant**.
+Blocked runs, Plan checkpoints that need a decision, uncertain launches and
+recovery problems can raise an item. **Open** takes you to the affected checkout,
+checkpoint, launch or Helper session. **Mark seen** acknowledges the current
+revision across browsers. Attention works with Background disabled.
 
-**Today's journey.** The page heading's **Attention · N** opens Agents → Background
-assistant → Attention. It lists the owned runs that cannot progress, the Plan checkpoints
-that need your decision, and uncertain launches or Helper starts, across every project.
-Each issue keeps one item that updates as it changes and resolves when it ends. **Open**
-shows the existing Control access, plan checkpoint, launch card or Helper Session;
-**Mark seen** acknowledges that revision for every browser. Neither starts, continues,
-approves nor reconciles anything; you still act in the surface it opens. Your own Pause
-and routine waits stay quiet.
+**Helper** is an interactive Codex or Claude Code session. Choose a Helper
+profile and confirm its launch to ask about this host’s runs, workspaces,
+Attention items and built-in documentation. Its AltCLI tools are read-only.
+[Helper guide](GLOBAL-AI.md)
 
-The rest of this section remains proposed. The existing project/worktree
-workflow above keeps its Plan approval, branch consent, Stage relay and execution
-limits. [ADR-0022](adr/ADR-0022-app-wide-ai-instances.md) proposes two separate
-app roles; they do not become extra mandatory participants in a task group.
+**Background assistant** is off by default. Enable a supported Claude profile
+to investigate eligible Attention items. Each job receives scoped evidence.
+The assistant can propose an app action or host command. In **Log**, inspect the
+request and approve or deny it. The owner can also save separate permissions
+for future app actions, host commands, and readiness or risk decisions. Host
+commands run as the host user. Authorized work can continue with the browser
+closed. [Background setup, permissions and Log](BACKGROUND-ASSISTANT.md)
 
-| Role | Proposed user journey |
-| --- | --- |
-| Global AI | Open a dedicated native terminal without choosing a project; select a supported profile; A1 reads every project's AltCLI records; ask for app help or cross-workspace discussion with current evidence |
-| Background assistant | Separately enable a profile and permitted scope; attention items, not raw events, admit bounded read-only jobs that explain them; inspect compact status/activity, pause new jobs or deliberately stop the instance. Profiles and attention exist today; enablement and jobs do not |
-
-The conversations, credentials and scopes remain separate. A background job must
-not type into the user's Global AI prompt. Switching projects neither retargets
-an in-flight request nor authorizes sharing that project's context. Private
-images and preferences need explicit scope; app-wide image input is a later
-extension. Ordinary native multiwriter rules still apply to human Global AI input.
-
-Start with reads, explanations and explicit UI previews. Future standing
-delegation would let the assistant assess eligible actions under a policy the
-owner enabled once, without redundant per-occurrence approval. The backend still
-checks the exact action/state and current policy. Already authorized deterministic
-continuation stays with the controller; a human-only or unsupported decision stays
-pending. A suggested policy does not authorize itself, and an assistant cannot
-pretend the human inspected the host. See
-[ADR-0023](adr/ADR-0023-app-tools-and-delegated-authority.md).
-
-Closing the page does not cancel enabled background work; Lock and stopping jobs
-are distinct. Model/login/quota failure must leave ordinary terminals, docs and
-deterministic recovery usable. The [roadmap](../ROADMAP.md#proposed-app-wide-assistance-and-completion-work)
-and [open choices](OPEN-DECISIONS.md#proposed-app-wide-assistance-and-completion-choices)
-describe dependencies; these are not instructions for controls that exist today.
+## Agent recovery
 
 Startup recovery inspects agent conversations independently of workflow ownership.
 Paused runs, uncertain deliveries, possible background work, keyboard holds and Finish

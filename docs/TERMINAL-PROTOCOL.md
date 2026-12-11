@@ -15,8 +15,8 @@ Next's process singleton exposes a small gateway through `globalThis`.
 2. The response contains a ten-second, single-use ticket and connection ID.
    Connect to `/api/v1/terminals/socket`, with no query string, and send
    `{"ticket":"…"}` as the first JSON frame within five seconds. Missing/null or
-   foreign Origin and foreign Host are rejected. Neither token nor ticket belongs
-   in a URL, log or browser storage.
+   foreign Origin and foreign Host are rejected. The ticket stays in page memory. The owner token can be saved by explicitly enabling
+   **Stay unlocked on this device**. Keep both credentials out of URLs and logs.
 3. `reset` establishes a new stream generation. `out` carries generation,
    contiguous sequence, raw byte count and base64 bytes. `active` labels the actual
    attached pane/session and the effective tmux window size (`size`, for example
@@ -189,7 +189,7 @@ settled check, or `confirmInspected: true` with a nonblank single-line `note`
 (at most 1,000 characters). Both require the current `manualSessionId`,
 `expectedRevision` and an idempotent `requestId`. The human decision records
 possible prior/background effects and releases only the addressed period; all other periods remain held, including overlapping global periods.
-affected runs retain their keyboard holds, checkpoints and faults. It does not
+Affected runs retain their keyboard holds, checkpoints and faults. It does not
 certify settlement or send anything. Any live keyboard, in-flight operation, or unresolved delivery/setup/launch in an overlapping scope refuses reconciliation. Never clear SQLite rows
 by hand.
 The browser selects the viewed agent and Control recipient together; DOM focus and
@@ -421,7 +421,7 @@ records a note acknowledging possible prior/background effects. It never retries
 removes sessions, deletes worktrees or rewrites history. A new launch needs a new
 preview. Mock launches are labelled simulated and appear in mock discovery.
 Launch cards in Projects expose status and recovery, without embedded terminals.
-Open the checkout in Console to view and control its discovered agents; startup
+Open the checkout in Console to view and control its managed agents; startup
 that has not exposed a supported agent yet remains inspectable in host tmux.
 Scoped browser access to the exact startup launch is
 [proposed, not implemented](adr/ADR-0021-project-entry-and-agent-launch.md#proposed-launch-completion-work);

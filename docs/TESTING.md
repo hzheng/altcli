@@ -1,6 +1,6 @@
 # Validation layers
 
-**Scope:** the existing suite description below is retained. The [acceptance scenarios](#acceptance-scenarios) are requirements for future collaboration increments, not a claim that those tests exist or pass. Executed checks are recorded in commit messages.
+Choose the check that matches the change. The [acceptance scenarios](#acceptance-scenarios) include requirements for future increments. Commit messages record which checks actually ran.
 
 Run the repository gate from the root; no root package.json is required.
 
@@ -11,17 +11,18 @@ npm --prefix web ci
 ```
 
 The gate checks skill installation (read-only), dependency-free setup/hook/config
-regressions, transport smoke tests, workflow tests against better-sqlite3, full
-TypeScript, Vitest and production build. The e2e gate adds Playwright against mock
-servers. Each viewport has a separate store. Mobile Chromium emulation is not
+and observation-spool regressions, Helper and Background tests, transport smoke
+tests, workflow tests against better-sqlite3, TypeScript, Vitest and a production build.
+The e2e gate adds Playwright against mock servers. Each viewport has a separate store. Mobile Chromium emulation is not
 physical Safari/Tailscale validation.
 
 ## Focused checks
 
 ```bash
 node --test scripts/review-regressions.test.mjs
-node --test scripts/setup.test.mjs
+node --test scripts/setup.test.mjs scripts/observation-spool.test.mjs
 cd web
+npm run test:global-ai
 npm run test:smoke
 npm run test:workflow
 npm test
@@ -74,9 +75,10 @@ store. They cover:
 structured replies and Background profile validation. `web/e2e/agents.spec.ts` exercises a real paused run reaching the Attention
 list, navigation-only Open, Mark seen, launch and Helper destinations, paging, and the three agent kinds with their profiles.
 
-Browser tests cover explicit readiness, registration, pair selection, server
-progression with a locked page, multiple views, pause/takeover, uncertainty and
-unauthorized reads. Assertions use explicit correlated hook fixtures; they do not
+Browser tests cover per-agent Terminal and Control views, explicit readiness, group
+selection, command activity across tabs, browser themes and server progression
+with a locked page. They also cover multiple views, pause/takeover, uncertainty
+and unauthorized reads. Assertions use explicit correlated hook fixtures; they do not
 pretend those are actual installed Codex/Claude payloads.
 
 ## Host acceptance still required
@@ -84,7 +86,9 @@ pretend those are actual installed Codex/Claude payloads.
 ### Interactive-terminal M0 probes
 
 Use Node 24 from the repository root. The native suites require tmux and run only
-private sockets with harmless fixture programs; they never use the user's sessions.
+private sockets. Most use fixture programs. The conversation recovery suite also
+exercises qualified installed providers against loopback fixtures when available.
+Check any reported skips when recording coverage.
 
 ```bash
 npm --prefix web run test:native

@@ -63,9 +63,8 @@ whose executable is `codex` (including an absolute path) without the flag is mar
 A Codex adapter hint on a shell or wrapper instead shows manual verification
 guidance. Check the command that actually starts Codex; AltCLI does not parse
 the wrapper or offer to prepend a Codex option to its arguments.
-Changing a profile does not change an already running session. A manual Reset
-status does not repair missing hooks: its Ready observation remains until new
-native evidence arrives. See the [Codex changelog](https://learn.chatgpt.com/docs/changelog)
+Changing a profile does not change an already running session. After inspecting an idle terminal, **Mark ready** can record your observation.
+The next native event updates it. Fix missing hooks before relying on automated handoffs. See the [Codex changelog](https://learn.chatgpt.com/docs/changelog)
 for the background-server default and `--no-daemon` option (available since 0.156).
 Both CLIs also install SessionStart for startup/resume, so fresh sessions can
 report Ready before their first prompt. Trust the additional Codex SessionStart
@@ -117,46 +116,50 @@ returning an affected host to sustained use. `npm --prefix web run test:native`
 includes an isolated Git/tmux/ps load probe; it does not test installed providers
 or recovery of SSH and other system services.
 
-### Upgrade to store schema 22
+<a id="upgrade-to-store-schema-21"></a>
+<a id="upgrade-to-store-schema-22"></a>
 
-Schema 22 adds attention records and Background assistant profiles
-([BACKGROUND-ASSISTANT](BACKGROUND-ASSISTANT.md#storage-upgrade-and-recovery)). It changes no run, owner, hold or launch, so a
-schema 20 or 21 store upgrades without settling work first. Before migrating, the backend keeps a private
-`altcli-schema-<n>-<time>.sqlite3` copy of the old store; older versions refuse the new schema, so rolling back means restoring that
-copy with its matching version while nothing is in flight.
+### Upgrade an existing store
 
-Stop the old backend while no delivery is active. On restart, the usual recovery pauses owned runs and marks interrupted deliveries
-and starting launches uncertain. It keeps their owners and replays nothing, and each such run appears in Attention. Upgrading from
-before schema 20 still requires the settled-store gate below.
+The current SQLite schema is **26**. From the repository root, run
+`npm --prefix web run upgrade:check` to read the installed store version, migration
+target and any pre-registry settlement blockers. Stop the old backend after active
+deliveries settle. An upgrade of an existing versioned store creates a private
+`altcli-schema-<n>-<time>.sqlite3` backup before migration. To roll back, restore
+the backup with its matching application version while nothing is in flight.
 
-### Upgrade to store schema 21
+| Schema | What it introduced |
+| --- | --- |
+| 20 | Repository and task-workspace records, with the settlement gate below |
+| 21 | Worktree-scoped manual input. Older input periods keep their host-wide scope until reconciled. |
+| 22–24 | Attention items and profiles, bounded Background investigations, then action permissions and their audit log |
+| 25 | Logical agent identities, running intent and saved provider conversations for recovery |
+| 26 | Persisted host preferences for automatic agent recovery and Stage relay availability |
 
-At a settled backend restart, schema 21 enables worktree-scoped manual input and pane-directed
-browser writers. Existing manual-input periods keep global scope and their original evidence until
-explicitly reconciled; restarting clears no hold. An older backend refuses this store. The read-only
-`npm --prefix web run upgrade:check` reports the schema. Upgrading from before schema 20 still
-requires the settled-store gate and backup described below. Do not restart during an active delivery.
+On restart, owned runs pause and interrupted deliveries or launches can require
+inspection. Check **Attention** and the affected checkout before starting new work.
+[Background storage](BACKGROUND-ASSISTANT.md#storage-upgrade-and-recovery) · [Agent recovery](#agent-recovery)
 
 ### Upgrade to store schema 20
 
-Versions that record repositories and task workspaces
-([ADR-0024](adr/ADR-0024-registered-repositories-and-managed-workspaces.md)) upgrade the controller store
-only when nothing is unresolved: no run owning a checkout, unresolved delivery or run input, manual
-terminal input awaiting reconciliation, launch or cleanup reservation, launch still applying, starting,
-exited or uncertain (or its cleanup applying or uncertain) until you reconcile, clean up or close it,
-applying or uncertain worktree creation, squash, update, rename, removal, discard or Finish branch, and no
-uncertain Helper start. Before stopping the previous version, run `npm --prefix web run upgrade:check`; it
-opens the store read-only (taking `ALTCLI_DATA_DIR` and `ALTCLI_ADAPTER` from `web/.env.local`, or a data
-directory after `--`) and lists what remains and what migration would record. Settle those with the
-previous version, stop it, then start this one. Until then the new backend changes nothing and answers
-every request with the same list.
+Stores older than schema 20 must pass the registry settlement gate. Run
+`npm --prefix web run upgrade:check` before stopping the previous version. It
+reads `ALTCLI_DATA_DIR` and `ALTCLI_ADAPTER` from `web/.env.local`, or accepts
+a data directory after `--`. The report lists outstanding owners, deliveries,
+manual input, launches, cleanup and worktree operations that need reconciliation,
+and what the migration would record. Resolve the listed items using the old
+backend, stop it and start the new one. An unresolved item blocks migration.
+[Registry upgrade gate](adr/ADR-0024-registered-repositories-and-managed-workspaces.md#upgrade)
 
-The upgrade first keeps a private copy of the previous store, `altcli-schema-<n>-<time>.sqlite3`, in the
-data directory. Rolling back means restoring that copy together with the matching previous version; an
-older backend never opens schema 20. Delete the copy yourself once you no longer need it. Migration records
-only what earlier records prove: repositories await your confirmation of their base checkout and
-integration branch, and a task worktree whose identity no saved record proves stays pending. How projects,
-worktrees and agents are listed does not change yet.
+Migration records only what earlier records prove. Repositories await confirmation
+of their base checkout and integration branch. A task worktree whose identity
+has no supporting record stays pending. Git and tmux still supply the live inventory.
+
+## Host and browser settings
+
+In **Settings → Console preferences**, choose a light or dark **Color theme** for
+this browser. **Stay unlocked on this device** keeps the token in this browser
+profile until you lock it. The profile shortcuts open the corresponding editor under **Agents**.
 
 **Settings → Host configuration** saves **Automatic agent recovery** and **Stage relay availability**
 in the host's SQLite store. Both default to on. On first use, an existing
@@ -176,14 +179,15 @@ one. The tab never shows the access token.
 
 ## Select a project, worktree and group
 
-Start a coding CLI in tmux inside your repository. AltCLI discovers its local
+In **Projects**, use **Add project** to enter or browse to a checkout, or start a
+coding CLI there in tmux and choose **Recheck**. AltCLI discovers its local
 project through Git's shared metadata directory and lists all its worktrees,
 including those without agents. Linked worktrees in other folders stay in the
 same project; separate clones stay separate even with identical origin URLs.
 Projects used by an explicit name/membership edit, Start or creation are remembered
 after restart. Merely browsing is read-only and retains discoveries only for the
-current backend process. Prepare dependencies and agent sessions yourself;
-AltCLI does not clone repositories, move agents or configure environments.
+current backend process. Prepare dependencies in each checkout. Start the agents
+yourself or preview a launch from a saved profile.
 
 In **Projects**, select a project. Worktrees fill one column with the main checkout
 first. Click a worktree title to expand or collapse its card. Under its title and
@@ -195,30 +199,27 @@ that row, above the worktree list.
 The **Agents** tab contains names, members, launch status and **Launch agents…**, including empty
 worktrees. The **Branch** tab shows the **Main** and **Branch** action groups, every button in view,
 with each preview or form opening below its group's buttons.
-Start agents in the worktree's root
-directory: a pane in a subdirectory is listed under panes not in a discovered
-workspace instead.
-Selection is shown by its border/background, not a separate Selected button.
+To use an existing CLI, choose **Add agent…** under **External agents** and
+confirm the foreground CLI and directory. This requires host input and agent launch
+to be enabled. An added or launched agent at the checkout root can join the
+workspace group. Subdirectory and non-Git panes can be added for terminal access.
+[Agent recovery and external panes](#agent-recovery)
 
-Console's **Project** and **Worktree** dropdowns switch the current view directly.
-Switching projects opens the first worktree with a live coding agent (main checkout
-first when it has one). Projects without agents remain listed as disabled
-**no agents** options. Worktrees without agents can still be viewed using the
-Worktree dropdown. Switching preserves each task group's drafts, clears readiness,
-and leaves running work in progress.
+In Console, the worktree selector groups checkouts by project. You can switch
+directly to another checkout, including one without agents. Switching preserves
+drafts in the page, clears readiness and leaves running work in progress.
 
-Every eligible agent has a checkbox; all are included initially. One selected
-agent is a solo group, two a pair, and three or more a larger group. Checkbox
-changes save immediately. Larger groups can be selected, but Plan/Implementation
-execution currently supports only one or two members and displays that limit.
-There is no Register, Create group or Use group step. The **Name** column defaults
+Under **Workspace group**, eligible managed agents are included initially. Group
+checkboxes save immediately. Select one for solo work or two for collaboration.
+Larger selections can be saved, but Plan and Implementation run with one or two.
+The **Name** column defaults
 to the agent label; edit it inline and press Enter or leave the field to save,
 or Escape to cancel. To give an AltCLI-launched tmux session the same name,
 choose **Rename tmux to …** under **Agent status**. This also works for an
 agent you renamed previously. Matching names can include letters, numbers,
 spaces, hyphens and underscores.
 Discovery and opening a card are read-only; exact instance bindings are checked
-internally and persisted only on an explicit edit or Start.
+again at Start.
 All selected members must run in the worktree's root
 directory and share its Git worktree/index. Separate linked
 worktrees can run independent tasks concurrently; shared databases, ports and
@@ -236,8 +237,8 @@ overwritten. Host read-only mode disables creation.
 
 The source checkout is not switched. It may be dirty: staged, unstaged, untracked,
 ignored and environment files stay there and are not copied into the clean new
-worktree. Start coding CLIs in the new directory and Recheck; collaborators must
-use the same directory. Creating a worktree neither starts Plan/Implementation
+worktree. Launch agents in the new directory or start them there yourself, then
+use **Recheck** and **Add agent…**. Collaborators must use the same directory. Creating a worktree neither starts Plan/Implementation
 nor installs dependencies or copies secrets. Empty and finished worktrees remain
 visible; completion never deletes or merges them automatically.
 
@@ -254,8 +255,8 @@ per batch; leave it empty to integrate the remainder after the last recorded bat
 **Squash into main** shows the exact squash commit that would land on
 local main/default (in the checkout that has it checked out, which must be clean
 and free of runs), with the commits involved and an editable message; confirm to
-perform it under the repository's normal hook policy. **Check removal** verifies
-integration and removes the clean, unused directory while keeping the branch.
+perform it under the repository's normal hook policy. **Check removal** previews whether the clean, unused
+worktree can be removed. **Confirm removal** removes it and keeps the branch.
 **Discard…** deletes the directory and the branch without integration evidence:
 it lists the commits and uncommitted changes that would be lost, archives the
 handoff journal first, and requires typing the branch name. Check removal and
@@ -294,22 +295,22 @@ Rename changes the task branch name in place, uncommitted work included. All of 
 when history would change, since the app never pushes. Controller ownership still prevents overlapping
 operations. Rename also proceeds on warned confirmation without agent-evidence checks; avoid concurrent
 Git commands and tell agents the new branch name afterwards. The directory stays; tmux sessions AltCLI
-launched there under the old branch name are renamed as the preview lists, and agent and group names
+launched there are renamed as the preview lists, and agent and group names
 that still show the old name follow. A session renamed with **Rename tmux to …** keeps its name.
 
 Plan and review of a committed range need a clean checkout. The console lists
 staged, unstaged and untracked files. To review them before committing, choose
 **Stage relay** with two peers on your task branch, `main` or the recorded default.
-To review them as a commit on a task branch, commit the intended changes, then
-**Recheck**, choose a **Review baseline** and use **Relay [peer]**. Keep unrelated
-changes separate or create another clean task worktree.
-AltCLI never automatically stages, commits, combines, stashes or discards them.
+To review the current changes as a commit on a task branch, leave the worker’s
+instruction empty, choose **After send → Commit & relay**, and inspect the range.
+Choose current HEAD as the baseline to review only the snapshot.
 
-Before Start, check all agents
-sharing the checkout, including unselected agents: prompts must be empty, with no
-permission dialogs or background writers. Confirm readiness explicitly. Selecting
-a workspace never starts or redirects a run. Renaming and saved
-membership changes are blocked while a run owns the checkout.
+Before starting work, inspect all agents sharing the checkout, including unselected
+ones, for permission dialogs, ongoing work or background writers. Readiness for a
+relay authorizes replacing unsent text in the receiving prompt at each handoff.
+Review the listed consequences of any input hold before confirming. A run fixes
+its members at start; group and name changes are refused while a run owns the
+checkout.
 
 ## 1 · Plan
 
@@ -319,7 +320,8 @@ No ignore rule is needed. Drafts and the shared plan are written to
 so planning never writes into the checkout. Planners need write access there just
 as they already do for their result files.
 
-Choose **1 · Plan**, enter the shared brief, and choose the implementation roles.
+Choose **Plan**, enter the shared brief, and set the implementation roles in
+**Run settings**. Confirm **Ready for planning**, then choose **Start Plan**.
 The same workspace group participates in both phases. The **Collaboration
 settings** section holds the optional tracked relay log, **Automatic collaboration**, the automatic turn budget,
 **Pause on a reviewer objection** (off by default) and **Require my approval before
@@ -343,7 +345,8 @@ or uncertain completion pause the run rather than grant broader write access.
 
 ## 2 · Implementation
 
-Choose **2 · Implementation** to start coding directly, or enter it from Plan.
+Choose **Implementation** to start coding directly, or enter it from Plan. In each
+agent’s toolbar the sliders open **Control** and the terminal icon returns to output.
 Choose solo work, peer collaboration, or fixed worker/reviewer roles. Confirm the
 displayed branch and commit. On a task branch, continue there and confirm its
 recorded baseline when it cannot be inferred; on the default branch or a configured
@@ -351,44 +354,36 @@ integration branch (`ALTCLI_INTEGRATION_BRANCHES`, default `main,master`, plus
 the local `origin/HEAD`) only a new task branch or task worktree is offered, and
 the server refuses anything else; detached HEAD requires a new named branch. Branch
 creation occurs at a settled boundary, with clean entry or captured initial changes, separately from Plan approval.
-Integrate accepted results yourself, preferably by squash merge or pull request.
-AltCLI never switches to an existing branch, stages, commits, stashes or resets
-your work.
+For integration, use a separately previewed **Squash into main** in Projects
+or integrate the task branch yourself.
 
-The assigned agent uses `commit-handoff` to publish one result per completed turn
-to AltCLI's handoff journal, plus one commit when it changed project content;
-report-only turns commit nothing. Each agent card under its pane holds that
-agent's actions. **Send** performs one standalone instruction without an automatic
-commit, branch change, or relay; its **After send** choice can instead ask the agent
-to publish its result as one handoff commit (**Send & commit**) and, in a pair, to have
-the peer review exactly that commit (**Send & commit → relay**).
-With a relay follow-up, **Relay note for [peer]** carries your note to the reviewer.
-Leave the instruction empty on a dirty checkout and the button becomes **Commit
-current changes [agent]**: it snapshots all staged, unstaged and nonignored
-untracked changes as they stand, then stops, without finishing pending requests;
-with the relay follow-up it becomes **Commit current changes & relay [peer]**.
-**Relay [peer]** reviews every commit after the selected
-**Review baseline**: the earliest candidate (default) is the newest commit on this
-branch at which the journal records a completed turn of the recipient's, or the
-task baseline when it records none; the latest is the last commit only; **Another commit…** previews a typed
-baseline before sending. On a dirty checkout, the button becomes **Commit current
-changes & relay [peer]**: the selected worker snapshots the current changes,
-and the controller sends the selected baseline through the new snapshot for review
-after validating its commit and settled completion. The baseline selector remains
-available; current HEAD selects only the current changes. No instruction text is
-required for this action; readiness and active-run gates still apply. Clean
-checkout review requires project changes in the selected range.
-Send and Commit name the worker whose card they sit in; Relay sits in the
-receiving peer's or designated reviewer's own card.
-The **Collaboration settings** section, always shown when **Settings** in the
-settings bar above the panes is open, holds the agreement for
-subsequent turns: automatic collaboration, the turn budget, and whether a reviewer
-objection pauses for you (by default it is routed straight back to the author).
-It also offers **Also track the journal in the repository**: an explicit project
-preference that mirrors every journal entry into a tracked, nonignored JSON-lines
-file (default `RELAY-LOG.jsonl`) inside each handoff commit, so report-only turns
-commit too. Otherwise use **Next turn**.
-A completed chain still needs final task-level verification.
+Open the **Control** tab of the agent that should receive the first instruction.
+**Send** with **After send → Nothing** sends one standalone instruction. For a
+committed turn on a task branch, choose the follow-up before confirming readiness:
+
+- **Commit** asks the agent to publish its result and make one handoff commit if
+  project content changes. Leave the instruction empty on a dirty checkout to
+  snapshot all staged, unstaged and nonignored untracked changes as they stand.
+- **Commit & relay** adds a review by the named peer after the host validates
+  the changed commit and completion. Use **Relay note for [peer]** for guidance.
+  With an empty instruction, inspect the **Review baseline** before committing
+  the snapshot. Current HEAD includes only the snapshot. An earlier baseline
+  also includes the intervening commits.
+- For **existing commits** on a clean checkout, expand **Committed review** in
+  the receiving reviewer’s Control tab. The default baseline is the recipient’s
+  latest journaled handoff on this branch, or the task baseline. Select a later
+  candidate for a shorter review, or use **Another commit…** to preview a typed
+  baseline. The range excludes the baseline and includes the displayed HEAD.
+
+**Run settings → Collaboration settings** saves the automatic continuation,
+turn limit, objection policy and optional tracked journal for the project.
+Each run keeps the values it starts with. The assigned agent uses
+`commit-handoff` to publish one result per completed turn. By default a
+report-only turn adds a journal entry without making a commit. **Also track the
+journal in the repository** mirrors entries in a tracked, nonignored JSON-lines
+file (default `RELAY-LOG.jsonl`), so report-only turns also commit. At a manual
+waiting point, inspect the result and choose **Next turn** to continue. A
+completed chain still needs final task-level verification.
 
 The handoff journal (turns, reviewed ranges, findings, reported checks, archived
 handoff patches) is AltCLI data under the controller data directory, not part
@@ -407,7 +402,7 @@ An Implementation run paused only at its completion/background gate offers
 **Recheck and relay** after inspection. It requires current correlated clear
 evidence and revalidates the publication and checkout; refreshing the page never
 resumes it. See [the handoff recovery rules](WORKFLOWS.md#a-published-handoff-waiting-for-completion).
-Inspect the agents, then use **Take control…** in **Control access** (one confirmation) before manual intervention; **Pause the controller** there only stops scheduling.
+Inspect the agents, then use **Take control…** in **Control access** (one confirmation) before manual intervention; **Pause controller** on the run stops scheduling.
 Pause prevents further scheduling but does not interrupt workers or retract input;
 explicit takeover releases ownership after inspection. Never send a replacement
 command just because an HTTP response failed.
@@ -423,7 +418,8 @@ the recorded default branch, Control opens on **Stage relay**. Enable or disable
 in **Settings → Host configuration**. The run is bound to the branch and commit shown at start and
 pauses if either changes. Its `relay` instruction rule and staging contract are
 documented in [SKILLS.md](SKILLS.md#mapping-relay-to-the-skill). This option does
-not change Plan or committed Implementation, which stay on task branches.
+not change Plan, which can start in a clean checkout on an integration branch.
+Committed Implementation requires a task branch.
 
 ## Verify before regular use
 
@@ -452,8 +448,8 @@ setup on the intended Node runtime; node-pty is loaded only for real attachments
 Prepare CLI credential stores, dependencies and hooks yourself. Launch omits API
 keys, OAuth tokens and proxy environment variables to keep them out of tmux's
 retained argv. Profiles requiring those environment variables are unsupported.
-Agents you already run in tmux inside a checkout need none of this; they are
-discovered as described in [Select a project, worktree and group](#select-a-project-worktree-and-group).
+To bring an existing tmux CLI into the roster, use **Add agent…** as described in
+[Agent recovery](#agent-recovery).
 To launch agents from AltCLI:
 
 1. In **Projects**, enter the absolute path of the repository's main checkout under
@@ -481,8 +477,8 @@ To launch agents from AltCLI:
 6. Choose **Open console** in the expanded worktree. Discovered agents appear there with their
    terminal views; the ticked agents form the group (use **Recheck** if one is
    missing). Use a terminal's **Terminal / Display** toggle to type there and answer prompts. Other
-   terminals can keep their own writers; automation stays held until all writers stop and manual
-   input is reconciled, which an action's acknowledgement does in one step. If startup has not exposed a supported agent yet, inspect its
+   terminals can keep their own writers. Acknowledging an action can stop the listed writers
+   and reconcile manual input for the affected checkout. Unscoped holds apply host-wide. If startup has not exposed a supported agent yet, inspect its
    tmux session on the host. Startup is not readiness.
 
 Use **Clean up…** on a launch card when its tmux pane is dead, its recorded

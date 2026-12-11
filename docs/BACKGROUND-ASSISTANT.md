@@ -41,7 +41,7 @@ The host derives attention from its own records: never from terminal output, cap
 | --- | --- | --- |
 | Run | An owned run is paused with a typed cause: uncertain delivery, an interrupted turn, a completion gate, terminal input to review, a backend restart, or another recorded pause | Your own Pause, and routine waits such as a manual Next turn |
 | Plan | An owned Plan waits at its checkpoint for approval, a disagreement decision, branch consent or manual continuation | An agreed Plan whose authorized automatic transition the controller performs |
-| Launch | A recorded workspace launch or cleanup, or a Helper start, is uncertain | Starting, exited and failed launches, which their own cards show |
+| Launch | A workspace launch, cleanup or Helper start is uncertain, or recovery of a managed agent needs inspection, awaits provider confirmation or reports a conversation mismatch | Routine launch status without an uncertainty or recovery issue stays on the launch card |
 
 Each underlying issue (`run:<id>`, `launch:<id>`, `helper:<id>`) has at most one open item. A material change revises the item in place
 instead of sending another notice. When the issue ends, the item resolves with a disposition read from the current record, which never
@@ -103,10 +103,9 @@ approve, resolve, certify readiness or act. Effects use the separate action admi
 
 ## Storage, upgrade and recovery
 
-Store schema 22 added `attention_sources`, `attention_items` and the run field `pauseCause`. Schema 23 adds Background settings, attempts, semantic-version admission records, settle timestamps and rolling-hour accounting. Schema 24 adds action permissions, proposals and an append-only audit, and identifies delegated decisions separately. These upgrades only add
-data, so it needs no settled store, and it keeps a private `altcli-schema-<n>-<time>.sqlite3` backup first. Pre-registry stores still meet
-the [ADR-0024](adr/ADR-0024-registered-repositories-and-managed-workspaces.md#upgrade) gate. Older versions refuse a schema-24 store, so
-rollback restores that backup with its matching version while nothing is in flight.
+Store schema 22 added `attention_sources`, `attention_items` and the run field `pauseCause`. Schema 23 adds Background settings, attempts, semantic-version admission records, settle timestamps and rolling-hour accounting. Schema 24 adds action permissions, proposals and an append-only audit, and identifies delegated decisions separately. The host backs up an existing versioned store before migration. Pre-registry
+stores must first meet the settlement gate. See [store upgrades](SETUP.md#upgrade-an-existing-store)
+for the current schema and rollback procedure.
 
 Upgrading restarts the backend: stop the old one while no delivery is active. The usual recovery then pauses owned runs (with
 `pauseCause: restart`) and marks interrupted deliveries and starting launches uncertain. It keeps their owners and replays nothing, and

@@ -180,9 +180,9 @@ claim that every provider has been validated with both.
 
 Every tool declares an `outputSchema`, the exact reply it returns, and the host checks
 each reply against it before answering; `structuredContent` and the serialized text carry
-the same reply. `get_capabilities` reports read contract `global-ai-read-v2` and that the
-Background runtime is unavailable. Helper reads with its own host-wide principal; the
-narrower job scope reserved for Background jobs is described in
+the same reply. `get_capabilities` reports read contract `global-ai-read-v2` and reports
+Background runtime availability and its current enablement separately. Helper
+reads with a host-wide principal. Each Background job has the narrower scope described in
 [BACKGROUND-ASSISTANT](BACKGROUND-ASSISTANT.md#read-contracts-shared-with-helper).
 
 The documents are packed when the app is built: `scripts/build-kb.mjs` copies the
@@ -217,8 +217,8 @@ allowlist does not prevent a same-user process from accessing files outside it.
 
 `global_ai_instances` is optional metadata in the existing Store connection. It
 contains launch facts, not owner/provider credentials, new workflow
-ownership or delegated authority. Existing schema-19 hosts ignore it; they cannot
-serve the new in-memory read capability. Do not run two hosts against one database.
+ownership or delegated authority. Use one host per database and follow the
+[store upgrade procedure](SETUP.md#upgrade-an-existing-store) when changing versions.
 The private `<data directory>/global-ai/<UUID>` directory contains orientation and
 the bridge descriptor. No fake project or Git branch/worktree is created.
 

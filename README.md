@@ -1,133 +1,129 @@
 # AltCLI
 
-AltCLI coordinates Codex and Claude Code sessions running in tmux. From a desktop or
-iPhone browser, choose a Git worktree, inspect its terminals and send work to one agent
-or two collaborators. Use **Stage relay** for uncommitted changes and **Commit relay** for
-committed work on a task branch.
+AltCLI lets you work with Codex and Claude Code in tmux from a desktop or phone browser.
+Choose a Git worktree, watch or type into its terminals, and send an instruction to one
+agent or ask two agents to review each other's work. A controller on the host coordinates
+each handoff and keeps the run going when you close the browser.
 
 ## Start
 
-Use Node 24 (`.nvmrc`) on the host that runs tmux. From the repository root:
+Use Node 24, Git 2.40 or newer, and tmux on the host where you run the coding CLIs.
+From the main AltCLI checkout, run:
 
 ```bash
 node scripts/setup.mjs
-cd web && npm run dev
+npm --prefix web run dev
 ```
 
-Setup installs dependencies, links skills and configures lifecycle hooks. Restart the coding
-CLIs to load the hooks. For Codex 0.157+, launch `codex --no-daemon` in tmux and trust the
-hooks in `/hooks`. To check terminal captures before sending commands, set
-`ALTCLI_ENABLE_INPUT=false` in `web/.env.local` before starting the backend.
+Setup installs web dependencies, links the handoff skills, configures the CLI hooks
+and creates `web/.env.local` on first use. Restart existing coding CLIs to pick up
+the hooks. For Codex 0.157+, launch with `codex --no-daemon` in tmux and review
+and trust the AltCLI hooks in `/hooks`. Open `http://127.0.0.1:8787` and enter
+the token from `web/.env.local`. New configurations enable native terminals and
+agent launches. For a read-only first look, set
+`ALTCLI_ENABLE_INPUT=false` before starting the backend. [Host setup](docs/SETUP.md) · [Private iPhone access](docs/TAILSCALE.md)
 
-Open `http://127.0.0.1:8787` and enter the token from `web/.env.local`. In **Projects**,
-choose the checkout, select its agents and open **Console**. For private phone access, see
-[Tailscale setup](docs/TAILSCALE.md). For installation, upgrades and host settings, see
-[local setup](docs/SETUP.md).
+## Connect a worktree
 
-## Using Stage relay
+1. Open **Projects**. Choose a discovered project or use **Add project** to point AltCLI
+   at a local Git checkout. Expand the worktree where you want the agents to work.
+2. Open the worktree’s **Agents** tab. For a CLI already running in tmux, choose
+   **Add agent…** under **External agents**, inspect the pane and directory, then confirm.
+   To start a new CLI, save a profile in **Agents → Workspace agents → Profiles**, then
+   choose **Launch agents…** on the worktree and confirm the launch preview.
+3. Use the agent checkboxes to select one or two group members, then choose **Open console**.
+   Group members must run at the root of the same checkout. You can also add a pane
+   in a subdirectory or outside Git for terminal access under **Managed directory agents**.
+   [Projects, worktrees and groups](docs/SETUP.md#select-a-project-worktree-and-group)
 
-To review uncommitted changes on `main` or the recorded default branch, select two peers in
-that checkout. Open **Implementation → Control**, confirm **Ready to send**, then choose
-**Stage-relay review by [agent]**. The instruction box accepts optional review context.
+## Send work or request a review
 
-The reviewer stages the changes they accept and leaves their own edits unstaged for the
-next pass. You decide when to commit. To have an agent make a change *before* review,
-enter an instruction and choose **After send → Stage relay**. The peer reviews it if
-the worktree changed. Automatic continuation and the turn limit govern later passes.
+In **Console**, select **Implementation** and open the recipient’s **Control** tab
+(the sliders on its pane). Prepare the instruction or review range first. Inspect the
+agents, checkout and listed consequences, then check **Ready to send** for Stage relay
+or **Ready for implementation** for committed work. Each agent keeps its own view,
+so you can watch one agent while preparing a request for another.
 
-On a task branch, two peers can switch from **Commit relay** to **Stage relay** for one
-run. Changing the branch or HEAD during a Stage relay pauses it. Enable new runs under **Settings → Host configuration → Stage relay availability**.
-[Stage relay setup](docs/SETUP.md#stage-relay) · [Reviewer staging rules](docs/SKILLS.md#mapping-relay-to-the-skill)
-
-## Choose a phase
-
-### Plan first
-
-Start **Plan** in a clean checkout. One or two agents draft in sequence, then review the
-same version of a shared plan. AltCLI stores the drafts outside the worktree. Editing the
-plan invalidates prior endorsements. By default, Implementation waits for your approval
-and branch choice. You can also start Implementation directly. [Planning workflow](docs/SETUP.md#1--plan)
-
-### Implementation
-
-**Send** gives the selected agent one instruction. On a task branch, **After send → Commit**
-adds one handoff commit when the agent changes project files. **Commit & relay** asks a
-peer to review that commit. For unfinished work, leave the instruction empty to snapshot
-the current changes, including nonignored untracked files. For existing commits, use
-**Committed review** and choose the baseline. [Implementation workflow](docs/SETUP.md#2--implementation)
-
-A new task worktree starts at the commit you confirm. Prepare its environment and start
-its agents there. When the work is ready, preview **Squash into main** to integrate all
-or part of the branch. **Check removal** removes an integrated worktree and keeps its
-branch. **Discard** deletes both. The handoff journal lives in AltCLI’s data directory.
-Use **Export history** to keep a copy. [Task worktrees](docs/SETUP.md#create-a-task-worktree)
-
-## Native terminals and explicit launch
-
-**Display** watches a pane. **Terminal** lets you type in it. Multiple browsers can type
-into the same pane, and their input can interleave. Typing holds automation for that
-worktree, or for every worktree if AltCLI cannot identify it. Inspect **Control access**
-before releasing a hold. When sending, readiness also authorizes replacing unsent text in
-the recipient’s prompt. [Terminal controls and recovery](docs/TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
-
-In **Projects**, open a worktree’s **Agents** tab. **External agents** appears below **Workspace
-group** and includes panes in that worktree’s subdirectories. Panes outside a listed worktree
-appear under **Other directories**. Choose **Add agent…**, review the pane and its
-directory, and confirm. Agents at a checkout root then
-appear in that checkout’s group. Other agents appear under **Managed directory agents** for
-terminal access. **Stop managing** leaves the pane running.
-
-Setup enables native terminals and agent launches in new configurations. **Launch agents…**
-previews the checkout, commit and program. Recreating missing sessions after a reboot
-starts fresh CLIs. [Launch setup](docs/SETUP.md#optional-native-terminals-and-launch)
-
-## Status and boundaries
-
-A spinner on a command shows that its request is in progress. The activity line stays visible
-across tabs and follows runs, agent work and Background actions after the request returns.
-
-The host owns each run. Closing the browser leaves it running. **Pause controller** stops
-further handoffs while the agent can keep working. A backend restart, uncertain delivery or
-missing completion evidence pauses the run for inspection. Check the terminal before taking
-control or sending again. [Pause and recovery](docs/SETUP.md#pause-and-recovery)
-
-This experimental, single-host application supports runs with one or two agents. Installed
-provider and device acceptance remains open. Native terminal input gives the authenticated
-owner host-shell access. [Security](docs/SECURITY.md) · [Host acceptance checks](docs/TESTING.md#host-acceptance-still-required)
-
-Under **Agents**, **Helper** answers questions using read-only app tools. **Background
-assistant** lists items that need attention and can run bounded Claude investigations
-when enabled. [Helper](docs/GLOBAL-AI.md) · [Background assistant](docs/BACKGROUND-ASSISTANT.md)
-
-## Accepted next direction
-
-Registered repositories, app-created task workspaces and a dedicated tmux server are the
-accepted direction. The records and upgrade gate are implemented. Discovery still supplies
-the worktree and agent inventory. [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md) · [Roadmap](ROADMAP.md) · [Open decisions](docs/OPEN-DECISIONS.md)
-
-## Technology and layout
-
-One Next.js application runs the React console and the Node controller. Run one backend
-process per SQLite database. Restart it after server-code changes once active deliveries settle.
-
-| Path | Contents |
+| What you want | What to choose |
 | --- | --- |
-| `web/src/components/` | Browser UI |
-| `web/src/server/` | Control plane, workflow store and tmux transport |
-| `web/src/contracts/`, `shared/openapi.yaml` | API types and HTTP contract |
-| `hooks/`, `scripts/` | CLI lifecycle hooks, setup and repository checks |
+| Give one agent an instruction | Enter it, set **After send → Nothing**, and choose **Send**. |
+| Review uncommitted changes | With two peers, choose **Stage-relay review by [agent]**. The instruction box takes optional review context. To have one agent do new work first, use **After send → Stage relay**. |
+| Work on a task branch and publish a handoff commit | Use **After send → Commit**, or **Commit & relay** to have the peer review the new commit. Leave the instruction empty on a dirty checkout to snapshot the staged, unstaged and nonignored untracked changes as they stand. |
+| Review existing commits | In the reviewing agent’s **Control** tab, expand **Committed review**, inspect the **Review baseline** and send the displayed range for review. |
 
-## Checks and documentation
+**Stage relay** is the default on `main` and the locally recorded default branch.
+On a task branch, two peers can switch from **Commit relay** to **Stage relay** for
+one run. The Stage reviewer stages accepted incoming work and leaves their own edits
+unstaged for the next review. You make the final commit. A change to the bound branch
+or HEAD pauses the run. **Run settings** controls automatic continuation and the turn
+limit. [Stage relay](docs/SETUP.md#stage-relay) · [Committed work and review](docs/SETUP.md#2--implementation)
+
+To **plan first**, select **Plan** in a clean checkout. Enter the shared brief,
+check **Ready for planning** and choose **Start Plan**. One or two agents draft
+sequentially, then refine a shared plan stored outside the checkout. By default,
+you approve the final version before Implementation. Branch consent is a separate
+choice. A Plan brief, standalone instruction or new committed-work instruction
+can include PNG or JPEG attachments. [Planning workflow](docs/SETUP.md#1--plan)
+
+## Terminals, attention and recovery
+
+In a workspace agent’s **Terminal** tab, **Display** observes the pane. The keyboard
+toggle enables typing into it. Multiple connections can type into the same pane.
+Manual input holds automation for that worktree, or across the host when its worktree
+cannot be verified. **Control access** shows the holds and recovery actions for the
+checkout. A relay handoff can replace unsent text in the recipient’s prompt.
+[Terminal controls](docs/TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
+
+The activity line follows commands, runs, agent work and Background actions across
+tabs. **Attention** opens the inbox for issues that need a decision. **Pause controller**
+stops scheduling later handoffs while the current agent can keep working. A backend
+restart or uncertain delivery leaves the run paused for inspection. [Pause and recovery](docs/SETUP.md#pause-and-recovery)
+
+**Automatic agent recovery** is on by default. After a restart, AltCLI can reopen a
+confirmed missing, recovery-ready agent under its last verified tmux name using its
+saved conversation ID. An unresolved provider confirmation keeps the checkout reserved.
+In **Projects → worktree → Agents**, you can select a saved conversation to resume or
+preview a fresh recreation. Recovering an agent leaves its workflow paused. [Agent recovery](docs/SETUP.md#agent-recovery)
+
+Under **Agents**, **Helper** is an interactive Codex or Claude Code session with
+read-only AltCLI tools. **Background assistant** can investigate Attention items with
+Claude when enabled. App actions and host commands need your confirmation or a saved
+permission. Review requests and outcomes in **Log**. [Helper guide](docs/GLOBAL-AI.md) · [Background assistant guide](docs/BACKGROUND-ASSISTANT.md)
+
+## Finish a task
+
+In **Projects**, the worktree’s **Branch** tab offers **Squash into main** for all or
+a selected prefix of the task commits. To reuse the checkout, preview **Update from main**,
+**Rebase onto main** or **Reset to main…** and inspect the consequences. To retire it,
+**Finish branch** helps close its launched sessions. **Check removal** previews removal
+of an integrated worktree while keeping the branch. **Discard** requires the typed
+branch name and deletes both on confirmation. **Command history → Export history** in
+Console downloads the worktree’s runs, turns and handoff journal. [Task worktrees](docs/SETUP.md#create-a-task-worktree)
+
+## Development and status
+
+AltCLI is an experimental, single-host Next.js/Node application with a React console,
+SQLite workflow store and tmux transport. Run one backend per store. Restart after
+server-code changes once deliveries settle. **Settings → Console preferences** includes
+the light and dark themes for this browser. **Settings → Host configuration** controls
+Stage relay availability and automatic agent recovery for the host.
+
+From the repository root, run the standard checks or the gate that also runs browser tests:
 
 ```bash
 ./scripts/check.sh
 ./scripts/check.sh --e2e
 ```
 
-[Testing guide](docs/TESTING.md) · [Workflows](docs/WORKFLOWS.md) · [Architecture decisions](Architecture_Decision.md)
+AltCLI is not a sandbox: terminal input and agent launches give the authenticated owner
+host-shell access. Installed-provider and physical-device acceptance remains open. Registry records and
+the upgrade gate are implemented. Registry-only admission and a dedicated tmux endpoint
+remain roadmap work. [Testing](docs/TESTING.md) · [Security](docs/SECURITY.md) · [Roadmap](ROADMAP.md) · [Architecture decisions](Architecture_Decision.md)
+
+The [web workspace](web/README.md) contains the browser, host and JSON contracts.
+The [shared API description](shared/README.md) documents the HTTP interface.
+[Workflow reference](docs/WORKFLOWS.md) · [Open decisions](docs/OPEN-DECISIONS.md)
 
 ## License
 
 [Apache License 2.0](LICENSE) · [NOTICE](NOTICE)
-
-AltCLI records the last observed conversation of each agent it launches. With automatic recovery enabled, startup reopens a confirmed missing agent under its last verified tmux name using that saved ID. Projects also offers manual selection from its history. A missing provider handshake keeps the checkout reserved for inspection. See [agent recovery setup](docs/SETUP.md#agent-recovery).
