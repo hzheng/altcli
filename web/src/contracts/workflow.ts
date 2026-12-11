@@ -140,6 +140,8 @@ export interface WorkflowState extends ConsoleState, HostPreferences {
   checkpoints?: Checkpoint[];
   /** Current attention items for the whole host, independent of the selected checkout. */
   attention?: AttentionFeed;
+  /** Work currently executing in the Background assistant, independent of the selected tab. */
+  backgroundActivity?: { diagnosis: 'queued' | 'active' | 'uncertain' | null; executing: boolean };
 }
 export interface HookReceipt { accepted: boolean; reason: string; event: TurnEvent | null; completion?: 'pending' | 'finished' }
 /** `expectedCommandId` is required with continue and recheck. With takeover it is optional; when given, a run whose current command differs is refused. */

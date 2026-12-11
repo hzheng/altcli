@@ -69,16 +69,19 @@ function fixture() {
 
 test('off by default; reads, preview and enablement launch nothing; one settled issue lazily starts one distinct instance', async () => {
   const f = fixture(); assert.equal(f.service.view().settings.enabled, false);
+  assert.deepEqual(f.service.activity(), { diagnosis: null, executing: false });
   await f.service.tick(); assert.equal(f.launches(), 0);
   await f.enable(); assert.equal(f.launches(), 0);
   assert.equal(f.service.settings().instance!.role, 'background');
+  assert.equal(f.service.activity().diagnosis, 'queued');
   await f.service.tick(); await f.advance(19999); assert.equal(f.launches(), 0);
   await f.advance(1); assert.equal(f.launches(), 1);
-  const job = await f.claim(); assert.ok(job); assert.equal(f.service.view().attempts[0]!.status, 'claimed');
+  const job = await f.claim(); assert.ok(job); assert.equal(f.service.activity().diagnosis, 'active'); assert.equal(f.service.view().attempts[0]!.status, 'claimed');
   assert.deepEqual(await f.claim(), null); assert.equal(f.launches(), 1);
 });
 test('valid evidence produces a current explanation; repeated polls cannot reassess an unchanged version', async () => {
   const f = fixture(), job = await f.start(); await f.complete(job);
+  assert.equal(f.service.activity().diagnosis, null);
   assert.equal(f.service.view().attempts[0]!.assessment!.likelyCause, 'A receipt was lost.');
   await f.advance(60000); assert.equal(await f.claim(), null);
   assert.equal(f.service.view().attempts.length, 1);
@@ -258,7 +261,8 @@ test('three failed attempts open the circuit; manual retries obey durable spacin
   for (let i = 0; i < 3; i++) {
     await f.complete(job, 'failed');
     if (i < 2) { await assert.rejects(f.control('retry', { attemptId: job.id }), { code: 'RETRY_UNAVAILABLE' });
-      await f.advance(30000); await f.control('retry', { attemptId: job.id }); job = (await f.claim())!; }
+      await f.advance(30000); await f.control('retry', { attemptId: job.id });
+      assert.equal(f.service.activity().diagnosis, 'queued'); job = (await f.claim())!; }
   }
   assert.equal(f.service.settings().paused, true); assert.equal(f.service.settings().failures, 3);
   assert.equal((f.store.db.prepare('SELECT count(*) n FROM background_admissions').get() as { n: number }).n, 3);

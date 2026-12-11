@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ManualSession, ManualWriter, TerminalTarget } from '../contracts/terminals';
 import { api, HttpError } from '../client/api';
@@ -135,11 +136,11 @@ export function TakeControlHere({ override, disabled, open, submit, onMessage, o
   return <details className="pane-disclosure take-control-here" open={open || undefined}><summary>Take control here</summary>
     <Acknowledgement label="Take control here" checked={checked} disabled={disabled} onChange={setChecked} lines={override.lines}>
       <strong>Take control of this checkout.</strong> I inspected the terminals and accept the consequences below; afterwards I send instructions myself.</Acknowledgement>
-    <div className="pane-buttons"><button type="button" disabled={disabled || !checked} onClick={() => void submit(async () => {
+    <div className="pane-buttons"><CommandButton type="button" disabled={disabled || !checked} onClick={() => submit(async () => {
       setChecked(false);
       try { await override.clear(); onMessage('You have control. Nothing was interrupted, replayed or marked successful.'); }
       catch (error) { onMessage(error instanceof Error ? error.message : 'Taking control failed.'); }
       finally { await onDone(); }
-    })}>Take control</button></div>
+    })}>Take control</CommandButton></div>
   </details>;
 }

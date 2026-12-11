@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type Database from 'better-sqlite3';
 import { BACKGROUND_LIMITS as LIMIT, type BackgroundAttempt, type BackgroundInstance, type BackgroundPreview, type BackgroundSettings, type BackgroundView } from '../../contracts/background.ts';
 import type { LaunchProfile } from '../../contracts/launches.ts';
+import type { WorkflowState } from '../../contracts/workflow.ts';
 import type { AttentionItem } from '../../contracts/attention.ts';
 import { AppError } from '../../core/errors.ts';
 import { ASSESSMENT_SCHEMA, validateAssessment } from '../attention/assessment.ts';
@@ -13,6 +14,8 @@ import type { NativeBackgroundHost } from './host.ts';
 import { claudeJobArgs } from '../../../scripts/background-native.mjs';
 import { ACTION_TOOLS, BackgroundActions, type ActionServices } from './actions.ts';
 
+const pendingIssues = `FROM attention_items a LEFT JOIN background_versions v ON v.item_id=a.id
+  WHERE a.status='open' AND json_extract(a.value,'$.stale')=0 AND (v.version IS NULL OR v.version<>json_extract(a.value,'$.sourceVersion'))`;
 const HOLDING = ['claimed', 'running', 'uncertain'];
 const secret = () => randomBytes(32).toString('hex');
 const matches = (a: string, b: string) => /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -78,10 +81,19 @@ export class BackgroundService {
   }
   private candidates() {
     this.services.attention.feed(); // Reconcile committed source markers before choosing or validating any version.
-    const rows = this.services.db.prepare(`SELECT a.value FROM attention_items a LEFT JOIN background_versions v ON v.item_id=a.id
-      WHERE a.status='open' AND json_extract(a.value,'$.stale')=0 AND (v.version IS NULL OR v.version<>json_extract(a.value,'$.sourceVersion'))
+    const rows = this.services.db.prepare(`SELECT a.value ${pendingIssues}
       ORDER BY a.updated_at,a.id LIMIT ?`).all(LIMIT.pending) as { value: string }[];
     return rows.map(r => JSON.parse(r.value) as NonNullable<ReturnType<AttentionService['item']>>);
+  }
+  /** The shared status needs only current work. Job receipts and the action log stay in their own views. */
+  activity(): NonNullable<WorkflowState['backgroundActivity']> {
+    const db = this.services.db, executing = this.actions.executing;
+    const attempt = db.prepare("SELECT status FROM background_attempts WHERE status IN ('claimed','running','uncertain') LIMIT 1").pluck().get();
+    if (attempt) return { diagnosis: attempt === 'uncertain' ? 'uncertain' : 'active', executing };
+    const settings = this.settings();
+    const queued = settings.enabled && !settings.paused && !settings.needsInspection && this.services.enabled() &&
+      db.prepare(`SELECT 1 ${pendingIssues} LIMIT 1`).get();
+    return { diagnosis: queued ? 'queued' : null, executing };
   }
   view(): BackgroundView {
     const attempts = (this.services.db.prepare('SELECT value FROM background_attempts ORDER BY admitted_at DESC LIMIT 20').all() as { value: string }[])

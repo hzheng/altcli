@@ -83,6 +83,9 @@ starts fresh CLIs. [Launch setup](docs/SETUP.md#optional-native-terminals-and-la
 
 ## Status and boundaries
 
+A spinner on a command shows that its request is in progress. The activity line stays visible
+across tabs and follows runs, agent work and Background actions after the request returns.
+
 The host owns each run. Closing the browser leaves it running. **Pause controller** stops
 further handoffs while the agent can keep working. A backend restart, uncertain delivery or
 missing completion evidence pauses the run for inspection. Check the terminal before taking

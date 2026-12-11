@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, CommandForm } from './CommandActivity';
 import { useEffect, useState } from 'react';
 import type { HostConfig } from '../contracts/api';
 import type { LaunchProfile } from '../contracts/launches';
@@ -72,7 +73,7 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
     try { await work(); } catch (e) { setError(e instanceof Error ? e.message : 'Profile changed.'); }
     finally { setBusy(false); }
   }
-  const save = () => void operate(async () => {
+  const save = () => operate(async () => {
     const body = { label: label.trim(), executable, args, adapterHint: cli, enabled: true, purpose };
     const result = await api<LaunchProfile>(token, `launch-profiles${selected ? `/${selected.id}` : ''}`,
       { method: selected ? 'PATCH' : 'POST', body: selected ? { ...body, expectedRevision: selected.revision } : body });
@@ -81,7 +82,7 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
   });
   const remove = (profile: LaunchProfile) => {
     if (!window.confirm(`Delete the ${copy.name} profile “${profile.label}”? ${copy.deleted}`)) return;
-    void operate(async () => {
+    return operate(async () => {
       await api(token, `launch-profiles/${profile.id}`, { method: 'DELETE', body: { expectedRevision: profile.revision } });
       await reload(null); onSaved();
       setNotice(`Deleted “${profile.label}”. Nothing was stopped.`);
@@ -99,7 +100,7 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
           {!profiles.length && <span className="muted">No {copy.name} profiles yet. Create one below.</span>}</div>
         <button type="button" disabled={busy || !selected} onClick={() => startNew(profiles)}>New profile</button>
       </div>
-      <form onSubmit={e => { e.preventDefault(); if (!busy && !invalid && label.trim()) save(); }}>
+      <CommandForm activityLabel="Save profile" onSubmit={() => { if (!busy && !invalid && label.trim()) return save(); }}>
         <h3>{selected ? `Edit ${selected.label}` : 'New profile'}</h3>
         <label>Name<input value={label} maxLength={100} placeholder="For example, Claude Opus max" onChange={e => setLabel(e.target.value)} /></label>
         <label>CLI<select value={cli} onChange={e => show(selected, e.target.value as Cli, label)}>
@@ -113,10 +114,10 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
         <pre aria-label={`${copy.name} command preview`}>{JSON.stringify([executable, ...args], null, 2)}</pre>
         <p className="fine">AltCLI does not list or verify the models your {cliName} sign-in offers. {purpose === 'background' ? 'Background reports failed jobs in Activity.' : `${cliName} reports an unavailable model in its terminal.`}</p>
         <button disabled={!enabled || busy || invalid || !label.trim()}>{selected ? `Save ${copy.name} profile` : `Create ${copy.name} profile`}</button>
-        {selected && <button type="button" disabled={!enabled || busy} onClick={() => remove(selected)}>Delete {copy.name} profile</button>}
+        {selected && <CommandButton type="button" disabled={!enabled || busy} onClick={() => remove(selected)}>Delete {copy.name} profile</CommandButton>}
         {!selected && !!profiles.length && <button type="button" className="quiet" disabled={busy}
           onClick={() => show((purpose === 'helper' ? findGlobalAIProfile(profiles) : undefined) ?? profiles[0]!)}>Cancel</button>}
-      </form>
+      </CommandForm>
     </>}
     {notice && <p role="status">{notice}</p>}{error && <p role="alert">{error}</p>}
   </section>;

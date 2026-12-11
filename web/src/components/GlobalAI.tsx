@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { GlobalAIPreview, GlobalAIView, ToolReply } from '../contracts/global-ai';
 import type { LaunchProfile } from '../contracts/launches';
@@ -59,7 +60,7 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
   };
   const change = () => { setPreview(null); setConfirmed(false); };
   /** One confirmation of the exact new command, then: stop the old CLI and its session, retire it, and start with the chosen profile as saved. */
-  const restart = (instanceId: string, profileId: string) => void operate(async () => {
+  const restart = (instanceId: string, profileId: string) => operate(async () => {
     const next = await action({ action: 'preview', profileId }) as GlobalAIPreview;
     if (!window.confirm(`Restart Helper with:\n${[next.executable, ...next.args].join(' ')}\n\nThis stops the current CLI and its tmux session, then starts a new conversation that shares AltCLI records for all projects with the model provider. The CLI keeps its own session history; the new conversation does not continue the old one.`)) return;
     setPendingStartId(next.id);
@@ -91,11 +92,11 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
     <p className="muted">A separate conversation with read-only app context. No background jobs or automatic approvals.</p>
     {error && <p role="alert" className={styles.warning}>{error}</p>}{notice && <p role="status">{notice}</p>}
     {outdated && <p role="status" className={styles.warning}>Helper settings changed after this conversation started: <code>{shownOf(launched!)}</code> → <code>{shownOf(saved!)}</code>.{' '}
-      <button type="button" className="inline-link" disabled={busy || unknownStart || !view!.enabled || held} onClick={() => restart(view!.instance!.id, saved!.id)}>Restart with saved settings</button> applies them
+      <CommandButton type="button" className="inline-link" disabled={busy || unknownStart || !view!.enabled || held} onClick={() => restart(view!.instance!.id, saved!.id)}>Restart with saved settings</CommandButton> applies them
       {/* /model cannot switch to another CLI. */}
       {launched!.adapterHint === saved!.adapterHint ? <>, or type <code>/model</code> in the terminal to switch this conversation&apos;s model without restarting.</> : '.'}
       {held && ' Restarting waits until manual terminal input is reconciled; Session names the holds.'}</p>}
-    {unknownStart && !busy && <p role="alert">The start response needs inspection. Do not repeat it. <button type="button" onClick={() => void operate(async () => { const next = await api<View>(token, 'global-ai'); setView(next); if (next.instance?.id === pendingStartId) setPendingStartId(null); })}>Inspect recorded instance</button></p>}
+    {unknownStart && !busy && <p role="alert">The start response needs inspection. Do not repeat it. <CommandButton type="button" onClick={() => operate(async () => { const next = await api<View>(token, 'global-ai'); setView(next); if (next.instance?.id === pendingStartId) setPendingStartId(null); })}>Inspect recorded instance</CommandButton></p>}
     {!view && <p>Loading host state…</p>}
     {view && <>
       <div hidden={section !== 'chat'}>
@@ -117,17 +118,17 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
           <p>Create and edit profiles in {setup}. Only enabled direct Codex or Claude Code profiles limited to model and reasoning effort (and Codex&apos;s --no-daemon and --no-alt-screen) are listed. Nothing launches on page load.</p>
           <p>Helper reads AltCLI records (runs, status, branches and agents) for every project on this host. The user-operated CLI is not an OS sandbox.</p>
           <p>Once it starts, ask in its terminal here. For example: {examples.join(' · ')}</p>
-          <button type="button" disabled={busy || !profile || !view.enabled || held || unknownStart} onClick={() => void operate(async () => {
+          <CommandButton type="button" disabled={busy || !profile || !view.enabled || held || unknownStart} onClick={() => operate(async () => {
             setPreview(await action({ action: 'preview', profileId: profile }) as GlobalAIPreview); setConfirmed(false);
-          })}>Preview Helper launch</button>
+          })}>Preview Helper launch</CommandButton>
           {preview && <div className={styles.preview}><p>{preview.sessionName}</p><p>{preview.directory}</p><pre>{JSON.stringify([preview.executable, ...preview.args], null, 2)}</pre>
             <label className={styles.choice}><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />I approve this native launch and sharing AltCLI records for all projects on this host with its model provider.</label>
-            <button type="button" disabled={busy || !confirmed || held || unknownStart} onClick={() => void operate(async () => {
+            <CommandButton type="button" disabled={busy || !confirmed || held || unknownStart} onClick={() => operate(async () => {
               setPendingStartId(preview.id); setConfirmed(false);
               try { await action({ action: 'start', id: preview.id, digest: preview.digest, requestId: crypto.randomUUID(), confirm: true }); }
               catch (e) { if (e instanceof HttpError && e.status < 500) setPendingStartId(null); throw e; }
               setPendingStartId(null); setPreview(null);
-            })}>Start Helper</button>
+            })}>Start Helper</CommandButton>
           </div>}
         </section>}
       </div>
@@ -143,20 +144,20 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
           <div className={styles.tools}>
             <label>Restart with<select aria-label="Restart Helper with" value={restartId} disabled={busy || !view.profiles.length} onChange={e => setRestartWith(e.target.value)}>
               {view.profiles.map(p => <option key={p.id} value={p.id}>{p.label}{p.id === launched?.id ? ' (this conversation)' : ''}</option>)}</select></label>
-            <button type="button" disabled={busy || unknownStart || !restartId || !view.enabled || held} onClick={() => restart(view.instance!.id, restartId)}>Restart</button>
+            <CommandButton type="button" disabled={busy || unknownStart || !restartId || !view.enabled || held} onClick={() => restart(view.instance!.id, restartId)}>Restart</CommandButton>
           </div>
           <div className={styles.tools}>
-            <button type="button" disabled={busy} onClick={() => void operate(async () => { await action({ action: 'revoke' }); setNotice('AltCLI tool access revoked. The CLI and its conversation were not stopped.'); })}>Revoke app tools</button>
-            <button type="button" disabled={busy || !view.enabled || view.instance.status !== 'started'} onClick={() => {
+            <CommandButton type="button" disabled={busy} onClick={() => operate(async () => { await action({ action: 'revoke' }); setNotice('AltCLI tool access revoked. The CLI and its conversation were not stopped.'); })}>Revoke app tools</CommandButton>
+            <CommandButton type="button" disabled={busy || !view.enabled || view.instance.status !== 'started'} onClick={() => {
               const id = view.instance!.id;
               if (window.confirm('Restore read-only app tools for this conversation? This starts no task or new CLI.'))
-                void operate(async () => { await action({ action: 'refresh-tools', instanceId: id, confirm: true }); });
-            }}>Refresh app access</button>
-            <button type="button" disabled={busy} onClick={() => {
+                return operate(async () => { await action({ action: 'refresh-tools', instanceId: id, confirm: true }); });
+            }}>Refresh app access</CommandButton>
+            <CommandButton type="button" disabled={busy} onClick={() => {
               const id = view.instance!.id;
               if (window.confirm('Retire this app instance and revoke its tools? This does NOT stop its CLI, remove its tmux session or erase shared context. You can exit the CLI in its terminal first.'))
-                void operate(async () => { await action({ action: 'retire', instanceId: id, confirm: true }); change(); setNotice('App access retired; original tmux session and history retained.'); });
-            }}>Retire app access</button>
+                return operate(async () => { await action({ action: 'retire', instanceId: id, confirm: true }); change(); setNotice('App access retired; original tmux session and history retained.'); });
+            }}>Retire app access</CommandButton>
           </div>
           {!saved && <p>Its launch profile was deleted or can no longer launch Helper. Restart with another profile, or retire it.</p>}
         </> : <p>No Helper conversation is running.{' '}
@@ -165,12 +166,12 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
       <section className={styles.panel} aria-label="Live app evidence" hidden={section !== 'evidence'}><h2>Evidence, not another prompt</h2>
         <p>These show the records Helper&apos;s read-only tools return, without asking the model.</p>
         <div className={styles.tools}>
-          <button type="button" disabled={busy} onClick={() => void operate(() => inspectRead('list_runs'))}>Inspect runs</button>
-          <button type="button" disabled={busy} onClick={() => void operate(() => inspectRead('get_capabilities'))}>Installed capabilities</button>
-          <button type="button" disabled={busy} onClick={() => void operate(() => inspectRead('read_doc', { document: 'docs/GLOBAL-AI.md' }))}>Operating guide</button>
+          <CommandButton type="button" disabled={busy} onClick={() => operate(() => inspectRead('list_runs'))}>Inspect runs</CommandButton>
+          <CommandButton type="button" disabled={busy} onClick={() => operate(() => inspectRead('get_capabilities'))}>Installed capabilities</CommandButton>
+          <CommandButton type="button" disabled={busy} onClick={() => operate(() => inspectRead('read_doc', { document: 'docs/GLOBAL-AI.md' }))}>Operating guide</CommandButton>
         </div>
         {runs.map(run => <article key={run.id} className={styles.run}><strong>{run.status}</strong> · {run.workspace}<p>{run.reason}</p><code>{run.id}</code>
-          <button type="button" disabled={busy} onClick={() => void operate(() => inspectRead('get_run', { runId: run.id }))}>Inspect this run</button></article>)}
+          <CommandButton type="button" disabled={busy} onClick={() => operate(() => inspectRead('get_run', { runId: run.id }))}>Inspect this run</CommandButton></article>)}
         {evidence && <details open><summary>{evidence.source} · observed {evidence.observedAt}</summary><p>Revision: <code>{evidence.revision}</code></p><pre className={styles.evidence}>{JSON.stringify(evidence.data, null, 2)}</pre></details>}
         <p>To act on a run, open its workspace in the Console tab and use Control access. Navigation never approves or resumes it.</p>
       </section>

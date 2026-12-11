@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useTrackCommand } from './CommandActivity';
 import { useEffect, useState } from 'react';
 import type { AttentionDestination, AttentionFeed, AttentionItem, AttentionPage } from '../contracts/attention';
 import type { BackgroundAttempt } from '../contracts/background';
@@ -24,6 +25,7 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
   attempts?: BackgroundAttempt[];
 }) {
   const tilde = useTildify();
+  const track = useTrackCommand();
   const [expanded, setExpanded] = useState(false), [snapshot, setSnapshot] = useState<Snapshot | null>(null), [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const wanted = expanded && !!feed?.truncated, target = feed?.revision;
@@ -49,19 +51,19 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
     if (!wanted || !target || snapshot?.revision === target) return;
     const abort = new AbortController();
     setReading(true); setError('');
-    readAll(abort.signal).then(next => { if (!abort.signal.aborted) setSnapshot(next); })
+    track('Reading all open attention items', readAll(abort.signal)).then(next => { if (!abort.signal.aborted) setSnapshot(next); })
       .catch(e => { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'Could not read every attention item.'); })
       .finally(() => { if (!abort.signal.aborted) setReading(false); });
     return () => abort.abort();
   // The copy's own revision is compared above; reading again whenever it changes would only repeat a read that just finished.
-  }, [wanted, target, token]);
+  }, [wanted, target, token, track]);
   async function act(work: () => Promise<void>) {
     if (busy) return;
     setBusy(true); setError('');
     try { await work(); } catch (e) { setError(e instanceof Error ? e.message : 'The request failed.'); } finally { setBusy(false); }
   }
   // The refreshed feed carries the new revision, which also refreshes the full list.
-  const markSeen = (item: AttentionItem) => void act(async () => {
+  const markSeen = (item: AttentionItem) => act(async () => {
     try { await api(token, 'attention', { body: { action: 'mark-seen', itemId: item.id, revision: item.revision } }); }
     finally { await onChanged(); }
   });
@@ -91,7 +93,7 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
       </div>)}
       <div className="pane-buttons">
         <button type="button" onClick={() => onOpen(item.destination)}>{OPEN[item.destination.surface]}</button>
-        {unseen(item) && <button type="button" className="quiet" disabled={busy || stale} onClick={() => markSeen(item)}>Mark seen</button>}
+        {unseen(item) && <CommandButton type="button" className="quiet" disabled={busy || stale} onClick={() => markSeen(item)}>Mark seen</CommandButton>}
       </div>
     </li>)}</ul>}
     {wanted && !full && <p className="fine" role="status">{reading ? `Reading all ${feed.open} open items…` : 'Showing the newest open items.'}</p>}

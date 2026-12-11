@@ -78,7 +78,7 @@ export class GlobalControlPlane extends ControlPlane {
   }
   /** The host-wide attention feed rides on the state every console page already polls. */
   override async state(observed = false): Promise<WorkflowState> {
-    return { ...await super.state(observed), attention: this.attention.feed() };
+    return { ...await super.state(observed), attention: this.attention.feed(), backgroundActivity: this.background.activity() };
   }
   /** Helper's display poll includes native inspection and capture, so it shares the observation budget too. */
   observedHelper() {

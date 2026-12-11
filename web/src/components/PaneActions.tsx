@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CommandRecord } from '../contracts/api';
 import type { Group, ReviewPreview, WorkspaceGit } from '../contracts/implementation';
@@ -81,7 +82,7 @@ function RangePicker({ range, recipientName, snapshot, disabled, inputDisabled }
     {chosen === 'other' && <section className="notice" aria-label="Another baseline">
       <label>Review baseline SHA<input aria-label="Review baseline SHA" value={range.reviewBase} disabled={inputDisabled} onChange={(e) => range.setReviewBase(e.target.value)} placeholder="Full commit ID immediately before the changes to review" /></label>
       <p>The baseline itself is excluded. All commits after it through {snapshot ? 'the new snapshot' : 'the displayed HEAD'} are included; author and date are not used to guess the range.</p>
-      <button type="button" disabled={inputDisabled || range.previewing !== 0 || !isSha(range.reviewBase.trim())} onClick={() => void range.previewBase(range.reviewBase.trim())}>{range.previewing ? 'Reading commits…' : 'Preview commits'}</button>
+      <CommandButton type="button" disabled={inputDisabled || range.previewing !== 0 || !isSha(range.reviewBase.trim())} onClick={() => range.previewBase(range.reviewBase.trim())}>{range.previewing ? 'Reading commits…' : 'Preview commits'}</CommandButton>
       {recent?.error && <p role="alert">{recent.error}</p>}
       {recent?.data && <><p>Relay {recipientName}: {recent.data.commits.length} commits{snapshot ? ' plus current changes' : ''} after <code>{recent.data.base.slice(0, 6)}</code> through {snapshot ? <>the new snapshot (current HEAD <code>{recent.data.head.slice(0, 6)}</code>)</> : <code>{recent.data.head.slice(0, 6)}</code>}. Confirm Ready for implementation after checking this range.</p>
         <ul aria-label="Commits to review">{recent.data.commits.map((commit) => <li key={commit.sha}><code>{commit.sha.slice(0, 6)}</code> {commit.subject}</li>)}</ul></>}
@@ -204,6 +205,8 @@ export function PaneActions(p: PaneActionsProps) {
     if (!ready) return NOT_READY;
     return '';
   }
+  const reportWorkStarted = useReportWorkStarted();
+  const sendButton = useRef<HTMLButtonElement>(null);
   async function start(action: PaneAction) {
     const range = action === 'commit_relay' ? snapshot.selectedRange : action === 'relay' ? review.selectedRange : undefined;
     if (reasonFor(action) || !git) return;
@@ -234,7 +237,7 @@ export function PaneActions(p: PaneActionsProps) {
           if (action === 'relay') { setContext(consumed(submitted.context)); review.reset(); }
           else { setText(consumed(submitted.text)); images.clearExact(sentImages.map((item) => item.key)); if (action === 'commit_relay') snapshot.reset(); if (action === 'commit_relay' || action === 'send_commit_relay') setNote(consumed(submitted.note)); }
           if (taskStage) setAfter('stage_relay');
-          p.onSent();
+          reportWorkStarted(); p.onSent();
         }
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'Start failed.';
@@ -284,7 +287,7 @@ export function PaneActions(p: PaneActionsProps) {
       <textarea id={`${ids}-text`} rows={2} value={text} maxLength={1900} placeholder={dirty && (after === 'commit' || after === 'commit_relay') ? `Instruction for ${name} — leave empty to hand off the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand` : stageMode ? `Instruction for ${name}, or optional review context. ⌘/Ctrl+Enter sends.` : `Instruction for ${name}. ⌘/Ctrl+Enter sends.`} onChange={(e) => setText(e.target.value)}
         onPaste={(e) => { pasteImages(e, attachImages); }}
         /* The primary button's own checks apply: nothing is sent unless it could be clicked. */
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendReason) void start(sendChoice); } }} />
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendReason) sendButton.current?.click(); } }} />
       <div className="attach-row"><AttachImageButton label="Attach image" className="quiet" disabled={p.busy} onFiles={attachImages} />
         <small>{staging ? 'Text only (Stage relay)' : 'Text and images'}</small>{!staging && <HelpTip label="Image limits" help={`Images go with this instruction. ${IMAGE_LIMIT_NOTE}`} />}</div>
       <AttachmentTray label={`Images for ${name}`} tray={images} onMessage={setImageNotice} />
@@ -304,9 +307,9 @@ export function PaneActions(p: PaneActionsProps) {
     {!canSend && <p className="fine">Reviewer: reviews without editing project files. Change roles in settings.</p>}
     {readiness}
     <div className="ready-row">
-      {canSend && <button type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => void start(sendChoice)}>{sendLabel}</button>}
+      {canSend && <CommandButton ref={sendButton} type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => start(sendChoice)}>{sendLabel}</CommandButton>}
       {/* Main and the default branch: a review of this checkout's uncommitted changes, with the text box as optional context. */}
-      {stageMode && canReview && p.state.legacyEnabled && <button type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => void start('stage_review')}>Stage-relay review by {name} ↗</button>}
+      {stageMode && canReview && p.state.legacyEnabled && <CommandButton type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => start('stage_review')}>Stage-relay review by {name} ↗</CommandButton>}
     </div>
     {canSend && showSendBlocker && <p className="notice" id={`${ids}-blocked`} role="status"><strong>{sendLabel} is disabled.</strong> {sendReason}</p>}
     {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {after === 'commit_relay' && handoffContinuation}
@@ -320,7 +323,7 @@ export function PaneActions(p: PaneActionsProps) {
       <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range is not filtered by author. Relay handoffs replace the recipient’s unsent prompt text. {handoffContinuation}</p>
       <label htmlFor={`${ids}-context`}>Review context for {name} (optional)</label>
       <textarea id={`${ids}-context`} rows={2} value={context} disabled={inputOff} maxLength={1900} onChange={(e) => setContext(e.target.value)} />
-      <div className="pane-buttons"><button type="button" title={title(reasonFor('relay'), relayHelp)} disabled={!!reasonFor('relay')} onClick={() => void start('relay')}>Relay {name}</button></div>
+      <div className="pane-buttons"><CommandButton type="button" title={title(reasonFor('relay'), relayHelp)} disabled={!!reasonFor('relay')} onClick={() => start('relay')}>Relay {name}</CommandButton></div>
       <RangePicker range={review} recipientName={name} snapshot={false} disabled={inputOff} inputDisabled={inputOff} />
     </details>}
     <details className="pane-disclosure authorizes"><summary>What each action authorizes</summary>

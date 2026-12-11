@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useState } from 'react';
 import type { CollaborationPolicy } from '../contracts/implementation';
 import type { RelayRun } from '../contracts/workflow';
@@ -42,6 +43,6 @@ export function RunPolicy({ token, run, disabled, onChanged, onMessage }: { toke
     {policy === 'worker_reviewer' && <label>Worker<select aria-label="Next-turn worker" value={worker} disabled={disabled || busy} onChange={(e) => setWorker(e.target.value)}>{run.participants.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select></label>}
     <label className="readiness"><input type="checkbox" checked={automatic} disabled={disabled || busy} onChange={(e) => setAutomatic(e.target.checked)} />Automatic collaboration after the next turn</label>
     <label className="readiness"><input type="checkbox" checked={pauseOnObjection} disabled={disabled || busy} onChange={(e) => setPauseOnObjection(e.target.checked)} />Pause on a reviewer objection</label>
-    <button disabled={disabled || busy} onClick={() => void save()}>Save next-turn policy</button>
+    <CommandButton disabled={disabled || busy} onClick={() => save()}>Save next-turn policy</CommandButton>
   </details>;
 }

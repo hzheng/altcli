@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useTrackCommand } from './CommandActivity';
 import { useRef, type ClipboardEvent, type MouseEvent } from 'react';
 import { IconButton } from './Hint';
 import { ATTACHMENT_LIMITS } from '../contracts/attachments';
@@ -17,6 +18,7 @@ export function abortUploads(): void { for (const abort of inFlight.values()) ab
  * updates its own draft even after the composer that started it unmounted, and reaches the composer showing that draft now; an image
  * removed meanwhile (or forgotten by Lock) is never recreated. */
 export function useImageTray(token: string, workspace: string, memoryKey: string) {
+  const track = useTrackCommand();
   const [items, cell] = useMemoryCell<ImageItem[]>(memoryKey, EMPTY);
   const setItems = cell.update;
   const patch = (key: string, change: (item: ImageItem) => ImageItem) => setItems((current) => current.map((item) => item.key === key ? change(item) : item));
@@ -36,13 +38,13 @@ export function useImageTray(token: string, workspace: string, memoryKey: string
     const { accepted, problems } = admitImages(files, cell.get());
     const created: ImageItem[] = accepted.map((file) => ({ key: crypto.randomUUID(), requestId: crypto.randomUUID(), file, name: file.name || 'pasted image', url: previewUrl(file), status: 'checking' }));
     if (created.length) setItems((current) => [...current, ...created]);
-    for (const item of created) void upload(item);
+    for (const item of created) void track('Uploading image', upload(item));
     return problems;
   }
   /** An explicit retry resends the same request ID and file; the server returns the stored image or a conflict. */
   function retry(key: string) {
     const item = cell.get().find((i) => i.key === key);
-    if (item?.status === 'failed' && item.error !== DECODE) { patch(key, (i) => ({ ...i, status: 'checking' })); void upload(item); }
+    if (item?.status === 'failed' && item.error !== DECODE) { patch(key, (i) => ({ ...i, status: 'checking' })); void track('Uploading image', upload(item)); }
   }
   /** Removes a preview. An unreferenced upload is also deleted from the host; a possibly used one stays there. */
   async function remove(key: string): Promise<string> {
@@ -102,7 +104,7 @@ const STATE: Record<ImageItem['status'], string> = {
 };
 /** Thumbnails with truthful states. Not a text field: the instruction stays in its own composer or the native CLI prompt. */
 export function AttachmentTray({ label, tray, onMessage, insert }: { label: string; tray: ImageTray; onMessage: (message: string) => void;
-  insert?: { onInsert: (item: ImageItem) => void; blocked: string } }) {
+  insert?: { onInsert: (item: ImageItem) => Promise<void> | void; blocked: string } }) {
   if (!tray.items.length) return null;
   return <ul className="attachment-tray" aria-label={label}>
     {tray.items.map((item) => <li key={item.key} className="attachment-item" data-status={item.status}>
@@ -110,10 +112,10 @@ export function AttachmentTray({ label, tray, onMessage, insert }: { label: stri
       <span className="attachment-text"><span className="attachment-name">{item.name}</span>
         <span className="fine" role="status">{item.status === 'ready' && insert ? 'Ready to insert' : STATE[item.status]}{item.error ? `: ${item.error}` : ''}</span></span>
       <span className="attachment-actions">
-        {insert && item.status === 'ready' && <button type="button" disabled={!!insert.blocked} title={insert.blocked || 'Insert this image’s host reference into the CLI prompt, without Enter.'}
-          aria-label={`Insert image reference ${item.name}`} onClick={(event) => { if (event.isTrusted) insert.onInsert(item); }}>Insert</button>}
+        {insert && item.status === 'ready' && <CommandButton type="button" disabled={!!insert.blocked} title={insert.blocked || 'Insert this image’s host reference into the CLI prompt, without Enter.'}
+          aria-label={`Insert image reference ${item.name}`} onClick={(event) => { if (event.isTrusted) return insert.onInsert(item); }}>Insert</CommandButton>}
         {item.status === 'failed' && item.error !== DECODE && <button type="button" aria-label={`Retry upload ${item.name}`} onClick={() => tray.retry(item.key)}>Retry</button>}
-        {item.status !== 'inserting' && <button type="button" className="quiet" aria-label={`Remove ${item.name}`} onClick={() => void tray.remove(item.key).then((message) => { if (message) onMessage(message); })}>Remove</button>}
+        {item.status !== 'inserting' && <CommandButton type="button" className="quiet" aria-label={`Remove ${item.name}`} onClick={() => tray.remove(item.key).then((message) => { if (message) onMessage(message); })}>Remove</CommandButton>}
       </span>
     </li>)}
   </ul>;

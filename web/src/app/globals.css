@@ -584,3 +584,16 @@ footer { display:flex; justify-content:space-between; color:#82979d; font-size:1
   .pane-header { gap:4px; padding:4px 6px; }
   button, input:not([type=checkbox]), select { min-height:40px; }
 }
+
+/* Command feedback stays in view across sections and never covers the controls beneath it. */
+.command-status { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:8px; background:var(--panel);
+  color:var(--text); font-size:13px; overflow-wrap:anywhere; max-height:20vh; overflow-y:auto; }
+.command-status:not(:empty) { padding:7px 12px; border-bottom:1px solid var(--line); }
+.command-spinner, button[aria-busy="true"]::after, form[aria-busy="true"] button:is([type="submit"], :not([type]))::after {
+  content:""; display:inline-block; flex:none; width:.85em; height:.85em; box-sizing:border-box; vertical-align:-.05em;
+  border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .85s linear infinite;
+}
+button[aria-busy="true"]::after, form[aria-busy="true"] button:is([type="submit"], :not([type]))::after { margin-inline-start:.45em; }
+@media (prefers-reduced-motion:reduce) {
+  .command-spinner, button[aria-busy="true"]::after, form[aria-busy="true"] button:is([type="submit"], :not([type]))::after { animation:none; }
+}

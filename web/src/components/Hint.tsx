@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useId, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 
 /** Help text shown on hover, keyboard focus and tap. A native title alone is invisible on touch screens, so the text also
@@ -19,7 +20,7 @@ export function StatusIcon({ icon, label, help, align }: { icon: string; label: 
 /** An icon-only button that keeps a full accessible name; its help appears on hover and keyboard focus. */
 export function IconButton({ icon, label, help, align, className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement>; icon: ReactNode; label: string; help: ReactNode; align?: 'start' | 'end' }) {
   const id = useId();
-  return <span className="hint"><button type="button" {...props} className={`icon-button${className ? ` ${className}` : ''}`} aria-label={label} aria-describedby={id}>{icon}</button>
+  return <span className="hint"><CommandButton type="button" {...props} onClick={event => props.onClick?.(event)} className={`icon-button${className ? ` ${className}` : ''}`} aria-label={label} aria-describedby={id}>{icon}</CommandButton>
     <Bubble id={id} help={help} align={align} /></span>;
 }
 

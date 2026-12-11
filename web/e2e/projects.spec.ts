@@ -6,13 +6,13 @@ import { observationTransport, expandAgents, expandWorktree, selectAgent, showSu
 
 const token = 'a'.repeat(64); // test fixture only
 const headers = { Authorization: `Bearer ${token}` };
-async function fixture(page: Page, request: APIRequestContext, inputEnabled = true, supplied?:WorkspaceDiscovery, recoveries?:WorkflowState['recoveries']) {
+async function fixture(page: Page, request: APIRequestContext, inputEnabled = true, supplied?:WorkspaceDiscovery, overrides?: Partial<Pick<WorkflowState, 'mode' | 'recoveries'>>) {
   const inventory = supplied ?? await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   inventory.projects = inventory.projects!.filter((p) => p.name === 'project');
   inventory.workspaces = inventory.workspaces.filter((w) => w.worktree.root === '/demo/project');
   const state = await (await request.get('/api/v1/state', { headers })).json() as WorkflowState;
   state.runs = []; state.executions = []; state.reservations = []; state.inputEnabled = inputEnabled;
-  if (recoveries) state.recoveries = recoveries;
+  Object.assign(state, overrides);
   await page.route('**/api/v1/workspaces', (route) => route.fulfill({ json: inventory }));
   await page.route('**/api/v1/state', (route) => route.fulfill({ json: state }));
   await page.goto('/'); await page.getByLabel('Host access token').fill(token); await page.getByRole('button', { name: 'Open console' }).click();
@@ -46,6 +46,66 @@ async function worktreeAction(page: Page, name: string) {
 }
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
+
+test('independent pending commands remain visible across sections and clear individually on failure', async ({ page, request }) => {
+  await fixture(page, request);
+  let finishPreview!: () => void, finishPreference!: () => void;
+  const preview = new Promise<void>(resolve => { finishPreview = resolve; });
+  const preference = new Promise<void>(resolve => { finishPreference = resolve; });
+  await page.route('**/api/v1/projects/worktrees/preview', async route => {
+    await preview; await route.fulfill({ status: 409, json: { error: { message: 'Preview refused' } } });
+  });
+  await page.route('**/api/v1/config', async route => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    await preference; await route.fulfill({ status: 409, json: { error: { message: 'Preference refused' } } });
+  });
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  try {
+    await openForm(page);
+    await page.getByLabel('New task branch', { exact: true }).press('Enter');
+    await expect(page.getByRole('form', { name: 'Create task worktree' })).toHaveAttribute('aria-busy', 'true');
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Host configuration', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Automatic agent recovery' }).click();
+    await expect(activity).toContainText('Preview worktree');
+    await expect(activity).toContainText('Saving host preference');
+    finishPreview();
+    await expect(activity).not.toContainText('Preview worktree');
+    await expect(activity).toContainText('Saving host preference');
+    finishPreference();
+    await expect(page.getByRole('alert').filter({ hasText: 'Preference refused' })).toBeVisible();
+    await expect(activity).not.toContainText('Saving host preference');
+  } finally { finishPreview(); finishPreference(); }
+});
+
+test('adding an external agent keeps its busy hint when the confirmation unmounts', async ({ page, request }) => {
+  const inventory = await fixture(page, request, true, undefined, { mode: 'tmux' });
+  const workspace = inventory.workspaces.find(w => w.cwd === '/demo/project')!;
+  const agent = { directory: workspace.cwd, identity: { ...workspace.agents[0]!.identity, paneId: '%42' },
+    cliPid: '42', provider: 'codex' as const, location: 'external:0.0', reason: null };
+  inventory.directoryAgents = [agent];
+  await page.getByRole('button', { name: 'Recheck', exact: true }).click();
+  await expandAgents(page, 'project');
+  const external = page.getByRole('region', { name: 'External agents' });
+  await page.route('**/api/v1/pane-adoptions/preview', route => route.fulfill({ json: {
+    requestId: crypto.randomUUID(), digest: 'test-preview', projectId: null, worktreeId: null, sessionName: 'external',
+    identity: agent.identity, cliPid: agent.cliPid, checkout: agent.directory, provider: agent.provider, conversationId: null,
+    recoveryProfile: null, recoveryReady: false,
+  } }));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/pane-adoptions', async route => { await gate; await route.fulfill({ json: {} }); });
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  try {
+    await external.getByRole('button', { name: 'Add agent…', exact: true }).click();
+    const add = external.getByRole('button', { name: 'Add agent', exact: true });
+    await add.click();
+    await expect(add).toHaveAttribute('aria-busy', 'true');
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Settings' }).click();
+    await expect(activity).toContainText('Adding external');
+  } finally { release(); }
+  await expect(activity).not.toContainText('Adding external');
+});
 
 test('worktrees fill one column, put the main checkout first and toggle independently without actions', async ({ page, request }, info) => {
   const inventory = await fixture(page, request); const project = inventory.projects![0]!;
@@ -416,9 +476,12 @@ test('Reset to main warns about lost work and confirms with one button', async (
       'git -C /home/fixture/tasks/finished reset --hard HEAD (discards the 2 uncommitted tracked changes; untracked and ignored files stay)',
       'git -C /home/fixture/tasks/finished checkout --no-overwrite-ignore --no-recurse-submodules -B feature/finished ' + 'b'.repeat(40)] });
   const posted: unknown[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/v1/projects/worktrees/update/preview', (route) => route.fulfill({ json: shown }));
-  await page.route('**/api/v1/projects/worktrees/update', (route) => {
+  await page.route('**/api/v1/projects/worktrees/update', async (route) => {
     posted.push(route.request().postDataJSON());
+    await gate;
     return route.fulfill({ json: { input: { ...shown, recoveryRef: `refs/altcli/preserved/${shown.requestId}`, confirm: true }, status: 'updated', message: 'Reset feature/finished to main at bbbbbbbbbbbb, discarding 2 uncommitted changes.', updatedAt: new Date().toISOString(), commit: 'b'.repeat(40) } });
   });
   await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expandWorktree(page, 'feature/finished');
@@ -434,8 +497,14 @@ test('Reset to main warns about lost work and confirms with one button', async (
   await expect(region.getByRole('textbox')).toHaveCount(0);
   const confirm = region.getByRole('button', { name: 'Confirm reset', exact: true }); await expect(confirm).toBeEnabled(); expect(posted).toEqual([]);
   await page.screenshot({ path: info.outputPath('reset-worktree.png'), fullPage: true });
-  await confirm.click();
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  try {
+    await confirm.click();
+    await expect(confirm).toHaveAttribute('aria-busy', 'true');
+    await expect(activity).toContainText('Reset feature/finished to main');
+  } finally { release(); }
   await expect(notice(page, 'Reset feature/finished to main at bbbbbbbbbbbb, discarding 2 uncommitted changes.')).toBeVisible();
+  await expect(activity).not.toContainText('Reset feature/finished to main');
   expect(posted).toEqual([{ projectId: project.id, worktreeId: target.id, mode: 'reset', requestId: shown.requestId, consent: shown.consent, confirm: true }]);
 });
 for (const mode of ['update', 'rebase', 'reset'] as const) test(`${mode} revokes confirmation on a view change but keeps a lost response inspectable`, async ({ page, request }) => {
@@ -1242,7 +1311,7 @@ test('agent recovery appears in the worktree Agents tab and stays off Console',a
   await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[id]}));
   await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[recovery,stopped,live]}));
   await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item,stoppedItem,replacement,liveItem]}]}));
-  await fixture(page,request,true,undefined,[recovery,stopped,live] as WorkflowState['recoveries']);
+  await fixture(page,request,true,undefined,{ recoveries: [recovery,stopped,live] as WorkflowState['recoveries'] });
   const sections=page.getByRole('navigation',{name:'Sections'});
   await sections.getByRole('button',{name:'Console',exact:true}).click();
   const consolePanel=page.locator('.section-panel:visible');
@@ -1262,6 +1331,11 @@ test('agent recovery appears in the worktree Agents tab and stays off Console',a
   await expect(card).toBeHidden();
   await expect(entry).toBeHidden();
   await expect(page.getByRole('group',{name:'Launch live-agent',exact:true})).toBeVisible();
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  Object.assign(live, { status: 'awaiting-provider', pendingLaunchId: crypto.randomUUID(), attemptStep: 'verifying' });
+  await expect(activity).toContainText('Awaiting provider confirmation · live-agent');
+  Object.assign(live, { status: 'checking', pendingLaunchId: null, attemptStep: null });
+  await expect(activity).not.toContainText('Awaiting provider confirmation · live-agent');
 });
 
 test('a saved conversation requires an explicit choice and previews its literal resume UUID',async({page,request})=>{

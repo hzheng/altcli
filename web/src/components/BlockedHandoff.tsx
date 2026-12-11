@@ -1,7 +1,8 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import type { BlockedHandoff as Handoff } from '../contracts/workflow';
 
-export function BlockedHandoff({ handoff, disabled, onRecheck }: { handoff: Handoff; disabled: boolean; onRecheck: () => void }) {
+export function BlockedHandoff({ handoff, disabled, onRecheck }: { handoff: Handoff; disabled: boolean; onRecheck: () => Promise<void> }) {
   const summary = handoff.backgroundSummary;
   return <section className="notice" aria-label="Blocked handoff">
     <h3>Handoff pending</h3>
@@ -12,6 +13,6 @@ export function BlockedHandoff({ handoff, disabled, onRecheck }: { handoff: Hand
       <li>Background state: {handoff.backgroundState}{summary && <> · Tasks: {summary.tasks ?? 'unknown'} · Scheduled wakeups: {summary.crons ?? 'unknown'}{summary.taskTypes.length > 0 && <> · Types: {summary.taskTypes.join(', ')}</>}</>}</li>
     </ul>
     <p className="fine">Recheck validates this turn’s completion, current workers, result and checkout; missing clear evidence keeps the run paused and the original command is never resent. Relaying tells the controller every checkout writer is settled: empty prompts, no queued input or background work.</p>
-    <button disabled={disabled} onClick={onRecheck}>Recheck and relay</button>
+    <CommandButton disabled={disabled} onClick={onRecheck}>Recheck and relay</CommandButton>
   </section>;
 }

@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useTrackCommand } from './CommandActivity';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { SessionRegistration } from '../contracts/api';
 import type { Group } from '../contracts/implementation';
@@ -91,7 +92,7 @@ export function Workspaces(props: Props) {
     <section className="panel workspaces" aria-labelledby="workspaces-heading">
       <div className="section-heading"><div><p className="eyebrow">LOCAL REPOSITORIES</p><h2 id="workspaces-heading">Projects</h2></div>
         <div className="row-tools"><span className="muted">{discovery ? `Checked ${new Date(discovery.discoveredAt).toLocaleTimeString()}` : 'Checking…'}</span>
-          <button type="button" className="quiet" disabled={checking} onClick={() => { setChecking(true); void onRecheck().finally(() => setChecking(false)); }}>Recheck</button></div></div>
+          <CommandButton type="button" className="quiet" disabled={checking} onClick={() => { setChecking(true); return onRecheck().finally(() => setChecking(false)); }}>Recheck</CommandButton></div></div>
       <p className="muted">Choose a project, then a worktree, or explicitly create one for a new task. Linked worktrees belong to the same local repository, even in different directories. Opening a console never starts work.</p>
       <AddProject token={props.token} onAdded={onRecheck} />
       {discoveryError && <p className="notice error" role="alert">{tilde(discoveryError)}</p>}
@@ -199,7 +200,9 @@ function WorktreeCard({ domId, name, selected, expanded, onToggle, title, metada
 }
 /** Agents and groups of one workspace. Keyed by workspace so form drafts never carry over to another card. */
 function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disabled, sessions, pairs, lockedRepositories, onChanged }: Props & { workspace?: Workspace; tree: ProjectWorktree; rowActions: (agent: WorkspaceAgent) => ReactNode }) {
+  const track = useTrackCommand();
   const [resetting, setResetting] = useState(false);
+  const [savingName, setSavingName] = useState<string | null>(null);
   const [pendingMembers, setPendingMembers] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const root = tree.path; const cwd = workspace?.cwd ?? root;
@@ -227,10 +230,13 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
       return 'Workspace group updated. Nothing was sent.';
     }).finally(() => setPendingMembers(null));
   };
-  const rename = (session: ManagedSession, label: string) => act(async () => {
-    await api(token, `sessions/${encodeURIComponent(session.id)}`, { method: 'PATCH', body: { label, expectedLabel: session.label, expectedRegistrationId: session.registrationId } });
-    return `Renamed "${session.label}" to "${label.trim()}".`;
-  });
+  const rename = (session: ManagedSession, label: string) => {
+    setSavingName(session.id);
+    return track('Saving agent name', act(async () => {
+      await api(token, `sessions/${encodeURIComponent(session.id)}`, { method: 'PATCH', body: { label, expectedLabel: session.label, expectedRegistrationId: session.registrationId } });
+      return `Renamed "${session.label}" to "${label.trim()}".`;
+    })).finally(() => setSavingName(null));
+  };
   const reset = () => act(async () => {
     const result = await api<WorkspaceResetResult>(token, 'workspaces/reset', { body: { repository: root, confirmReady: true } });
     setResetting(false);
@@ -244,9 +250,9 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
         const session = a.session ?? sessions.find((candidate) => candidate.id === a.registeredAs) as ManagedSession | undefined;
         const agent = `${a.kind === 'codex' ? 'Codex' : a.kind === 'claude' ? 'Claude' : a.command} ${a.identity.paneId}`;
         return <tr key={a.identity.paneId} id={a.session && `project-agent-${tree.id}-${a.session.id}`} tabIndex={a.session ? -1 : undefined}><td><label className="agent-choice"><input type="checkbox" aria-label={`Include ${a.label}`} checked={!!session && selected.includes(session.id)}
-          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void saveSelection(event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id))} />{agent}</label>
+          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void track('Saving workspace group', saveSelection(event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id)))} />{agent}</label>{pendingMembers && group && session && group.members.includes(session.id) !== pendingMembers.includes(session.id) && <small>Saving…</small>}
           {a.session && consoleLink(tree, a.session)}</td>
-        <td>{session ? <AgentName key={`${session.id}:${session.registrationId}:${session.label}`} session={session} agent={agent} disabled={locked || !a.eligible} onSave={rename} /> : a.label}</td>
+        <td>{session ? <AgentName key={`${session.id}:${session.registrationId}:${session.label}`} session={session} agent={agent} disabled={locked || !a.eligible} onSave={rename} /> : a.label}{savingName && savingName === session?.id && <small>Saving…</small>}</td>
         <td className="mono">{a.command}</td><td className="mono muted">{a.location} · {a.identity.paneId}</td>
         <td>{a.eligible ? <span className="badge">{a.kind}</span> : <span className="muted">{a.reason}</span>}{actions}</td>
         </tr>;
@@ -257,7 +263,7 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
     <p aria-label="Workspace group members">{selected.length ? selected.map(labelOf).join(' ⇄ ') : 'Select at least one agent before starting.'}</p>
     {error && <p className="notice error" role="alert">{error}</p>}
     {resetting ? <div className="notice">Reset saved names and group selection on this checkout? Live agents will appear with their default names. Running CLIs and command history are not touched.
-      <button type="button" disabled={locked} aria-label={`Confirm reset ${nameOf(cwd)}`} onClick={() => void reset()}>Reset</button><button type="button" onClick={() => setResetting(false)}>Keep</button></div>
+      <CommandButton type="button" disabled={locked} aria-label={`Confirm reset ${nameOf(cwd)}`} onClick={() => reset()}>Reset</CommandButton><button type="button" onClick={() => setResetting(false)}>Keep</button></div>
       : <button type="button" className="quiet" disabled={locked || !named.length} aria-label={`Reset ${nameOf(cwd)}`} onClick={() => setResetting(true)}>Reset…</button>}
     </>;
 }

@@ -53,7 +53,8 @@ test('exact interactive consent executes once; duplicate requests and approval r
   const f = fixture(), a = await f.propose();
   assert.throws(() => f.actions.decide({ action: 'approve', id: a.id, digest: 'changed', confirm: true }), { code: 'ACTION_CHANGED' });
   assert.throws(() => f.actions.decide({ action: 'approve', id: a.id, digest: a.digest }), { code: 'CONFIRM_REQUIRED' });
-  f.approve(a); f.approve(a); await f.actions.drain();
+  f.approve(a); f.approve(a); assert.equal(f.actions.executing, true);
+  await f.actions.drain(); assert.equal(f.actions.executing, false);
   assert.equal(f.calls(), 1); assert.equal(f.raw(a.id).authorization!.decision, 'interactive');
   const repeated = await f.propose(a.operation, randomUUID(), { ...f.attempt, id: 'later-job' });
   assert.equal(repeated.id, a.id); assert.equal(repeated.status, 'completed'); assert.equal(f.calls(), 1);

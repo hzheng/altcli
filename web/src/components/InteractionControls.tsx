@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Checkpoint, InteractionInput, InteractionRecord } from '../contracts/interactions';
 import type { ManagedSession, RelayRun, WorkflowState } from '../contracts/workflow';
@@ -78,14 +79,14 @@ export function InteractionComposer({ token, state, run, agent, draftKey, disabl
         I inspected {agent.label}’s terminal and intend to send updates, answers or keys to this run.</Acknowledgement>
       {reason && <p id={reasonId} className="fine" role="status">{reason}</p>}
     </div> : <p className="fine">Select {agent.label} to confirm your inspection and send input.</p>}
-    <button type="button" disabled={off || !text.trim()} onClick={() => void send('detail')}>Send update to {agent.label}</button>
+    <CommandButton type="button" disabled={off || !text.trim()} onClick={() => send('detail')}>Send update to {agent.label}</CommandButton>
     {/* The selected card explains a blocker beside its check; another card says it here. */}
     {reason ? !active && <p className="fine" role="status">{reason}</p> : !present && active && <p className="fine">Confirm your terminal inspection above.</p>}
     <details className="pane-disclosure"><summary>Terminal controls</summary>
       <p className="fine">Inspect the capture and its time above. Answers are literal; their meaning depends on the current dialog. Input holds progression until a post-turn check. A queued new turn may require takeover; inspect the terminal after sending.</p>
       <label>Literal answer<textarea aria-label={`Literal answer for ${agent.label}`} rows={1} maxLength={1900} value={answer} onChange={(e) => setAnswer(e.target.value)} /></label>
-      <div className="pane-buttons"><button disabled={off || !answer.trim()} onClick={() => void send('answer')}>Send answer</button><button disabled={off} onClick={() => void send('key', 'Enter')}>Enter</button><button disabled={off} onClick={() => setEscape(true)}>Esc…</button></div>
-      {escape && <div className="notice"><p>Escape may dismiss the dialog or interrupt {agent.label}. An interrupted assignment requires reconciliation.</p><button disabled={off} onClick={() => void send('key', 'Escape')}>Send Escape</button><button onClick={() => setEscape(false)}>Cancel</button></div>}
+      <div className="pane-buttons"><CommandButton disabled={off || !answer.trim()} onClick={() => send('answer')}>Send answer</CommandButton><CommandButton disabled={off} onClick={() => send('key', 'Enter')}>Enter</CommandButton><button disabled={off} onClick={() => setEscape(true)}>Esc…</button></div>
+      {escape && <div className="notice"><p>Escape may dismiss the dialog or interrupt {agent.label}. An interrupted assignment requires reconciliation.</p><CommandButton disabled={off} onClick={() => send('key', 'Escape')}>Send Escape</CommandButton><button onClick={() => setEscape(false)}>Cancel</button></div>}
     </details>
     {message && <p role="status">{message}</p>}
   </section>;
@@ -127,7 +128,7 @@ export function CheckpointControls({ token, checkpoint, disabled, refresh, overr
     {!blocked && <p className="fine">Continuing tells the controller every checkout writer is settled: empty prompts, no queued input.</p>}
     {!blocked && override && <><p className="fine">Continuing also accepts these manual-input consequences. This controller run is kept:</p>
       <ul aria-label="Consequences of continuing">{override.lines.map(line => <li key={line}>{line}</li>)}</ul></>}
-    <button disabled={disabled || busy || blocked} onClick={() => void confirm()}>{checkpoint.kind === 'waiting' ? 'Restore checkpoint' : 'Review input and continue'}</button>
+    <CommandButton disabled={disabled || busy || blocked} onClick={() => confirm()}>{checkpoint.kind === 'waiting' ? 'Restore checkpoint' : 'Review input and continue'}</CommandButton>
     {message && <p role="status">{message}</p>}
   </section>;
 }

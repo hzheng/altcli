@@ -230,8 +230,9 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
     if (insertBlocked || !c?.ready || !c.writer || !item.receipt || !body.current?.getClientRects().length) { setNotice(insertBlocked || 'Switch to Terminal to insert an image.'); return; }
     if (c.queue.length || c.sending) { setNotice('Wait for typed input to finish sending, then insert the image.'); return; }
     clearModifiers(); imagesRef.current.setStatus(item.key, 'inserting');
-    c.queue.push({ image: { key: item.key, attachmentId: item.receipt.id }, start: true }); void drain();
-    terminal.current?.focus();
+    c.queue.push({ image: { key: item.key, attachmentId: item.receipt.id }, start: true });
+    const inserted = drain();
+    terminal.current?.focus(); return inserted;
   }
   async function pasteText() {
     const c=live.current;if(!c||pasting||!enabled.current)return;
@@ -453,9 +454,9 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       {inputEnabled && !autoInput && <IconButton icon={writer ? '⌨️' : '👁️'} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
         help={writer ? 'Terminal: typing goes to this pane. Press to switch to Display (view only); input already sent stays, and automation waits until manual input is reconciled.'
           : 'Display: view only. Press to switch to Terminal and type here. If the connection failed, this reconnects first.'}
-        onClick={event=>{if(!event.isTrusted)return;void (writer ? enterDisplay() : enterTerminal());}} />}
+        onClick={event=>{if(!event.isTrusted)return;return writer ? enterDisplay() : enterTerminal();}} />}
       {pane?.tools}
-      {connected && writer && <IconButton icon="📋" label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)void pasteText();}} />}
+      {connected && writer && <IconButton icon="📋" label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)return pasteText();}} />}
       {connected && writer && imagesSupported && <AttachImageButton label="Attach image" icon="🖼️" help="Choose PNG or JPEG images for this pane. They upload to this host; Insert adds one reference to the prompt, never Enter." disabled={capture||!native}
         onOpen={() => { const c = live.current; if (!c?.ready) return false; pickerIntent.current = { connection: c, generation: c.generation, view: viewEpochRef.current, target: targetMemory }; return true; }}
         onFiles={files => { const intent = pickerIntent.current; pickerIntent.current = null; const c = live.current;

@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ClearContextInput, CommandRecord } from '../contracts/api';
 import type { AgentActivity, ManagedSession } from '../contracts/workflow';
@@ -68,7 +69,7 @@ export function ClearContext({ token, agent, activity, blocked, children, busy, 
       <p>Send <code>{command}</code> to <strong>{agent.label}</strong> in <code>{agent.cwd ?? agent.repository}</code> and start a fresh conversation? The agent will lose this conversation’s context. Files, commits and the tmux session stay in place.</p>
       <p>Confirm its prompt is empty and the agent and its background work have finished.</p>
       {!!override?.lines.length && <><p>Confirming also accepts:</p><ul className="consequences" aria-label="Consequences of clearing context">{override.lines.map(line => <li key={line}>{line}</li>)}</ul></>}
-      <div className="pane-buttons"><button type="button" disabled={busy || !!reason} onClick={() => void clear()}>Clear {agent.label} context</button>
+      <div className="pane-buttons"><CommandButton type="button" disabled={busy || !!reason} onClick={() => clear()}>Clear {agent.label} context</CommandButton>
         <button type="button" onClick={() => { setConfirmation(''); trigger.current?.focus(); }}>Cancel</button></div>
     </section>}
     {message && <p className="fine" role="status">{message}</p>}

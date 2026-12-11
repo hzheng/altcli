@@ -118,14 +118,14 @@ export function RunSettingsRow({ children, settings: s, notice, owned, agentCoun
 }
 
 /** The next run's settings, opened from the toolbar's Settings toggle. */
-export function RunSettingsEditor({ settings, git, members, sessions, displayed, disabled, notice, projectName, groupName, open }: {
+export function RunSettingsEditor({ settings, git, members, sessions, displayed, disabled, notice, projectName, groupName, open, saving }: {
   settings: RunSettings; git?: WorkspaceGit; members: string[]; sessions: ManagedSession[];
   /** The displayed pane's agent, the default first implementer. */
   displayed?: string;
   disabled: boolean;
   notice?: string;
   /** Where the Collaboration settings section is saved. */
-  projectName?: string; groupName?: string; open: boolean;
+  projectName?: string; groupName?: string; open: boolean; saving: boolean;
 }) {
   const s = settings; const planning = s.planning;
   const label = (id?: string) => sessions.find((session) => session.id === id)?.label ?? id ?? 'agent';
@@ -165,6 +165,7 @@ export function RunSettingsEditor({ settings, git, members, sessions, displayed,
         <small>{git?.taskBase ? 'Inferred from the nearest integration branch; confirm or correct it. It is recorded permanently for this task.' : 'Where this task began cannot be inferred unambiguously from the integration branches (diverged tips or criss-cross history). Enter the commit; it is recorded permanently for this task.'}</small></div>}
     </div>
     <section className="agreement" aria-labelledby={`${s.phase}-collaboration-settings`}><h3 id={`${s.phase}-collaboration-settings`}>Collaboration settings</h3>
+      {saving && <p className="fine" role="status">Saving collaboration settings…</p>}
       <p className="fine saved-scope">Saved on this host for every worktree of {projectName ?? 'this project'}. A run keeps the values it started with.</p>
       {!s.stage && <><label className="readiness"><input type="checkbox" checked={s.trackLog} disabled={off} onChange={(e) => s.setTrackLog(e.target.checked)} />Also track the journal in the repository</label>
         {s.trackLog ? <><label>Tracked relay log<input aria-label="Tracked relay log" value={s.log} disabled={off} onChange={(e) => s.setLog(e.target.value)} onBlur={s.commitLog} onKeyDown={commitOnEnter(s.commitLog)} /></label>

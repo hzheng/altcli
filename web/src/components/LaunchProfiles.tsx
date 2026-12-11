@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, CommandForm } from './CommandActivity';
 import { useEffect, useState } from 'react';
 import type { LaunchProfile } from '../contracts/launches';
 import { api } from '../client/api';
@@ -28,7 +29,7 @@ export function LaunchProfiles({token,enabled}:{token:string;enabled:boolean}) {
         <button type="button" aria-haspopup="menu" aria-expanded={menu} disabled={busy} onClick={()=>setMenu(m=>!m)}>New <span aria-hidden="true">▾</span></button>
         {menu&&<span role="menu" aria-label="New profile" className="new-profile-menu">{(Object.keys(PRESETS) as Preset[]).map(name=><button type="button" role="menuitem" key={name} disabled={!enabled&&name!=='Other'} onClick={()=>startNew(name)}>{name}</button>)}</span>}</span>
     </div>
-    {(draft||editing)&&<form onSubmit={e=>{e.preventDefault();void save();}}><h3>{editing?`Edit ${editing.label}`:`New profile${draft==='Other'?'':` (${draft})`}`}</h3>
+    {(draft||editing)&&<CommandForm activityLabel="Save profile" onSubmit={() => save()}><h3>{editing?`Edit ${editing.label}`:`New profile${draft==='Other'?'':` (${draft})`}`}</h3>
       <label>Profile label<input value={form.label} maxLength={100} onChange={e=>setForm({...form,label:e.target.value})}/></label>
       <label>Executable<input value={form.executable} maxLength={4096} onChange={e=>setForm({...form,executable:e.target.value})}/></label>
       {form.args.map((arg,i)=><div className="row-tools" key={i}><label>Argument {i+1}<input aria-label={`Argument ${i+1}`} value={arg} maxLength={1024} onChange={e=>setForm({...form,args:form.args.map((a,n)=>n===i?e.target.value:a)})}/></label><button type="button" onClick={()=>setForm({...form,args:form.args.filter((_,n)=>n!==i)})}>Remove argument {i+1}</button></div>)}
@@ -41,8 +42,8 @@ export function LaunchProfiles({token,enabled}:{token:string;enabled:boolean}) {
       <label>Adapter hint<select value={form.adapterHint} onChange={e=>setForm({...form,adapterHint:e.target.value as LaunchProfile['adapterHint']})}><option value="manual">Manual</option><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
       <label><input type="checkbox" checked={form.enabled} onChange={e=>setForm({...form,enabled:e.target.checked})}/>Enabled</label>
       <pre aria-label="Literal argument preview">{JSON.stringify([form.executable,...form.args],null,2)}</pre><p className="fine">No shell parsing, aliases or login files. An explicit shell profile runs with your host permissions; the hint does not grant automation eligibility.</p>
-      <button disabled={!enabled||busy||!form.label||!form.executable}>Save profile</button>{editing&&<button type="button" disabled={!enabled||busy} onClick={()=>void save(true)}>Delete profile</button>}
+      <button disabled={!enabled||busy||!form.label||!form.executable}>Save profile</button>{editing&&<CommandButton type="button" disabled={!enabled||busy} onClick={()=>save(true)}>Delete profile</CommandButton>}
       {draft&&<button type="button" className="quiet" disabled={busy} onClick={()=>show(profiles.find(p=>p.id===selected)??profiles[0])}>Cancel</button>}
-    </form>}{error&&<p role="alert">{error}</p>}
+    </CommandForm>}{error&&<p role="alert">{error}</p>}
   </section>;
 }

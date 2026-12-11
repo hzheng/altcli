@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useId, useState } from 'react';
 import { FINISH_HOLDING } from '../contracts/projects';
 import type { FinishOutcome, FinishPreview, Project, ProjectWorktree, TaskFinish, WorktreeDiscardPreview, WorktreeRemovalPreview } from '../contracts/projects';
@@ -71,11 +72,14 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
   const kind = holding?.input.outcome === 'discard' ? 'discard' : 'removal';
   const previewGit = () => holding && act(async () => { setTyped('');
     setGitPreview(await api<WorktreeRemovalPreview | WorktreeDiscardPreview>(token, `projects/worktrees/${kind}/preview`, { body: { projectId: project.id, worktreeId: tree.id } })); }, 'Check failed.', true);
-  const continueGit = () => holding && gitPreview && act(async () => {
-    const child = kind === 'discard' ? { discard: { ...gitPreview, confirmBranch: typed, confirm: true } } : { removal: { ...gitPreview, confirm: true } };
-    const result = await api<TaskFinish>(token, 'projects/worktrees/finish/continue', { body: { requestId: holding.requestId, revision: holding.revision, ...child } });
-    setGitPreview(null); await onChanged(result.message);
-  }, 'The Git step failed.', true);
+  const continueGit = () => {
+    if (!holding || !gitPreview) return;
+    return act(async () => {
+      const child = kind === 'discard' ? { discard: { ...gitPreview, confirmBranch: typed, confirm: true } } : { removal: { ...gitPreview, confirm: true } };
+      const result = await api<TaskFinish>(token, 'projects/worktrees/finish/continue', { body: { requestId: holding.requestId, revision: holding.revision, ...child } });
+      setGitPreview(null); await onChanged(result.message);
+    }, 'The Git step failed.', true);
+  };
   /** Reads the server's record of a request whose response was lost; it never resends it. */
   const inspectLost = () => act(async () => {
     const discovery = await api<WorkspaceDiscovery>(token, 'workspaces');
@@ -93,7 +97,7 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
     || (preview.active && !stopActive ? 'Some sessions may have unfinished work or background processes: confirm stopping them anyway.' : '')
     || (outcome === 'close' && !closable.length && !retiring.length ? 'There are no app-launched sessions to close.' : '');
   return <div className="create-worktree finish-branch">
-    <button type="button" className="quiet" aria-label={`Finish ${name}`} aria-describedby={disabled ? noticeId : undefined} onClick={() => void check()}>Finish branch</button>
+    <CommandButton type="button" className="quiet" aria-label={`Finish ${name}`} aria-describedby={disabled ? noticeId : undefined} onClick={() => check()}>Finish branch</CommandButton>
     {preview && <div className="notice" role="region" aria-label={`Finish ${name}`}>
       <p><strong>Finish {preview.branch}</strong>: close the tmux sessions AltCLI launched for <span className="mono">{tilde(preview.worktree.root)}</span>. Sessions you opened yourself are never closed.</p>
       {preview.sessions.length ? <ul className="finish-sessions" aria-label="App-launched sessions">{preview.sessions.map((s) => <li key={s.sessionId}>
@@ -115,30 +119,30 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
       {outcome === 'discard' && <p className="warning-text">Discard deletes the directory, including ignored files, and the branch. You confirm the exact branch name after the sessions close.</p>}
       {preview.active && <label className="readiness"><input type="checkbox" checked={stopActive} disabled={busy} onChange={(e) => setStopActive(e.target.checked)} />Stop these sessions anyway. Work in progress and anything not saved in them is lost, and background processes they started may keep running.</label>}
       {reason && <p className="fine" role="status">{reason}</p>}
-      <button type="button" disabled={busy || !!reason} onClick={() => void confirm()}>{effects ? effects.charAt(0).toUpperCase() + effects.slice(1) : 'Continue without closing sessions'}</button>
+      <CommandButton type="button" disabled={busy || !!reason} onClick={() => confirm()}>{effects ? effects.charAt(0).toUpperCase() + effects.slice(1) : 'Continue without closing sessions'}</CommandButton>
       <button type="button" className="quiet" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
     </div>}
     {holding && <div className="notice" id={`operation-${holding.requestId}`} tabIndex={-1} role="region" aria-label={`Finishing ${name}`}>
       <p><strong>Finish branch · {holding.status.replace('_', ' ')}</strong></p><p>{holding.message}</p>
       {holding.sessions.some((s) => s.status !== 'closed' || s.evidence !== 'clear') && <ul aria-label="Session results">{holding.sessions.map((s) => <li key={s.sessionId}>{s.sessionName}: {s.status}
         {s.evidence === 'survivors' && ` · still running: ${s.survivors.map((p) => `${p.command} ${p.pid}`).join(', ')}`}{s.evidence === 'unknown' && ' · process evidence unavailable'}</li>)}</ul>}
-      {['uncertain', 'attention', 'git_uncertain'].includes(holding.status) && <button type="button" disabled={busy} onClick={() => void reconcile('inspect')}>Inspect again</button>}
+      {['uncertain', 'attention', 'git_uncertain'].includes(holding.status) && <CommandButton type="button" disabled={busy} onClick={() => reconcile('inspect')}>Inspect again</CommandButton>}
       {['uncertain', 'attention'].includes(holding.status) && <details><summary>Record an inspection decision…</summary>
         <p>Use this after checking the host yourself when inspection cannot settle it (for example a background process you decided to leave running). It records your note; it does not certify that everything stopped.</p>
         <label>Inspection note<input value={note} maxLength={1000} disabled={busy} onChange={(e) => setNote(e.target.value)} /></label>
         <label className="readiness"><input type="checkbox" checked={inspected} disabled={busy} onChange={(e) => setInspected(e.target.checked)} />I inspected the host and accept any remaining effects.</label>
-        <button type="button" disabled={busy || !inspected || !note.trim()} onClick={() => void reconcile('decide')}>Record decision and continue</button></details>}
-      {holding.status === 'awaiting_git' && !gitPreview && <div className="pane-buttons"><button type="button" disabled={busy} onClick={() => void previewGit()}>Continue: check {kind === 'discard' ? 'discard' : 'removal'}</button>
-        <button type="button" className="quiet" disabled={busy} onClick={() => void reconcile('abandon')}>Stop here (keep the worktree)</button></div>}
+        <CommandButton type="button" disabled={busy || !inspected || !note.trim()} onClick={() => reconcile('decide')}>Record decision and continue</CommandButton></details>}
+      {holding.status === 'awaiting_git' && !gitPreview && <div className="pane-buttons"><CommandButton type="button" disabled={busy} onClick={() => previewGit()}>Continue: check {kind === 'discard' ? 'discard' : 'removal'}</CommandButton>
+        <CommandButton type="button" className="quiet" disabled={busy} onClick={() => reconcile('abandon')}>Stop here (keep the worktree)</CommandButton></div>}
       {holding.status === 'awaiting_git' && gitPreview && (kind === 'discard' ? <div className="notice error" role="region" aria-label={`Confirm discard of ${name}`}>
         <p>Delete <span className="mono">{tilde(gitPreview.worktree.root)}</span>, including ignored files, and the branch <span className="mono">{gitPreview.branch}</span> at <span className="mono">{short(gitPreview.head)}</span>. Lost: {(gitPreview as WorktreeDiscardPreview).unmergedCommits} commit{(gitPreview as WorktreeDiscardPreview).unmergedCommits === 1 ? '' : 's'} not in <span className="mono">{refName(gitPreview.targetRef)}</span>{(gitPreview as WorktreeDiscardPreview).dirty ? ` and ${(gitPreview as WorktreeDiscardPreview).changeCount} uncommitted changes` : ''}. The journal is archived first. This cannot be undone in the app.</p>
         <label>Type the branch name to confirm<input aria-label="Branch name to discard" value={typed} disabled={busy} placeholder={gitPreview.branch} onChange={(e) => setTyped(e.target.value)} /></label>
-        <button type="button" disabled={busy || typed !== gitPreview.branch} onClick={() => void continueGit()}>Confirm discard</button><button type="button" className="quiet" disabled={busy} onClick={() => setGitPreview(null)}>Cancel</button></div>
+        <CommandButton type="button" disabled={busy || typed !== gitPreview.branch} onClick={() => continueGit()}>Confirm discard</CommandButton><button type="button" className="quiet" disabled={busy} onClick={() => setGitPreview(null)}>Cancel</button></div>
         : <div className="notice" role="region" aria-label={`Confirm removal of ${name}`}>
         <p>{(gitPreview as WorktreeRemovalPreview).integratedBy === 'squash' ? 'Squash integration verified' : 'Merged ancestry verified'} in <span className="mono">{refName(gitPreview.targetRef)}</span>. Remove <span className="mono">{tilde(gitPreview.worktree.root)}</span>, including ignored files; the branch, commits and run history are kept.</p>
-        <button type="button" disabled={busy} onClick={() => void continueGit()}>Confirm removal</button><button type="button" className="quiet" disabled={busy} onClick={() => setGitPreview(null)}>Cancel</button></div>)}
+        <CommandButton type="button" disabled={busy} onClick={() => continueGit()}>Confirm removal</CommandButton><button type="button" className="quiet" disabled={busy} onClick={() => setGitPreview(null)}>Cancel</button></div>)}
     </div>}
-    {lost && <button type="button" disabled={busy} onClick={() => void inspectLost()}>Inspect the Finish branch record</button>}
+    {lost && <CommandButton type="button" disabled={busy} onClick={() => inspectLost()}>Inspect the Finish branch record</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }

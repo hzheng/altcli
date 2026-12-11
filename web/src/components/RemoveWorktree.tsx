@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useId, useState } from 'react';
 import type { Project, ProjectWorktree, WorktreeDiscard, WorktreeDiscardPreview, WorktreeIntegration, WorktreeIntegrationPreview, WorktreeRemoval, WorktreeRemovalPreview, WorktreeRename, WorktreeRenamePreview, WorktreeUpdate, WorktreeUpdateMode, WorktreeUpdatePreview } from '../contracts/projects';
 import { api, HttpError } from '../client/api';
@@ -125,20 +126,20 @@ export function IntegrateWorktree({ project, tree, token, disabled, disabledReas
     finally { setBusy(false); }
   }
   return <div className="create-worktree">
-    <button type="button" className="quiet" aria-label={`Squash ${name} into main`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => void inspect()}>Squash into main</button>
+    <CommandButton type="button" className="quiet" aria-label={`Squash ${name} into main`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => inspect()}>Squash into main</CommandButton>
     {reason && <p className="fine" id={`${controlId}-reason`} role="status" tabIndex={-1}>{reason}</p>}
     {choosing && <div className="notice">
       <label>Squash through commit<input aria-label="Squash through commit" placeholder="Leave empty for HEAD, or paste a SHA" list={`${controlId}-commits`} value={through} disabled={busy || unknown}
         onChange={(event) => { setThrough(event.target.value); setPreview(null); setError(''); }} /></label>
       <datalist id={`${controlId}-commits`}>{commits.map((commit) => <option key={commit.sha} value={commit.sha}>{commit.subject}</option>)}</datalist>
       <p className="fine">Leave empty for all remaining commits. A SHA includes that commit and stops this batch there. Each batch creates one commit on main; later batches resume after the last integrated commit.</p>
-      <button type="button" disabled={blocked || !!blockedReason} onClick={() => void inspect()}>Preview batch</button>
+      <CommandButton type="button" disabled={blocked || !!blockedReason} onClick={() => inspect()}>Preview batch</CommandButton>
       {!preview && <button type="button" className="quiet" disabled={busy || unknown} onClick={cancel}>Cancel</button>}
       {activity && <div role="group" aria-label="Squash despite activity">
         <Acknowledgement label="Squash anyway" checked={activity.accepted} disabled={busy || unknown} onChange={(accepted) => setActivity({ ...activity, accepted })}
           lines={[activity.message, 'Agents or processes in the integration checkout or this task worktree may still be working. The squash stages and commits in the integration checkout under them: a concurrent edit there can end up in the commit, be left uncommitted, or make the squash fail.']}>
           <strong>Squash anyway.</strong> I checked the terminals and accept that work may still be running.</Acknowledgement>
-        <button type="button" disabled={blocked || !!blockedReason || !activity.accepted} onClick={() => void inspect(true)}>Preview batch anyway</button></div>}
+        <CommandButton type="button" disabled={blocked || !!blockedReason || !activity.accepted} onClick={() => inspect(true)}>Preview batch anyway</CommandButton></div>}
     </div>}
     {preview && <div className="notice" role="region" aria-label={`Squash ${name}`}>
       {squashOverride.node}
@@ -151,10 +152,10 @@ export function IntegrateWorktree({ project, tree, token, disabled, disabledReas
       <label>Commit message<textarea aria-label="Squash commit message" value={message} disabled={busy || unknown} rows={6} onChange={(e) => setMessage(e.target.value)} /></label>
       <p className="fine" aria-live="polite">{messageBytes.toLocaleString()} of {MAX_MESSAGE_JSON_BYTES.toLocaleString()} bytes (JSON-encoded, as sent){messageBytes > MAX_MESSAGE_JSON_BYTES ? ' — shorten the message to confirm.' : ''}</p>
       {!current && <p>The worktree changed. Cancel and check again.</p>}
-      <button type="button" aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => void integrate()}>Confirm squash</button>
+      <CommandButton type="button" aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => integrate()}>Confirm squash</CommandButton>
       <button type="button" className="quiet" disabled={busy || unknown} onClick={cancel}>Cancel</button>
     </div>}
-    {unknown && <button type="button" disabled={busy} onClick={() => void inspectUnknown()}>Inspect this squash result</button>}
+    {unknown && <CommandButton type="button" disabled={busy} onClick={() => inspectUnknown()}>Inspect this squash result</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
@@ -225,8 +226,8 @@ export function AlignWorktree({ project, tree, token, disabled, disabledReason, 
   const target = preview ? refName(preview.targetRef) : 'main'; const lost = preview?.lost;
   return <div className="create-worktree">
     {(['update', 'rebase', 'reset'] as const).map((option) =>
-      <button key={option} type="button" className={`quiet${option === 'reset' ? ' danger' : ''}`} aria-label={ALIGN[option].aria(name)} title={ALIGN[option].about}
-        aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => void inspect(option)}>{ALIGN[option].label.replace('…', '')}</button>)}
+      <CommandButton key={option} type="button" className={`quiet${option === 'reset' ? ' danger' : ''}`} aria-label={ALIGN[option].aria(name)} title={ALIGN[option].about}
+        aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => inspect(option)}>{ALIGN[option].label.replace('…', '')}</CommandButton>)}
     {reason && <p className="fine" id={`${controlId}-reason`} role="status" tabIndex={-1}>{reason}</p>}
     {preview && <div className="notice" role="region" aria-label={ALIGN[preview.mode].region(name)}>
       <p><strong>{alignSummary(preview)}</strong></p>
@@ -249,10 +250,10 @@ export function AlignWorktree({ project, tree, token, disabled, disabledReason, 
       <p>Give agents fresh instructions for the new baseline afterwards.</p>
       <p className="mono commands">{preview.commands.join('\n')}</p>
       {!current && <p>The view or worktree changed. Cancel and check again.</p>}
-      <button type="button" aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => void align()}>Confirm {preview.mode}</button>
+      <CommandButton type="button" activityLabel={ALIGN[preview.mode].aria(name)} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => align()}>Confirm {preview.mode}</CommandButton>
       <button type="button" className="quiet" disabled={busy || unknown} onClick={cancel}>Cancel</button>
     </div>}
-    {unknown && <button type="button" disabled={busy} onClick={() => void inspectUnknown()}>Inspect this {mode} result</button>}
+    {unknown && <CommandButton type="button" disabled={busy} onClick={() => inspectUnknown()}>Inspect this {mode} result</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
@@ -312,7 +313,7 @@ export function RenameBranch({ project, tree, token, disabled, disabledReason, n
     {reason && <p className="fine" id={`${controlId}-reason`} role="status" tabIndex={-1}>{reason}</p>}
     {editing && <div className="notice">
       <label>New branch name<input aria-label="New branch name" value={newBranch} maxLength={150} disabled={busy || unknown} onChange={(event) => { setNewBranch(event.target.value); setPreview(null); setError(''); }} /></label>
-      <button type="button" disabled={blocked || !!blockedReason || !newBranch.trim() || newBranch.trim() === tree.branch} onClick={() => void inspect()}>Preview rename</button>
+      <CommandButton type="button" disabled={blocked || !!blockedReason || !newBranch.trim() || newBranch.trim() === tree.branch} onClick={() => inspect()}>Preview rename</CommandButton>
       {!preview && <button type="button" className="quiet" disabled={busy || unknown} onClick={cancel}>Cancel</button>}
     </div>}
     {preview && <div className="notice" role="region" aria-label={`Rename ${name}`}>
@@ -321,10 +322,10 @@ export function RenameBranch({ project, tree, token, disabled, disabledReason, n
       <p>Make sure agents are not running Git commands in this branch directory. Running agents are not stopped and may still refer to the old branch name. Confirm if you accept this, then tell them the new name.</p>
       <p className="mono commands">{preview.commands.join('\n')}</p>
       {!current && <p>The worktree changed. Cancel and check again.</p>}
-      <button type="button" aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => void rename()}>Confirm rename</button>
+      <CommandButton type="button" aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} disabled={blocked || !!reason} onClick={() => rename()}>Confirm rename</CommandButton>
       <button type="button" className="quiet" disabled={busy || unknown} onClick={cancel}>Cancel</button>
     </div>}
-    {unknown && <button type="button" disabled={busy} onClick={() => void inspectUnknown()}>Inspect this rename result</button>}
+    {unknown && <CommandButton type="button" disabled={busy} onClick={() => inspectUnknown()}>Inspect this rename result</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
@@ -370,17 +371,17 @@ export function RemoveWorktree({ project, tree, token, disabled, disabledReason,
     finally { setBusy(false); }
   }
   return <div className="create-worktree">
-    <button type="button" className="quiet" aria-label={`Check removal of ${name}`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => void inspect()}>Check removal</button>
+    <CommandButton type="button" className="quiet" aria-label={`Check removal of ${name}`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => inspect()}>Check removal</CommandButton>
     {reason && <p className="fine" id={`${controlId}-reason`} role="status" tabIndex={-1}>{reason}</p>}
     {preview && <div className="notice" role="region" aria-label={`Remove ${name}`}>
       <p>{preview.integratedBy === 'squash' ? 'Squash integration verified' : 'Merged ancestry verified'} in <span className="mono">{refName(preview.targetRef)}</span> at <span className="mono">{short(preview.integratedCommit)}</span>.</p>
       <p>Remove directory <span className="mono">{tilde(preview.worktree.root)}</span> at <span className="mono">{short(preview.head)}</span>? The branch, commits and run history will be kept. This cannot be undone in the app.</p>
       <p>Any ignored files in this directory, including local environment files, dependencies and build output, will also be deleted. Save anything you want to keep before confirming.</p>
       {!current && <p>The worktree changed. Cancel and check again.</p>}
-      <button type="button" disabled={disabled || busy || held || unknown || !current} onClick={() => void remove()}>Confirm removal</button>
+      <CommandButton type="button" disabled={disabled || busy || held || unknown || !current} onClick={() => remove()}>Confirm removal</CommandButton>
       <button type="button" className="quiet" disabled={busy || unknown} onClick={() => setPreview(null)}>Cancel</button>
     </div>}
-    {unknown && <button type="button" disabled={busy} onClick={() => void inspectUnknown()}>Inspect this removal response</button>}
+    {unknown && <CommandButton type="button" disabled={busy} onClick={() => inspectUnknown()}>Inspect this removal response</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
@@ -428,17 +429,17 @@ export function DiscardWorktree({ project, tree, token, disabled, disabledReason
     finally { setBusy(false); }
   }
   return <div className="create-worktree">
-    <button type="button" className="quiet danger" aria-label={`Discard ${name}`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => void inspect()}>Discard</button>
+    <CommandButton type="button" className="quiet danger" aria-label={`Discard ${name}`} aria-describedby={describedBy(noticeId, reason && `${controlId}-reason`)} onClick={() => inspect()}>Discard</CommandButton>
     {reason && <p className="fine" id={`${controlId}-reason`} role="status" tabIndex={-1}>{reason}</p>}
     {preview && <div className="notice error" role="region" aria-label={`Discard ${name}`}>
       <p><strong>Discard {preview.branch}?</strong> This deletes the directory <span className="mono">{tilde(preview.worktree.root)}</span>, including ignored files, and deletes the branch <span className="mono">{preview.branch}</span> at <span className="mono">{short(preview.head)}</span>. It does not check that anything was integrated.</p>
       <p>Lost: {preview.unmergedCommits} commit{preview.unmergedCommits === 1 ? '' : 's'} not in <span className="mono">{refName(preview.targetRef)}</span>{preview.dirty ? ` and ${preview.changeCount} uncommitted change${preview.changeCount === 1 ? '' : 's'}` : ''}. The handoff journal is archived first and run history is kept. This cannot be undone in the app.</p>
       <label>Type the branch name to confirm<input aria-label="Branch name to discard" value={typed} disabled={busy || unknown} placeholder={preview.branch} onChange={(e) => setTyped(e.target.value)} /></label>
       {!current && <p>The worktree changed. Cancel and check again.</p>}
-      <button type="button" disabled={disabled || busy || held || unknown || !current || typed !== preview.branch} onClick={() => void discard()}>Confirm discard</button>
+      <CommandButton type="button" disabled={disabled || busy || held || unknown || !current || typed !== preview.branch} onClick={() => discard()}>Confirm discard</CommandButton>
       <button type="button" className="quiet" disabled={busy || unknown} onClick={() => setPreview(null)}>Cancel</button>
     </div>}
-    {unknown && <button type="button" disabled={busy} onClick={() => void inspectUnknown()}>Inspect this discard response</button>}
+    {unknown && <CommandButton type="button" disabled={busy} onClick={() => inspectUnknown()}>Inspect this discard response</CommandButton>}
     {error && <p className="notice error" role="alert">{error}</p>}
   </div>;
 }
@@ -463,11 +464,11 @@ export function LifecycleResults({ project, tree, token, onChanged, viewEpoch }:
   const squashes = pending(project.integrations).filter((op) => tree ? op.input.worktree.root === tree.path : !project.worktrees.some((t) => t.path === op.input.worktree.root))
     .map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Squash integration {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {tilde(op.input.target.root)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void send('projects/worktrees/integration/reconcile', { requestId: op.input.requestId })}>Inspect squash result</button>
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/integration/reconcile', { requestId: op.input.requestId })}>Inspect squash result</CommandButton>
       {op.status === 'uncertain' && clearing !== op.input.requestId && <button type="button" className="quiet" disabled={busy} onClick={() => setClearing(op.input.requestId)}>Clear hold…</button>}
       {op.status === 'uncertain' && clearing === op.input.requestId && <div role="group" aria-label={`Clear the ${op.input.branch} squash hold`}>
         <p>Clearing records your decision. AltCLI does not check agents or uncommitted changes, changes no Git state and retries nothing. If the previewed squash commit is on {refName(op.input.targetRef)}, the squash is recorded as integrated; otherwise the hold is released as failed, and Check removal or a new squash preview judges the history on its own evidence.</p>
-        <button type="button" className="danger" disabled={busy} onClick={() => void send('projects/worktrees/integration/release', { requestId: op.input.requestId, confirm: true }).then(() => setClearing(null))}>Clear hold</button>
+        <CommandButton type="button" className="danger" disabled={busy} onClick={() => send('projects/worktrees/integration/release', { requestId: op.input.requestId, confirm: true }).then(() => setClearing(null))}>Clear hold</CommandButton>
         <button type="button" className="quiet" disabled={busy} onClick={() => setClearing(null)}>Keep hold</button></div>}
     </div>);
   const failure = error && <p className="notice error" role="alert">{error}</p>;
@@ -480,21 +481,21 @@ export function LifecycleResults({ project, tree, token, onChanged, viewEpoch }:
           head: op.preview.git.head, main: false, error: null }} />)}
     {pending(project.removals).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree removal {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.worktree.root)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void send('projects/worktrees/removal/reconcile', { requestId: op.input.requestId })}>Inspect removal result</button>
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/removal/reconcile', { requestId: op.input.requestId })}>Inspect removal result</CommandButton>
     </div>)}
     {squashes}
     {pending(project.updates).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree {op.input.mode ?? 'update'} {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {refName(op.input.targetRef)} in {tilde(op.input.worktree.root)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void send('projects/worktrees/update/reconcile', { requestId: op.input.requestId })}>Inspect {op.input.mode ?? 'update'} result</button>
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/update/reconcile', { requestId: op.input.requestId })}>Inspect {op.input.mode ?? 'update'} result</CommandButton>
     </div>)}
     {pending(project.renames).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Branch rename {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {op.input.newBranch} in {tilde(op.input.worktree.root)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void send('projects/worktrees/rename/reconcile', { requestId: op.input.requestId })}>Inspect rename result</button>
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/rename/reconcile', { requestId: op.input.requestId })}>Inspect rename result</CommandButton>
     </div>)}
     {pending(project.discards).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree discard {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.worktree.root)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void send('projects/worktrees/discard/reconcile', { requestId: op.input.requestId })}>Inspect discard result</button>
-      {op.status === 'uncertain' && op.branchRemains && <button type="button" className="danger" disabled={busy} onClick={() => void send('projects/worktrees/discard/finish', { requestId: op.input.requestId, confirm: true })}>Delete branch {op.input.branch} and finish discard</button>}
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/discard/reconcile', { requestId: op.input.requestId })}>Inspect discard result</CommandButton>
+      {op.status === 'uncertain' && op.branchRemains && <CommandButton type="button" className="danger" disabled={busy} onClick={() => send('projects/worktrees/discard/finish', { requestId: op.input.requestId, confirm: true })}>Delete branch {op.input.branch} and finish discard</CommandButton>}
     </div>)}
     {failure}
   </>;

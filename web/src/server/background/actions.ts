@@ -248,5 +248,6 @@ export class BackgroundActions {
   }
   cancel() { for (const { abort } of this.running.values()) abort.abort(); }
   async shutdown() { this.closing = true; this.cancel(); await this.drain(); }
+  get executing() { return this.running.size > 0; }
   async drain() { await Promise.all([...this.running.values()].map(r => r.promise)); }
 }

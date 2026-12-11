@@ -2643,6 +2643,13 @@ components:
           items:
             $ref: '#/components/schemas/TurnEvent'
           description: Latest turn-complete event per registered session, plus the latest unmatched one.
+        backgroundActivity:
+          type: object
+          description: Work currently executing in the Background assistant.
+          required: [diagnosis, executing]
+          properties:
+            diagnosis: { type: [string, 'null'], enum: [queued, active, uncertain, null] }
+            executing: { type: boolean }
         attention: {"$ref":"#/components/schemas/AttentionFeed","description":"Host-wide attention items, independent of the selected checkout."}
         serverTime:
           type: string

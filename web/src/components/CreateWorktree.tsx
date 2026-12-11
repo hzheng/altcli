@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, CommandForm } from './CommandActivity';
 import { useEffect, useState } from 'react';
 import type { Project, WorktreeCreation, WorktreePreview } from '../contracts/projects';
 import { api, HttpError } from '../client/api';
@@ -60,7 +61,7 @@ export function CreateWorktree({ project, token, disabled, onChanged, onLaunch, 
   const unresolved = project.creations.filter((op) => ['applying', 'uncertain'].includes(op.status));
   return <div className="create-worktree">
     {!open && <button type="button" className="quiet" disabled={blocked || !sources.length} onClick={() => setOpen(true)}><span aria-hidden="true">🌱 </span>Create task worktree</button>}
-    {open && <form className="worktree-form" aria-label="Create task worktree" onSubmit={(event) => { event.preventDefault(); void inspect(); }}>
+    {open && <CommandForm activityLabel="Preview worktree" className="worktree-form" aria-label="Create task worktree" onSubmit={() => inspect()}>
       <h3>Create task worktree</h3>
       <label>Starting checkout<select aria-label="Starting checkout" value={sourceId} disabled={blocked} onChange={(event) => { setSourceId(event.target.value); invalidate(); }}>
         {sources.map((w) => <option key={w.id} value={w.id}>{w.branch ?? 'detached HEAD'} · {tilde(w.path)}</option>)}
@@ -72,15 +73,15 @@ export function CreateWorktree({ project, token, disabled, onChanged, onLaunch, 
         <p>Branch <span className="mono">{preview.branch}</span><br />Starting commit <span className="mono">{preview.sourceHead}</span><br />Destination <span className="mono">{preview.path}</span></p>
         {!currentPreview && <p>The starting checkout changed. Preview again before confirming.</p>}
         <label className="readiness"><input type="checkbox" aria-label="Confirm worktree creation" checked={confirmed && !!currentPreview} disabled={blocked || !currentPreview} onChange={(event) => setConfirmed(event.target.checked)} />I confirm this new branch, starting commit and destination. No existing checkout will be switched.</label>
-        <button type="button" className="primary" disabled={blocked || !currentPreview || !confirmed} onClick={() => void create()}>Create confirmed worktree</button>
+        <CommandButton type="button" className="primary" disabled={blocked || !currentPreview || !confirmed} onClick={() => create()}>Create confirmed worktree</CommandButton>
       </div>}
-    </form>}
+    </CommandForm>}
     {unresolved.map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree creation {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.path)}</p>
-      <button type="button" disabled={busy || op.status === 'applying'} onClick={() => void reconcile(op.input.requestId)}>Inspect creation result</button>
+      <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => reconcile(op.input.requestId)}>Inspect creation result</CommandButton>
     </div>)}
     {uncertain && !unresolved.some((op) => op.input.requestId === uncertain) && <div className="notice">Creation {uncertain} needs inspection.
-      <button type="button" disabled={busy} onClick={() => void reconcile(uncertain)}>Inspect creation result</button></div>}
+      <CommandButton type="button" disabled={busy} onClick={() => reconcile(uncertain)}>Inspect creation result</CommandButton></div>}
     {onLaunch && readyPath && project.worktrees.some(tree => tree.path === readyPath && tree.identity && !tree.error) && <button type="button" disabled={disabled} onClick={() => onLaunch(readyPath)}>Launch agents here</button>}
     {error && <p role="alert" className="notice error">{error}</p>}
   </div>;

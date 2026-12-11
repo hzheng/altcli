@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useState } from 'react';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
@@ -49,33 +50,33 @@ function DirectoryRoster({ agents, manualSessions, token, enabled, disabled, ter
     {!!external.length && <section aria-label="External agents"><h3>External agents</h3>
       <ul className="directory-agent-list">{external.map(a =>
         <li key={a.identity.paneId} className="directory-agent-row">{label(a)}
-          <button type="button" className="quiet" title={`Add ${a.location} to AltCLI`} disabled={locked || !enabled || !a.cliPid || !!a.reason}
-          onClick={() => void act(async () => {
+          <CommandButton type="button" className="quiet" title={`Add ${a.location} to AltCLI`} disabled={locked || !enabled || !a.cliPid || !!a.reason}
+          onClick={() => act(async () => {
             setPreview(null);
             const scope = a.projectId && a.worktreeId ? { projectId: a.projectId, worktreeId: a.worktreeId } : { directory: a.directory };
             setPreview(await api<PaneAdoptionPreview>(token, 'pane-adoptions/preview', { body: { ...scope, identity: a.identity, cliPid: a.cliPid } }));
-          })}>Add agent…</button></li>)}</ul>
+          })}>Add agent…</CommandButton></li>)}</ul>
       {pending && <div className="confirm"><h3>Add {pending.sessionName} to AltCLI?</h3>
         <p>{pending.provider === 'codex' ? 'Codex' : 'Claude'} · {pending.identity.paneId} · PID {pending.cliPid} · <span className="mono">{tilde(pending.checkout)}</span></p>
         {pending.conversationId && <p>Conversation <code>{pending.conversationId}</code></p>}
         <p>{pending.projectId ? 'Confirm to add this agent to its checkout and record the repository.' : 'Confirm to manage the running agent in this directory.'}
           {' '}{pending.recoveryReady ? 'Recovery ready with ' + pending.recoveryProfile?.label + '.' : 'Management applies to this live instance. Automatic recovery is unavailable.'}</p>
-        <button type="button" disabled={locked || !enabled} onClick={() => void act(async () => {
+        <CommandButton type="button" activityLabel={`Adding ${pending.sessionName}`} disabled={locked || !enabled} onClick={() => act(async () => {
           await api(token, 'pane-adoptions', { body: { requestId: pending.requestId, digest: pending.digest, confirm: true } });
           setPreview(null); await onChanged('Added ' + pending.sessionName + ' to AltCLI.');
-        })}>Add agent</button> <button type="button" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
+        })}>Add agent</CommandButton> <button type="button" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>
       </div>}
     </section>}
     {!!managed.length && <section aria-label="Managed directory agents"><h3>Managed directory agents</h3>
       <ul className="directory-agent-list">{managed.map(a => <li key={a.managementId}><div className="directory-agent-row">{label(a)}
-        <button type="button" className="quiet" disabled={locked || !a.cliPid}
-        onClick={() => void act(() => capture(a.managementId!))}>View pane</button> <button type="button" className="quiet" disabled={locked || !enabled}
+        <CommandButton type="button" className="quiet" disabled={locked || !a.cliPid}
+        onClick={() => act(() => capture(a.managementId!))}>View pane</CommandButton> <button type="button" className="quiet" disabled={locked || !enabled}
         onClick={() => setRelease(a.managementId!)}>Stop managing…</button></div>
         {release === a.managementId && <div className="confirm"><p>Stop managing {a.location}? The tmux pane stays open.</p>
-          <button type="button" disabled={locked || !enabled} onClick={() => void act(async () => {
+          <CommandButton type="button" disabled={locked || !enabled} onClick={() => act(async () => {
             await api(token, 'pane-adoptions/' + encodeURIComponent(a.managementId!), { method: 'DELETE', body: { confirm: true } });
             setRelease(null); if (view?.id === a.managementId) setView(null); await onChanged('Stopped managing ' + a.location + '.');
-          })}>Confirm stop managing</button> <button type="button" onClick={() => setRelease(null)}>Cancel</button></div>}</li>)}</ul>
+          })}>Confirm stop managing</CommandButton> <button type="button" onClick={() => setRelease(null)}>Cancel</button></div>}</li>)}</ul>
       {selected && view && <><button type="button" onClick={() => setView(null)}>Close view</button>
         {terminalEnabled ? <NativeTerminal key={view.id} token={token} target={{ launchId: view.id }} clientInstanceId={clientInstanceId}
           label={selected.location} fallback={<pre>{view.text}</pre>} held={!!holds.length} holder={holds.length && !holds.some(h => h.live) ? 'unresolved' : null} inputEnabled={enabled}

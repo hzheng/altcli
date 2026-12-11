@@ -238,6 +238,25 @@ test('Background explanation is plain text and disappears on semantic supersessi
   await expect(page.getByText('Synthetic uncertainty', { exact: true })).toBeVisible();
 });
 
+test('queued Background diagnoses stay visible through execution and uncertainty', async ({ page }) => {
+  let diagnosis: NonNullable<WorkflowState['backgroundActivity']>['diagnosis'] = 'queued';
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), backgroundActivity: { diagnosis, executing: false } } });
+  });
+  await unlock(page);
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  await expect(activity).toContainText('Background diagnosis queued');
+  diagnosis = 'active';
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects' }).click();
+  await expect(activity).toContainText('Background diagnosis in progress');
+  diagnosis = 'uncertain';
+  await expect(activity).toContainText('Background diagnosis needs inspection');
+  await expect(activity).not.toContainText('in progress');
+  diagnosis = null;
+  await expect(activity).not.toContainText('Background diagnosis');
+});
+
 test('Background Log requires exact confirmation, renders requests as text, and navigation never approves', async ({ page }) => {
   const now = new Date().toISOString(), id = crypto.randomUUID();
   const action = { id, requestKey: 'fixture', digest: 'exact-request', attemptId: 'job', instanceId: 'instance', enablement: 1, itemId: 'issue', itemRevision: 1, sourceVersion: 1, policyRevision: 0,
@@ -245,11 +264,16 @@ test('Background Log requires exact confirmation, renders requests as text, and 
     status: 'pending', createdAt: now, expiresAt: new Date(Date.now() + 1800000).toISOString(), updatedAt: now, authorization: null, pid: null, result: null, message: 'Waiting for confirmation.' };
   const view = { permissions: { revision: 0, app: 'ask', command: 'ask', risk: 'ask' }, actions: [action], entries: [] as unknown[], next: null };
   const posts: unknown[] = [];
+  let executing = false;
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), backgroundActivity: { diagnosis: null, executing } } });
+  });
   await page.route('**/api/v1/background/actions', async route => {
     if (route.request().method() === 'GET') { await route.fulfill({ json: view }); return; }
     const body = route.request().postDataJSON(); posts.push(body);
     expect(body).toEqual({ action: 'approve', id, digest: 'exact-request', confirm: true });
-    view.actions = []; view.entries = [{ id: 1, at: now, actor: 'owner', kind: 'running', actionId: id, attemptId: 'job', message: 'You approved this exact action.', detail: { operation: action.operation } }];
+    executing = true; view.actions = []; view.entries = [{ id: 1, at: now, actor: 'owner', kind: 'running', actionId: id, attemptId: 'job', message: 'You approved this exact action.', detail: { operation: action.operation } }];
     await route.fulfill({ json: { ...action, status: 'running' } });
   });
   await unlock(page); await openAgents(page, 'Background assistant', 'Log');
@@ -263,6 +287,11 @@ test('Background Log requires exact confirmation, renders requests as text, and 
   await log.getByRole('button', { name: 'Approve and run' }).click();
   await expect(log).toContainText('You approved this exact action.'); expect(posts).toHaveLength(1);
   await expect(log.getByRole('button', { name: 'Approve and run' })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects' }).click();
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  await expect(activity).toContainText('Background action in progress');
+  executing = false;
+  await expect(activity).not.toContainText('Background action in progress');
 });
 
 test('Background permissions need an explicit save and acknowledgement; another client invalidates the draft', async ({ page }) => {

@@ -60,6 +60,28 @@ test.beforeEach(async ({ request }) => {
   expect((await request.patch('/api/v1/sessions/claude', { headers, data: { label: 'Claude Code', expectedLabel: 'Claude', expectedRegistrationId: session.registrationId } })).ok()).toBe(true);
 });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
+test('command activity follows a Stage relay from click through delivery to completion across tabs', async ({ page, request }) => {
+  await unlock(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/commands', async route => { await gate; await route.continue(); });
+  const activity = page.getByRole('status', { name: 'Command activity', exact: true });
+  const start = page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true });
+  await (await readiness(page, 'Ready to send')).check();
+  try {
+    await start.click();
+    await expect(start).toHaveAttribute('aria-busy', 'true');
+    await expect(activity).toContainText('Stage-relay review by Codex');
+    await openTab(page, 'Settings');
+    await expect(activity).toBeInViewport();
+  } finally { release(); }
+  await expect(activity).toContainText('Stage relay in progress');
+  await expect(activity).not.toContainText('Stage-relay review by Codex');
+  const run = (await state(request)).runs.find(r => r.status === 'running' && r.repository === '/demo/project')!;
+  await complete(request, run.currentCommandId, 'accept_without_improvement');
+  await expect(activity).not.toContainText('Stage relay');
+});
+
 test('agent shortcuts reveal the matching Projects row and open the matching Console pane across checkouts', async ({ page }, info) => {
   await unlock(page, TOKEN, false);
   const writes: string[] = [];
@@ -395,9 +417,11 @@ test(`unknown activity can be marked ready in one click from the ${entry}`, asyn
       detail: recovered ? 'Ready confirmed by you after inspecting the terminal.' : 'No current lifecycle evidence.' }));
     displayed = body; await route.fulfill({ response, json: body });
   });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/v1/activities/reset', async (route) => {
     expect(route.request().postDataJSON()).toEqual({ agentId: 'claude', registrationId: displayed.sessions.find((s) => s.id === 'claude')!.registrationId, expectedUpdatedAt: null, confirmReady: true });
-    resets++; recovered = true;
+    resets++; await gate; recovered = true;
     await route.fulfill({ json: { agentId: 'claude', state: 'ready', updatedAt: '2026-09-20T12:00:00.000Z', detail: 'Ready confirmed by you.' } });
   });
   const before = await state(request);
@@ -426,7 +450,11 @@ test(`unknown activity can be marked ready in one click from the ${entry}`, asyn
     await expect(reset).toHaveAccessibleName('Mark Claude Code ready');
   }
   await expect(reset).toBeEnabled(); await expect(reset).toHaveAttribute('title', /empty prompt with no background writers/); expect(resets).toBe(0);
-  await reset.click();
+  try {
+    await reset.click();
+    await expect(reset).toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByRole('status', { name: 'Command activity' })).toContainText('Mark Claude Code ready');
+  } finally { release(); }
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Status reset to Ready');
   await expect(word).toHaveText('ready');
   if (entry === 'pane') await expect(row).toBeHidden();

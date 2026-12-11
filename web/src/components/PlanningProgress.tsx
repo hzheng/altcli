@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useState } from 'react';
 import type { RelayRun } from '../contracts/workflow';
 import type { WorkspaceGit } from '../contracts/implementation';
@@ -6,7 +7,7 @@ import { api } from '../client/api';
 import { useTildify } from '../client/home';
 
 export function PlanningProgress({ token, run, disabled, refresh, onMessage, onStop, git, viewEpoch = 0 }: {
-  token: string; run: RelayRun; disabled: boolean; refresh: () => Promise<void>; onMessage: (text: string) => void; onStop: () => void;
+  token: string; run: RelayRun; disabled: boolean; refresh: () => Promise<void>; onMessage: (text: string) => void; onStop: () => Promise<void> | void;
   /** The workspace's current Git reading, used only while it still matches the planning baseline. */
   git?: WorkspaceGit;
   /** Increases whenever the view changes; a confirmation given in an earlier view never counts again. */
@@ -75,8 +76,8 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
         <label>Requested changes<textarea aria-label="Requested plan changes" rows={3} maxLength={1900} value={changes} disabled={disabled || busy} onChange={(e) => setChanges(e.target.value)} /></label>
       </details>
       <label className="readiness"><input type="checkbox" aria-label="Ready for plan decision" checked={ready} disabled={disabled || busy} onChange={(e) => setConfirmed(e.target.checked ? key : '')} />I reviewed this exact captured version and checked every planner and other checkout writer is settled. The branch choice is separately authorized.</label>
-      <div className="register-actions"><button className="primary" disabled={disabled || busy || !ready || !branchValid || (!agreed && !override.trim())} onClick={() => void decide('approve')}>{!agreed ? 'Override & implement' : plan.request.requireApproval ? 'Approve & implement' : 'Continue to Implementation'}</button>
-        <button disabled={disabled || busy || !ready || !changes.trim()} onClick={() => void decide('changes')}>Request changes</button><button disabled={disabled || busy} onClick={onStop}>Stop planning</button></div>
+      <div className="register-actions"><CommandButton className="primary" disabled={disabled || busy || !ready || !branchValid || (!agreed && !override.trim())} onClick={() => decide('approve')}>{!agreed ? 'Override & implement' : plan.request.requireApproval ? 'Approve & implement' : 'Continue to Implementation'}</CommandButton>
+        <CommandButton disabled={disabled || busy || !ready || !changes.trim()} onClick={() => decide('changes')}>Request changes</CommandButton><CommandButton disabled={disabled || busy} onClick={onStop}>Stop planning</CommandButton></div>
       {refusal && <p className="notice error" role="alert">{refusal}</p>}
     </div>}
     <details><summary>Captured initial drafts</summary><p className="fine">Do not share peer drafts with an unfinished planner. Independence is cooperative, not filesystem isolation.</p>

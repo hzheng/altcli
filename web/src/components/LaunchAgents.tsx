@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { SessionRegistration } from '../contracts/api';
 import type { AgentRecovery, FileReadDiagnostic, LaunchBatch, LaunchInstance, LaunchPreview, LaunchProfile, LaunchSessionRename } from '../contracts/launches';
@@ -136,7 +137,7 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
       const removedName=removedSessionName(item);
       const inspection=inspections[item.id];
       if(removedName)return <div className="launch-card" key={item.id} id={`launch-card-${item.id}`} tabIndex={-1} role="group" aria-label={`Launch ${removedName}`}><strong>{removedName} · session removed</strong><p>A fresh agent can use this name.</p>
-        <button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>void previewRecreation(item)}>Recreate {removedName}…</button>
+        <CommandButton type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>previewRecreation(item)}>Recreate {removedName}…</CommandButton>
         {inspection&&<p role={inspection.state==='error'?'alert':'status'}>{inspection.message}</p>}{history}</div>;
       const resumeCheck=target.id===item.id?undefined:inspections[target.id];
       const pending=record?.pendingLaunchId===item.id;
@@ -153,34 +154,34 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
         <p>Last verified name {record.sessionName} ({record.nameSource}, {new Date(record.nameAt).toLocaleString()}). {record.lastActivity&&`Last observed ${record.lastActivity.state} at ${new Date(record.lastActivity.at).toLocaleString()}.`}
           {record.lastExit&&` Exit status ${record.lastExit.status??'unknown'}, signal ${record.lastExit.signal??'unknown'}${record.lastExit.at?' at '+new Date(record.lastExit.at).toLocaleString():''}.`}</p>
         {record.conversationId&&<p>{!isStopped&&!isMissing&&record.conversation==='verified'?'Current conversation':'Last observed conversation'} {record.conversationId.slice(0,8)}…{!isStopped&&!isMissing&&` · ${record.conversation}`}</p>}
-        {(record.intent==='running'&&!record.pendingLaunchId&&isMissing||resumableAfterStop(target,record))&&record.history.map(h=><button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} key={h.id} onClick={()=>void previewRecreation(target,h.id)}>
-          Resume saved conversation {h.id.slice(0,8)}… · {new Date(h.at).toLocaleString()}</button>)}
-        {pending&&record.status==='conversation-mismatch'&&<button type="button" disabled={!enabled||busy} onClick={()=>void act(async()=>{
+        {(record.intent==='running'&&!record.pendingLaunchId&&isMissing||resumableAfterStop(target,record))&&record.history.map(h=><CommandButton type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} key={h.id} onClick={()=>previewRecreation(target,h.id)}>
+          Resume saved conversation {h.id.slice(0,8)}… · {new Date(h.at).toLocaleString()}</CommandButton>)}
+        {pending&&record.status==='conversation-mismatch'&&<CommandButton type="button" disabled={!enabled||busy} onClick={()=>act(async()=>{
           await decide(()=>api(token,`recovery/${record.agentId}/adopt`,{body:{confirm:true,expectedDigest:record.stateDigest,conversationId:record.conversationId}}));await refresh();
-        })}>Adopt observed conversation {record.conversationId?.slice(0,8)}</button>}
+        })}>Adopt observed conversation {record.conversationId?.slice(0,8)}</CommandButton>}
       </div>}
       {label!==tmuxName&&<div className="row-tools"><span className="fine">tmux session: {tmuxName}</span>
-        {agent && !item.adopted && !item.cleanup && (isTmuxAgentName(label) ? <button type="button" className="quiet" disabled={!agent.eligible || !inputEnabled || busy || outerBusy}
-          onClick={() => void act(async () => {
+        {agent && !item.adopted && !item.cleanup && (isTmuxAgentName(label) ? <CommandButton type="button" className="quiet" disabled={!agent.eligible || !inputEnabled || busy || outerBusy}
+          onClick={() => act(async () => {
             const body: LaunchSessionRename = { expectedSessionName: tmuxName, label };
             await api<LaunchInstance>(token, `launches/${item.id}/rename`, { body });
             await refresh();
             await onChanged(`Renamed tmux session “${tmuxName}” to “${label}”.`);
-          })}>Rename tmux to {label}</button> : <span className="fine">{TMUX_AGENT_NAME_HINT}</span>)}
+          })}>Rename tmux to {label}</CommandButton> : <span className="fine">{TMUX_AGENT_NAME_HINT}</span>)}
       </div>}{(!(isMissing||isStopped)||item.status!=='running')&&<p>{tilde(item.message)}</p>}<div className="row-tools launch-actions">
-      <button type="button" disabled={busy} onClick={()=>void inspect(item)}>{inspection?.state==='checking'?'Checking…':'Refresh launch status'}</button>
-      {usesCodexCodeModeHost(item)&&<button type="button" disabled={!enabled||!inputEnabled||busy} onClick={()=>void checkFileRead(item)}>{inspection?.state==='reading'?'Checking file read…':'Check Codex file read'}</button>}
+      <CommandButton type="button" disabled={busy} onClick={()=>inspect(item)}>{inspection?.state==='checking'?'Checking…':'Refresh launch status'}</CommandButton>
+      {usesCodexCodeModeHost(item)&&<CommandButton type="button" disabled={!enabled||!inputEnabled||busy} onClick={()=>checkFileRead(item)}>{inspection?.state==='reading'?'Checking file read…':'Check Codex file read'}</CommandButton>}
       {item.adopted ? release===item.id ? <><span>Stop tracking this agent and its recovery? The pane stays open.</span>
-        <button type="button" disabled={!enabled||busy||outerBusy} onClick={()=>void act(async()=>{
+        <CommandButton type="button" disabled={!enabled||busy||outerBusy} onClick={()=>act(async()=>{
           await api(token,'pane-adoptions/'+item.id,{method:'DELETE',body:{confirm:true}});setRelease(null);await refresh();await onChanged('Stopped managing '+label+'.');
-        })}>Confirm stop managing</button><button type="button" onClick={()=>setRelease(null)}>Cancel</button></> :
+        })}>Confirm stop managing</CommandButton><button type="button" onClick={()=>setRelease(null)}>Cancel</button></> :
         <button type="button" disabled={!enabled||busy||outerBusy||!!record?.pendingLaunchId} onClick={()=>setRelease(item.id)}>Stop managing…</button> :
       <LaunchCleanup restoreAvailable={record?.code==='generation-unverifiable'} token={token} item={item} label={label} enabled={inputEnabled&&!busy&&!outerBusy} viewEpoch={viewEpoch} onChanged={async()=>{await refresh();await onChanged('Cleanup result recorded; launch history retained.');}} />}
-      {missing.includes(item.id)&&!record?.pendingLaunchId&&<button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>void previewRecreation(item)}>Recreate {record?.sessionName??item.sessionName}…</button>}
+      {missing.includes(item.id)&&!record?.pendingLaunchId&&<CommandButton type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>previewRecreation(item)}>Recreate {record?.sessionName??item.sessionName}…</CommandButton>}
       {canReconcile&&<button type="button" onClick={()=>{setInspectId(item.id);setNote('');}}>Reconcile after host inspection…</button>}</div>
       {inspection&&<p className="launch-inspection" role={inspection.state==='error'?'alert':'status'}>{inspection.message}</p>}
       {resumeCheck&&<p className="launch-inspection" role={resumeCheck.state==='error'?'alert':'status'}>{resumeCheck.message}</p>}
-      {canReconcile&&inspectId===item.id&&<div><p>Inspect the original operation, all possible sessions and background effects on the host. A missing session does not prove the program never ran. This releases the reservation and retains that uncertainty in history.</p><label>Inspection note<input value={note} maxLength={1000} onChange={e=>setNote(e.target.value)}/></label><button type="button" disabled={!note.trim()||busy} onClick={()=>void act(async()=>{await decide(()=>api(token,`launches/${item.id}/reconcile`,{body:{requestId:crypto.randomUUID(),confirmInspected:true,note,...(pending?{expectedDigest:record?.stateDigest}:{})}}));setInspectId(null);await refresh();await onChanged('Launch reconciled by human inspection. Nothing was replayed.');})}>Record inspected reconciliation</button><button type="button" onClick={()=>setInspectId(null)}>Cancel</button></div>}
+      {canReconcile&&inspectId===item.id&&<div><p>Inspect the original operation, all possible sessions and background effects on the host. A missing session does not prove the program never ran. This releases the reservation and retains that uncertainty in history.</p><label>Inspection note<input value={note} maxLength={1000} onChange={e=>setNote(e.target.value)}/></label><CommandButton type="button" disabled={!note.trim()||busy} onClick={()=>act(async()=>{await decide(()=>api(token,`launches/${item.id}/reconcile`,{body:{requestId:crypto.randomUUID(),confirmInspected:true,note,...(pending?{expectedDigest:record?.stateDigest}:{})}}));setInspectId(null);await refresh();await onChanged('Launch reconciled by human inspection. Nothing was replayed.');})}>Record inspected reconciliation</CommandButton><button type="button" onClick={()=>setInspectId(null)}>Cancel</button></div>}
       {history}
     </div>;
   }
@@ -190,26 +191,26 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
       {recoveryCards.map(renderCard)}
       {stopped.map(r=>{const launch=launches.find(i=>i.id===r.launchId),check=launch&&inspections[launch.id];
         return <div key={r.agentId} id={`launch-card-${r.launchId}`} tabIndex={-1}><p>{r.label} · stopped by {r.stoppedBy?.kind}</p>
-          {launch&&resumableAfterStop(launch,r)&&r.history.map(h=><button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} key={h.id} onClick={()=>void previewRecreation(launch,h.id)}>
-            Resume saved conversation {h.id.slice(0,8)}… · {new Date(h.at).toLocaleString()}</button>)}
+          {launch&&resumableAfterStop(launch,r)&&r.history.map(h=><CommandButton type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} key={h.id} onClick={()=>previewRecreation(launch,h.id)}>
+            Resume saved conversation {h.id.slice(0,8)}… · {new Date(h.at).toLocaleString()}</CommandButton>)}
           {check&&<p className="launch-inspection" role={check.state==='error'?'alert':'status'}>{check.message}</p>}</div>;})}</details>}
     {!!statusCards.length&&<section className="worktree-agent-status" aria-label={`Agent status in ${tree.path}`}><h3>Agent status</h3>
       {statusCards.map(renderCard)}</section>}
-    <div className="row-tools"><button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>void act(async()=>{setOpen(x=>!x);setRecreating(null);setSelectedId(null);setPreview(null);setProfiles(agentProfiles(await api<LaunchProfile[]>(token,'launch-profiles')));await refresh();})}>Launch agents…</button>
-    {!!items.length&&<button type="button" disabled={busy} onClick={()=>void act(async()=>{await api(token,'recovery/run',{body:{}});await refresh();})}>Check for missing sessions</button>}
+    <div className="row-tools"><CommandButton type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>act(async()=>{setOpen(x=>!x);setRecreating(null);setSelectedId(null);setPreview(null);setProfiles(agentProfiles(await api<LaunchProfile[]>(token,'launch-profiles')));await refresh();})}>Launch agents…</CommandButton>
+    {!!items.length&&<CommandButton type="button" disabled={busy} onClick={()=>act(async()=>{await api(token,'recovery/run',{body:{}});await refresh();})}>Check for missing sessions</CommandButton>}
     {!!missingItems.length&&<button type="button" disabled={!enabled||busy||outerBusy||!!unknown||!!tree.error} onClick={()=>{setOpen(true);setSelectedId(null);setRecreating(missingItems.slice(0,6).map(i=>i.id));setPreview(null);setError('');}}>Recreate missing sessions…</button>}</div>
     {open&&<section ref={form} tabIndex={-1} aria-label={`Launch agents in ${tree.path}`}><h3>Launch agents in {tree.branch??'detached HEAD'}</h3><p className="mono">{tilde(tree.path)}</p>
       {recreating?<p>{selectedId?'Agent':'Verified missing'}: {launches.filter(i=>recreating.includes(i.id)).map(i=>labelOf(i)).join(', ')}. {selectedId?`Resume the explicitly selected conversation ${selectedId}. The replacement reserves this checkout until its identity is confirmed or reconciled.`:<>Recreate fresh sessions using the current saved profiles, up to six at a time. Previous conversations and tasks are not resumed.</>} Confirm that any work left outside these sessions has been inspected before launching.</p>:!profiles.some(p=>p.enabled)&&<p>Create an enabled Launch profile in Settings first.</p>}
       {proceed.node}
       {!recreating&&agents.map((agent,i)=><div key={i} className="launch-agent"><label>Agent {i+1}<select aria-label={`Agent ${i+1} profile`} value={agent.profileId} disabled={busy||!!unknown} onChange={e=>{setAgents(agents.map((a,n)=>n===i?{profileId:e.target.value}:a));setPreview(null);}}><option value="">Choose profile</option>{profiles.filter(p=>p.enabled).map(p=><option value={p.id} key={p.id}>{p.label}</option>)}</select></label><button type="button" aria-label={`Remove agent ${i+1}`} disabled={busy||!!unknown} onClick={()=>{setAgents(agents.filter((_,n)=>n!==i));setPreview(null);}}>Remove agent</button></div>)}
       <div className="row-tools">{!recreating&&<button type="button" disabled={busy||!!unknown||agents.length>=6||!profiles.some(p=>p.enabled)} onClick={()=>{setAgents([...agents,{profileId:profiles.find(p=>p.enabled)?.id??''}]);setPreview(null);}}>Add agent</button>}
-      {(!recreating||!preview||preview.blockers.length>0)&&<button type="button" disabled={busy||outerBusy||!enabled||held||(!recreating&&(!agents.length||agents.some(a=>!a.profileId)))||!!unknown} onClick={()=>void act(async()=>{if(!await prepared(proceed,setError))return;setPreview(await api<LaunchPreview>(token,'launches/preview',{body:{projectId,...(recreating?{recreateLaunchIds:recreating,...(selectedId?{resume:true,conversationIds:{[recreating[0]!]:selectedId}}:{})}:{items:agents.map(a=>({...a,worktreeId:tree.id,count:1}))})}}));})}>{recreating?'Preview recreation':'Preview launch'}</button>}</div>
+      {(!recreating||!preview||preview.blockers.length>0)&&<CommandButton type="button" disabled={busy||outerBusy||!enabled||held||(!recreating&&(!agents.length||agents.some(a=>!a.profileId)))||!!unknown} onClick={()=>act(async()=>{if(!await prepared(proceed,setError))return;setPreview(await api<LaunchPreview>(token,'launches/preview',{body:{projectId,...(recreating?{recreateLaunchIds:recreating,...(selectedId?{resume:true,conversationIds:{[recreating[0]!]:selectedId}}:{})}:{items:agents.map(a=>({...a,worktreeId:tree.id,count:1}))})}}));})}>{recreating?'Preview recreation':'Preview launch'}</CommandButton>}</div>
       {preview&&<div className="notice"><table><thead><tr><th>Session</th><th>Literal executable and arguments</th><th>Commit</th></tr></thead><tbody>{preview.items.map(i=><tr key={i.id}><td>{i.sessionName}{i.resume&&<small> · {i.resume.environment==='current'?'current host environment':'recorded environment'}</small>}</td><td><code>{JSON.stringify([i.executable,...(i.resume?.args??i.profile.args)])}</code></td><td>{i.head.slice(0,12)}</td></tr>)}</tbody></table>
         <p>Creates dedicated sessions with your host permissions. With automatic recovery enabled, a verified conversation may resume at backend startup. Startup requires fresh evidence of readiness. An uncertain launch keeps the checkout reserved for inspection.</p>{preview.blockers.map(b=><p key={b}>{b}</p>)}
         {[...new Set(preview.items.filter(i=>lacksCodexNoDaemon(i.profile)).map(i=>i.profile.label))].map(label=><p key={label} className="warning-text" role="status">Profile {label} runs Codex without <code>--no-daemon</code>: with Codex 0.157+ AltCLI cannot track these sessions' turns. Add it in Settings → Launch profiles and preview again.</p>)}
         {[...new Set(preview.items.filter(i=>i.profile.adapterHint==='codex'&&!isDirectCodexProfile(i.profile)).map(i=>i.profile.label))].map(label=><p key={label} role="status">Profile {label} uses a shell or wrapper. Check that its Codex command includes <code>--no-daemon</code>; AltCLI cannot verify that command.</p>)}
-        <button type="button" disabled={busy||outerBusy||!enabled||held||!!preview.blockers.length||!!unknown} onClick={()=>void act(async()=>{const confirmedEpoch=viewEpoch;if(!await prepared(proceed,setError,()=>mounted.current&&epoch.current===confirmedEpoch))return;setUnknown(preview.requestId);try{await api<LaunchBatch>(token,'launches',{body:{requestId:preview.requestId,previewDigest:preview.digest,confirm:true,...(preview.items.some(i=>i.resume)?{resume:true}:{})}});}catch(e){if(e instanceof HttpError&&e.status<500)setUnknown(null);throw e;}setUnknown(null);setPreview(null);if(recreating)setOpen(false);setRecreating(null);setSelectedId(null);await refresh();await onChanged('Launch results recorded. Inspect startup before starting a task.');})}>{recoveryPreview&&preview.items.length===1?`${preview.items[0]!.resume?'Resume in':'Recreate'} ${preview.items[0]!.sessionName}`:`${recoveryPreview?'Recreate':'Launch'} ${preview.items.length} sessions`}</button></div>}
-      {unknown&&<p role="alert">Launch {unknown} needs inspection. <button type="button" onClick={()=>void act(async()=>{await refresh();const all=await api<LaunchBatch[]>(token,'launches');if(all.some(b=>b.requestId===unknown))setUnknown(null);})}>Inspect recorded request</button></p>}
+        <CommandButton type="button" disabled={busy||outerBusy||!enabled||held||!!preview.blockers.length||!!unknown} onClick={()=>act(async()=>{const confirmedEpoch=viewEpoch;if(!await prepared(proceed,setError,()=>mounted.current&&epoch.current===confirmedEpoch))return;setUnknown(preview.requestId);try{await api<LaunchBatch>(token,'launches',{body:{requestId:preview.requestId,previewDigest:preview.digest,confirm:true,...(preview.items.some(i=>i.resume)?{resume:true}:{})}});}catch(e){if(e instanceof HttpError&&e.status<500)setUnknown(null);throw e;}setUnknown(null);setPreview(null);if(recreating)setOpen(false);setRecreating(null);setSelectedId(null);await refresh();await onChanged('Launch results recorded. Inspect startup before starting a task.');})}>{recoveryPreview&&preview.items.length===1?`${preview.items[0]!.resume?'Resume in':'Recreate'} ${preview.items[0]!.sessionName}`:`${recoveryPreview?'Recreate':'Launch'} ${preview.items.length} sessions`}</CommandButton></div>}
+      {unknown&&<p role="alert">Launch {unknown} needs inspection. <CommandButton type="button" onClick={()=>act(async()=>{await refresh();const all=await api<LaunchBatch[]>(token,'launches');if(all.some(b=>b.requestId===unknown))setUnknown(null);})}>Inspect recorded request</CommandButton></p>}
     </section>}
     {error&&<p role="alert">{error}</p>}
   </div>{children(rowActions)}</>;

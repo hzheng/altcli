@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState } from 'react';
 import type { DeadSessionAction, LaunchCleanupPreview, LaunchInstance } from '../contracts/launches';
 import { api, HttpError } from '../client/api';
@@ -25,22 +26,22 @@ export function LaunchCleanup({restoreAvailable,deadSessionName,recreateEnabled,
       {stopping&&<p role="alert">Close agent stops startup recovery. Exiting the CLI in its terminal keeps recovery enabled. Closing this agent interrupts any work it is doing and may lose unsaved session state. Background processes may keep running.</p>}
       {preview.blockers.map(b=><p key={b} role="alert">{b}</p>)}
       {!preview.blockers.length&&<label><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)} disabled={busy}/>{stopping?' I inspected this agent and confirm stopping it, including any unfinished work. I understand background processes may remain.':' I inspected possible background processes and acknowledge that cleanup does not stop them.'}</label>}
-      <div className="row-tools"><button type="button" disabled={busy||!enabled||!ack||!!preview.blockers.length} onClick={()=>void act(confirm)}>{preview.deadSession?.action==='recreate'?'Remove and continue to recreation':preview.restore?'Inspect, clean up and restore':stopping?'Close agent':preview.state==='missing'?'Remove launch card':'Remove dead session'}</button>
+      <div className="row-tools"><CommandButton type="button" disabled={busy||!enabled||!ack||!!preview.blockers.length} onClick={()=>act(confirm)}>{preview.deadSession?.action==='recreate'?'Remove and continue to recreation':preview.restore?'Inspect, clean up and restore':stopping?'Close agent':preview.state==='missing'?'Remove launch card':'Remove dead session'}</CommandButton>
       <button type="button" disabled={busy} onClick={dismiss}>Cancel cleanup</button></div>
     </section>}
-    {lost&&<button type="button" disabled={busy} onClick={()=>void act(async()=>{const result=await api<LaunchInstance>(token,`launches/${item.id}/inspect`,{body:{}});dismiss();await onChanged(result);setLost(false);})}>Inspect cleanup result</button>}
+    {lost&&<CommandButton type="button" disabled={busy} onClick={()=>act(async()=>{const result=await api<LaunchInstance>(token,`launches/${item.id}/inspect`,{body:{}});dismiss();await onChanged(result);setLost(false);})}>Inspect cleanup result</CommandButton>}
     {error&&<p role="alert">{error}</p>}
   </>;
   if(deadSessionName){
     const title=`${choice==='delete'?'Delete':'Recreate'} ${deadSessionName}`;
     return <>
       {lost?<button type="button" onClick={()=>dialog.current?.showModal()}>Inspect cleanup result…</button>:
-        (['delete','recreate'] as const).map(action=><button type="button" key={action}
-          disabled={!enabled||busy||(action==='recreate'&&!recreateEnabled)} onClick={()=>void act(async()=>{
+        (['delete','recreate'] as const).map(action=><CommandButton type="button" key={action}
+          disabled={!enabled||busy||(action==='recreate'&&!recreateEnabled)} onClick={()=>act(async()=>{
             setChoice(action);setPreview(null);setAck(false);dialog.current?.showModal();
             const result=await api<LaunchCleanupPreview>(token,`launches/${item.id}/cleanup/preview`,{body:{deadSession:{name:deadSessionName,action}}});
             if(dialog.current?.open)setPreview(result);
-          })}>{action==='delete'?'Delete':'Recreate'} {deadSessionName}…</button>)}
+          })}>{action==='delete'?'Delete':'Recreate'} {deadSessionName}…</CommandButton>)}
       <dialog ref={dialog} className="dead-session-dialog" aria-label={title}
         onCancel={e=>{if(busy)e.preventDefault();else dismiss();}}>
         <h2>{title}</h2>
@@ -51,8 +52,8 @@ export function LaunchCleanup({restoreAvailable,deadSessionName,recreateEnabled,
     </>;
   }
   return <>
-    {!preview&&!lost&&<button type="button" disabled={!enabled||busy} onClick={()=>void act(async()=>{setAck(false);setPreview(await api<LaunchCleanupPreview>(token,`launches/${item.id}/cleanup/preview`,{body:{}}));})}>{removed?'Stop recovery…':'Clean up…'}</button>}
-    {restoreAvailable&&!preview&&!lost&&<button type="button" disabled={!enabled||busy} onClick={()=>void act(async()=>{setAck(false);setPreview(await api<LaunchCleanupPreview>(token,`launches/${item.id}/cleanup/preview`,{body:{restore:true}}));})}>Inspect, clean up and restore…</button>}
+    {!preview&&!lost&&<CommandButton type="button" disabled={!enabled||busy} onClick={()=>act(async()=>{setAck(false);setPreview(await api<LaunchCleanupPreview>(token,`launches/${item.id}/cleanup/preview`,{body:{}}));})}>{removed?'Stop recovery…':'Clean up…'}</CommandButton>}
+    {restoreAvailable&&!preview&&!lost&&<CommandButton type="button" disabled={!enabled||busy} onClick={()=>act(async()=>{setAck(false);setPreview(await api<LaunchCleanupPreview>(token,`launches/${item.id}/cleanup/preview`,{body:{restore:true}}));})}>Inspect, clean up and restore…</CommandButton>}
     {confirmation}
   </>;
 }

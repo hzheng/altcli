@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CommandRecord } from '../contracts/api';
 import type { Group, WorkspaceGit } from '../contracts/implementation';
@@ -71,6 +72,7 @@ export function PlanSetup(p: {
     : imagesBlocker(images.items) || unsupported
     || (!ready ? NOT_READY : ''));
   const reasonId = useId(); const briefId = useId();
+  const reportWorkStarted = useReportWorkStarted();
   async function start() {
     if (disabled || !ready || !text.trim() || !group || !git || !target) return;
     p.setConsent(() => ''); setStartError(''); const requestId = crypto.randomUUID(); const intentRevision = intentRef.current.revision;
@@ -92,7 +94,7 @@ export function PlanSetup(p: {
         dispatched = true;
         const record = await api<CommandRecord>(p.token, 'planning', { body });
         if (record.status === 'rejected') setStartError(`REJECTED: ${record.error ?? 'The server refused this start.'}`);
-        else { p.onMessage(`${record.status.toUpperCase()}: ${record.error ?? 'Plan started. The server owns this run.'}`); setText((current) => current === brief ? '' : current); images.clearExact(sentImages.map((item) => item.key)); p.onSent(); }
+        else { reportWorkStarted(); p.onMessage(`${record.status.toUpperCase()}: ${record.error ?? 'Plan started. The server owns this run.'}`); setText((current) => current === brief ? '' : current); images.clearExact(sentImages.map((item) => item.key)); p.onSent(); }
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'Phase start failed.';
         if (dispatched && (!(error instanceof HttpError) || error.status >= 500)) p.onUncertain(requestId, detail);
@@ -131,7 +133,7 @@ export function PlanSetup(p: {
             {s.branchChoice && ` · ${s.branchChoice === 'new' ? `create ${s.branchName}` : `continue on ${git?.branch}`}`} · up to {s.limit} automatic turns across both phases.</>}
           {p.override && <> <button type="button" className="quiet inline-link" aria-controls="control-access" onClick={p.onOpenAccess}>Why? Control access</button></>}</p>
       </div>
-      <div className="register-actions"><button type="button" className="primary" title={`${reason ? `${reason} ` : ''}Start document-only planning.`} aria-describedby={reason ? reasonId : undefined} disabled={disabled || !ready || !text.trim()} onClick={() => void start()}>Start Plan</button></div>
+      <div className="register-actions"><CommandButton type="button" className="primary" title={`${reason ? `${reason} ` : ''}Start document-only planning.`} aria-describedby={reason ? reasonId : undefined} disabled={disabled || !ready || !text.trim()} onClick={() => start()}>Start Plan</CommandButton></div>
       {startError && <p className="notice error" role="alert">{startError}</p>}
       {reason && <p className="fine" role="status" id={reasonId}>{reason}</p>}
     </>}

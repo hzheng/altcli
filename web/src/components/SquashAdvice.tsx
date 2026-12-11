@@ -1,4 +1,5 @@
 'use client';
+import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useState } from 'react';
 import type { WorktreeIntegrationPreview } from '../contracts/projects';
 import type { WorkflowState } from '../contracts/workflow';
@@ -19,6 +20,7 @@ export function SquashAdvice({ token, preview, disabled }: { token: string; prev
     catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to inspect agents.'); }
     finally { setBusy(false); }
   }
+  const reportWorkStarted = useReportWorkStarted();
   async function ask() {
     const session = candidates.find((s) => s.id === target); const group = state?.groups.find((g) => g.members.includes(target));
     if (!session || !group || !ready || disabled || busy || unknown) return;
@@ -28,6 +30,7 @@ export function SquashAdvice({ token, preview, disabled }: { token: string; prev
       const result = await api<CommandRecord>(token, 'instructions', { body: { requestId: crypto.randomUUID(), groupId: group.id, groupRevision: group.revision,
         registrations: Object.fromEntries(group.members.map((id) => [id, state!.sessions.find((s) => s.id === id)!.registrationId])), agentId: session.id,
         policy: group.members.length === 1 ? 'solo' : 'peer', confirmReady: true, text } });
+      if (result.status !== 'rejected') reportWorkStarted();
       setMessage(`${result.status}: ${result.error ?? `Read the suggestions in ${session.label}’s Console. Copy an endpoint and message, then preview each batch again.`}`);
       setState(null);
     } catch (error) {
@@ -37,12 +40,12 @@ export function SquashAdvice({ token, preview, disabled }: { token: string; prev
   }
   return <details className="pane-disclosure"><summary>Ask an agent to suggest batches</summary>
     <p className="fine">Read-only suggestions; each batch still needs your preview and confirmation. The selected checkout must be settled and unowned.</p>
-    <button disabled={disabled || busy || unknown} onClick={() => void choose()}>Choose a settled agent</button>
+    <CommandButton disabled={disabled || busy || unknown} onClick={() => choose()}>Choose a settled agent</CommandButton>
     {state && <><label>Agent<select value={target} onChange={(e) => { setTarget(e.target.value); setReady(false); }}><option value="">Choose…</option>{candidates.map((s) => <option key={s.id} value={s.id}>{s.label} · {s.repository}</option>)}</select></label>
       {!candidates.length && <p>No eligible settled agents. Finish owned work and recheck.</p>}
       <label>Grouping preference<input value={preference} maxLength={300} onChange={(e) => { setPreference(e.target.value); setReady(false); }} /></label>
       <label><input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} /> I checked every writer in the selected agent’s checkout; prompts are empty and no background work remains.</label>
-      <button disabled={disabled || busy || unknown || !ready || !target} onClick={() => void ask()}>Ask for read-only batch suggestions</button></>}
+      <CommandButton disabled={disabled || busy || unknown || !ready || !target} onClick={() => ask()}>Ask for read-only batch suggestions</CommandButton></>}
     {message && <p role="status">{message}</p>}
   </details>;
 }
