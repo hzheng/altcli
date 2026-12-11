@@ -1,7 +1,8 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { revealTerminalTools, selectAgent, activeControl, paneTabs, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
+import { THEMES } from '../src/client/themes';
+import { openThemePicker, revealTerminalTools, selectAgent, activeControl, paneTabs, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -488,10 +489,13 @@ test('Settings shows the effective host configuration and the console preference
   await expect(host).not.toContainText('a'.repeat(64)); // the token never reaches the page
   await subtabs.getByRole('button', { name: 'Console preferences', exact: true }).click();
   const preferences = page.getByRole('region', { name: 'Console preferences' });
+  const stayUnlocked = preferences.getByRole('region', { name: 'Browser access' }).getByRole('checkbox', { name: 'Stay unlocked on this device', exact: true });
+  await expect(stayUnlocked).toBeVisible();
+  await expect(stayUnlocked).toHaveAccessibleDescription(/does not ask for it\. Anyone who can use this browser profile can then open the console/);
   await expect(preferences.getByLabel('Staging fallback', { exact: true })).toHaveCount(0); // Stage relay is offered in the agent card on main, not as a preference
   // Settings keeps no profile editor: each kind's profiles live under Agents, which the preferences link to.
   await expect(preferences.getByRole('region', { name: 'Launch profiles' })).toHaveCount(0);
-  await expect(preferences.getByRole('button', { name: /^Agents → / })).toHaveText(['Agents → Workspace agents → Profiles', 'Agents → Helper → Profiles', 'Agents → Background assistant → Profiles']);
+  await expect(preferences.getByRole('navigation', { name: 'Launch profiles' }).getByRole('button')).toHaveText(['Agents → Workspace agents → Profiles', 'Agents → Helper → Profiles', 'Agents → Background assistant → Profiles']);
   await sections.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
   const kinds = page.getByRole('navigation', { name: 'Agent kinds' });
@@ -601,7 +605,7 @@ test('each agent has a Send control in its own pane', async ({ page, request }, 
   }
   await page.screenshot({ path: info.outputPath('console-1440x900.png') });
 });
-test('terminal captures are taller, grow with the window, and stand apart from settings and commands', async ({ page, request }, info) => {
+test('terminal captures grow with the window and stand apart from settings and commands across themes', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'Window heights are resized from the desktop project.');
   await page.setViewportSize({ width: 1440, height: 900 });
   const group = await post(request, 'groups', { name: 'Stage', members: ['codex','claude'] });
@@ -621,6 +625,14 @@ test('terminal captures are taller, grow with the window, and stand apart from s
     const actions = await openCard(page, name);
     expect(await background(page.getByLabel(`${name} output`))).not.toBe(await background(actions));
     await expect(actions.locator('.zone-label')).toHaveCount(0); // the card's heading names its agent
+  }
+  for (const label of ['AltCLI Light', 'Nord']) {
+    const picker = await openThemePicker(page);
+    await picker.getByRole('radio', { name: label, exact: true }).check();
+    await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Console', exact: true }).click();
+    expect(await background(stage)).not.toBe(await background(page.getByRole('region', { name: 'Implementation settings' })));
+    const actions = await openCard(page, 'Codex');
+    expect(await background(page.getByLabel('Codex output'))).not.toBe(await background(actions));
   }
   await showSurface(page, 'Terminal'); await selectAgent(page, 'Codex'); await showSurface(page, 'Terminal'); const parallel = await height('Codex');
   await chooseLayout(page, 'Focus');
@@ -1095,4 +1107,113 @@ test('a failed discovery offers a direct recheck with no selected checkout', asy
   const previous = reads, writes = mutations(page);
   await alert.getByRole('button', { name: 'Recheck' }).click();
   await expect.poll(() => reads).toBeGreaterThan(previous); expect(writes).toEqual([]);
+});
+
+test('color theme options preview and apply every palette, including keyboard selection', async ({ page }) => {
+  await unlock(page);
+  const group = await openThemePicker(page);
+  const root = page.locator('html');
+  await expect(root).not.toHaveAttribute('data-theme', /.+/);
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(16, 23, 25)');
+  await expect(group.getByRole('radio')).toHaveCount(12);
+  const light = group.getByRole('group', { name: 'Light themes', exact: true });
+  const dark = group.getByRole('group', { name: 'Dark themes', exact: true });
+  await expect(light.getByRole('radio')).toHaveCount(4);
+  await expect(dark.getByRole('radio')).toHaveCount(8);
+  const classic = group.getByRole('radio', { name: 'AltCLI Classic', exact: true });
+  await expect(classic).toBeChecked();
+  await classic.focus();
+  await classic.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(classic).toBeFocused();
+  await expect(classic).toHaveCSS('outline-style', 'solid');
+  await classic.press('ArrowLeft');
+  await expect(light.getByRole('radio', { name: 'Solarized Light', exact: true })).toBeChecked();
+  await expect(group.getByRole('radio', { checked: true })).toHaveCount(1);
+  const rgb = (hex: string) => 'rgb(' + hex.slice(1).match(/../g)!.map(part => parseInt(part, 16)).join(', ') + ')';
+  for (const theme of THEMES) {
+    const schemeGroup = theme.scheme === 'light' ? light : dark;
+    const radio = schemeGroup.getByRole('radio', { name: theme.label, exact: true });
+    const swatches = schemeGroup.locator('label').filter({ hasText: theme.label }).locator('.theme-swatches i');
+    await expect(swatches.first()).toHaveCSS('background-color', rgb(theme.colors.bg));
+    await radio.check();
+    await expect(radio).toBeChecked();
+    if (theme.id === 'altcli-classic') await expect(root).not.toHaveAttribute('data-theme', /.+/);
+    else await expect(root).toHaveAttribute('data-theme', theme.id);
+    await expect(root).toHaveCSS('color-scheme', theme.scheme);
+    await expect(page.locator('body')).toHaveCSS('background-color', rgb(theme.colors.bg));
+    await expect(page.locator('.wordmark .brand-mark')).toHaveCSS('background-color', rgb(theme.colors.accent));
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', theme.colors.bg);
+    // One single-choice group: every radio follows the page theme, so unchecked ones look alike.
+    expect(await group.getByRole('radio').evaluateAll(radios => radios.map(r => [getComputedStyle(r).colorScheme, getComputedStyle(r).accentColor])))
+      .toEqual(THEMES.map(() => [theme.scheme, rgb(theme.colors.accent)]));
+  }
+  await classic.check();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+test('color theme persists through reload, Lock and the Helper route and syncs a locked tab', async ({ page, context, browser, baseURL }) => {
+  const other = await context.newPage();
+  await other.goto('/global-ai');
+  await expect(other.getByLabel('Host access token')).toBeVisible();
+  await unlock(page);
+  const group = await openThemePicker(page);
+  const light = group.getByRole('radio', { name: 'AltCLI Light', exact: true });
+  await light.check();
+  await expect(other.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(other.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#ffffff');
+  expect(await page.evaluate(() => localStorage.getItem('altcli.theme'))).toBe('altcli-light');
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await expect(page.locator('.unlock-card')).toHaveCSS('background-color', 'rgb(246, 248, 250)');
+  await page.reload();
+  await expect(page.locator('.unlock-card')).toHaveCSS('background-color', 'rgb(246, 248, 250)');
+  await page.getByLabel('Host access token').fill('a'.repeat(64));
+  await page.getByRole('button', { name: 'Open console' }).click();
+  await openThemePicker(page);
+  await expect(light).toBeChecked();
+  await other.evaluate(() => localStorage.setItem('altcli.paneLayout', 'focus'));
+  await expect(light).toBeChecked();
+  const fresh = await browser.newContext({ baseURL });
+  try {
+    const separate = await fresh.newPage(); await separate.goto('/');
+    await expect(separate.locator('body')).toHaveCSS('background-color', 'rgb(16, 23, 25)');
+  } finally { await fresh.close(); }
+  await other.evaluate(() => localStorage.removeItem('altcli.theme'));
+  await expect(group.getByRole('radio', { name: 'AltCLI Classic' })).toBeChecked();
+});
+
+test('saved theme colors are available before hydration on the unlock screen', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('altcli.theme', 'altcli-light'));
+  await page.route('**/_next/static/**/*.js', route => route.abort());
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'altcli-light');
+  expect(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--bg').trim())).toBe('#ffffff');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.unroute('**/_next/static/**/*.js');
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error' && /hydrat|didn.t match/i.test(message.text())) errors.push(message.text()); });
+  await page.reload();
+  await expect(page.locator('.unlock-card')).toHaveCSS('background-color', 'rgb(246, 248, 250)');
+  await page.getByLabel('Host access token').fill('a'.repeat(64));
+  await page.getByRole('button', { name: 'Open console' }).click();
+  await expect((await openThemePicker(page)).getByRole('radio', { name: 'AltCLI Light' })).toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+for (const blocked of [false, true]) test(`color theme handles ${blocked ? 'unavailable' : 'unknown'} stored preferences`, async ({ page }) => {
+  await page.addInitScript(deny => {
+    if (deny) Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage unavailable'); } });
+    else localStorage.setItem('altcli.theme', 'bogus');
+  }, blocked);
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await unlock(page);
+  const group = await openThemePicker(page);
+  await expect(group.getByRole('radio', { name: 'AltCLI Classic' })).toBeChecked();
+  if (!blocked) expect(await page.evaluate(() => localStorage.getItem('altcli.theme'))).toBe('bogus');
+  await group.getByRole('radio', { name: 'Nord', exact: true }).check();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(46, 52, 64)');
+  expect(errors).toEqual([]);
 });

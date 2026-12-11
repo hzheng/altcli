@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { revealTerminalTools, selectAgent, activeControl, checkoutAgents, worktreeDetails, recheckConsole, backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
+import { openThemePicker, revealTerminalTools, selectAgent, activeControl, checkoutAgents, worktreeDetails, recheckConsole, backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
 const headers={Authorization:`Bearer ${'a'.repeat(64)}`};
 async function state(request:APIRequestContext):Promise<WorkflowState>{return (await request.get('/api/v1/state',{headers})).json();}
 async function post(request:APIRequestContext,path:string,data:unknown){const r=await request.post(`/api/v1/${path}`,{headers,data});expect(r.ok(),await r.text()).toBe(true);return r.json();}
@@ -1225,4 +1225,42 @@ test('main offers recreation only after verified absence and requires a fresh pr
     await expect(recreate).toHaveCount(0);await expect(page.getByText('Fresh fixture session',{exact:true})).toBeVisible();expect(launches).toBe(1);
     await expect(page.getByRole('group',{name:`Launch ${surviving.sessionName}`,exact:true})).toBeVisible();
   }finally{await page.unrouteAll({behavior:'wait'});}
+});
+
+test('theme changes recolor a live terminal without reopening it or changing its writer', async ({ page, context, request }) => {
+  async function openFixtureConsole(tab: Page) {
+    await tab.goto('/');
+    await tab.getByLabel('Host access token').fill('a'.repeat(64));
+    await tab.getByRole('button', { name: 'Open console' }).click();
+    await chooseWorktree(tab, '/demo/project');
+  }
+  await openFixtureConsole(page);
+  await takeKeyboard(page);
+  const card = page.getByRole('region', { name: 'Codex terminal', exact: true });
+  const output = card.locator('.xterm-scrollable-element').first();
+  await expect(output).toHaveCSS('background-color', 'rgb(16, 23, 25)');
+  const owner = async () => (await state(request)).manualSessions!.flatMap(s => s.writers).find(w => w.live)!;
+  const original = await owner();
+  const bytes = await totalBytes(page);
+  const sections = page.getByRole('navigation', { name: 'Sections', exact: true });
+  const picker = await openThemePicker(page);
+  const writes: string[] = [], sockets: string[] = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET' && /\/api\/v1\/(?:config|terminals(?:\/[^/]+\/(?:input|keyboard|close))?)$/.test(path)) writes.push(path);
+  });
+  page.on('websocket', ws => { if (ws.url().endsWith('/terminals/socket')) sockets.push(ws.url()); });
+  await picker.getByRole('radio', { name: 'Dracula', exact: true }).check();
+  await sections.getByRole('button', { name: 'Console', exact: true }).click();
+  await expect(output).toHaveCSS('background-color', 'rgb(40, 42, 54)');
+  await expect(card.locator('.xterm-mount')).toHaveCSS('background-color', 'rgb(40, 42, 54)');
+  await expect(badge(card, 'Typing enabled')).toBeVisible();
+  expect(await owner()).toMatchObject({ connectionId: original.connectionId, generation: original.generation });
+  expect(await totalBytes(page)).toBe(bytes);
+  expect(writes).toEqual([]); expect(sockets).toEqual([]);
+  const second = await context.newPage();
+  try {
+    await openFixtureConsole(second);
+    await expect(second.locator('.xterm-scrollable-element').first()).toHaveCSS('background-color', 'rgb(40, 42, 54)');
+  } finally { await second.close(); }
 });

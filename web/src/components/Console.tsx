@@ -21,6 +21,8 @@ import { GlobalAISettings } from './GlobalAISettings';
 import { GlobalAI, type HelperSection } from './GlobalAI';
 import { BackgroundAssistant } from './BackgroundAssistant';
 import type { AttentionDestination } from '../contracts/attention';
+import { syncBrowserTheme } from '../client/theme-choice';
+import { ThemePicker } from './ThemePicker';
 import { NativeTerminal, type NativeTerminalHandle } from './NativeTerminal';
 import { keyboardOwnerOf } from './KeyboardSelector';
 import { Acknowledgement, clearHolds, holdConsequences, holdKey, overrideKey, TakeControlHere, type Holds, type Override } from './Holds';
@@ -155,6 +157,7 @@ function PaneTabs({ agent, control, onSelect }: { agent: ManagedSession; control
 /** `initialTab` opens a section directly; /global-ai opens Agents on Helper (`initialKind`). Otherwise Console or Projects is chosen
  * from the registered agents. */
 export function Console({ initialTab, initialKind }: { initialTab?: Tab; initialKind?: AgentKind } = {}) {
+  useEffect(syncBrowserTheme, []);
   // Page memory for drafts and choices. Lock replaces it: hooks that stay mounted above the unlock form must not keep old values.
   const [memory, setMemory] = useState<PageMemory>(() => new Map());
   const commands = useCommandList();
@@ -1177,16 +1180,22 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       <nav className="section-tabs settings-tabs" aria-label="Settings sections">
         <button type="button" className={settingsTab === 'preferences' ? 'selected' : ''} aria-pressed={settingsTab === 'preferences'} onClick={() => setSettingsTab('preferences')}>Console preferences</button>
         <button type="button" className={settingsTab === 'host' ? 'selected' : ''} aria-pressed={settingsTab === 'host'} onClick={() => setSettingsTab('host')}>Host configuration</button></nav>
-      {state && <section className="panel" aria-label="Console preferences" hidden={settingsTab !== 'preferences'}>
-        <div className="section-heading"><h2>Console preferences</h2><span className="badge">THIS PAGE</span></div>
-        <p className="muted">Preferences for this browser page. They never start work on their own.</p>
-        <p className="fine">Launch profiles live with their agents: worktree agents&apos; in{' '}
-          <button type="button" className="inline-link" onClick={() => { setAgentKind('workspace'); setWorkspaceSection('profiles'); showTab('agents'); }}>Agents → Workspace agents → Profiles</button>,
-          Helper&apos;s in{' '}<button type="button" className="inline-link" onClick={() => { setAgentKind('helper'); setHelperSection('profiles'); showTab('agents'); }}>Agents → Helper → Profiles</button>{' '}
-          and the Background assistant&apos;s in{' '}
-          <button type="button" className="inline-link" onClick={() => { setAgentKind('background'); setBackgroundSection('profiles'); showTab('agents'); }}>Agents → Background assistant → Profiles</button>.</p>
-        <label className="readiness"><input type="checkbox" aria-label="Stay unlocked on this device" checked={stayUnlocked} onChange={(e) => rememberToken(e.target.checked)} />
-          Stay unlocked on this device: keep the host access token in this browser so reopening the page does not ask for it. Anyone who can use this browser profile can then open the console; the host still checks the token on every request. <strong>Lock</strong> always forgets the token.</label>
+      {state && <section aria-label="Console preferences" hidden={settingsTab !== 'preferences'}>
+        <div className="panel"><ThemePicker /></div>
+        <section className="panel" aria-labelledby="browser-access-heading">
+          <h2 id="browser-access-heading">Browser access</h2>
+          <label className="readiness"><input type="checkbox" checked={stayUnlocked} onChange={(e) => rememberToken(e.target.checked)} aria-describedby="stay-unlocked-help" />
+            Stay unlocked on this device</label>
+          <p className="fine" id="stay-unlocked-help">Keep the host access token in this browser so reopening the console does not ask for it. Anyone who can use this browser profile can then open the console; the host still checks the token on every request. <strong>Lock</strong> always forgets the token.</p>
+        </section>
+        <nav className="panel" aria-labelledby="launch-profile-links-heading">
+          <h2 id="launch-profile-links-heading">Launch profiles</h2>
+          <div className="profile-shortcuts">
+            <button type="button" onClick={() => { setAgentKind('workspace'); setWorkspaceSection('profiles'); showTab('agents'); }}>Agents → Workspace agents → Profiles</button>
+            <button type="button" onClick={() => { setAgentKind('helper'); setHelperSection('profiles'); showTab('agents'); }}>Agents → Helper → Profiles</button>
+            <button type="button" onClick={() => { setAgentKind('background'); setBackgroundSection('profiles'); showTab('agents'); }}>Agents → Background assistant → Profiles</button>
+          </div>
+        </nav>
       </section>}
       <section className="panel settings-panel" aria-label="Host configuration" hidden={settingsTab !== 'host'}>
         <h2>Host configuration</h2>

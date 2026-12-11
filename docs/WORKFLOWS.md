@@ -391,7 +391,7 @@ Other activity labels open the agent’s row. The gear opens that agent’s sett
 **Run settings** shows the next run’s policy
 and branch choices. **Run details** shows the owned run’s frozen policy and roster.
 These panels share one slot per worktree. Switching away from a recovery confirmation
-requires confirming it afresh. Global Settings holds console preferences and host configuration.
+requires confirming it afresh. Global Settings holds console preferences, including this browser’s color theme, and host configuration.
 
 In Implementation, each agent’s toolbar has two fixed icon tabs. The terminal prompt
 opens **Terminal** and the sliders open **Control**. Hover or focus either icon for its

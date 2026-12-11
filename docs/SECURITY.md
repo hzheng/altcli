@@ -22,8 +22,9 @@ page reopens without it (anyone using that browser profile can then open the
 console; the host still checks the token on every request, a refused token is
 dropped, and Lock always forgets it). Never use NEXT_PUBLIC_* for a secret. Hook posting is
 restricted to loopback; ordinary remote access uses private Tailscale Serve, not
-public Funnel. Production CSP, device pairing/revocation and rate-limit hardening
-remain acceptance work, not claimed protections.
+public Funnel. The theme initializer and palette stylesheet are fixed inline content.
+Include their hashes or supply nonces when configuring a production CSP. Production CSP,
+device pairing/revocation and rate-limit hardening remain acceptance work, not claimed protections.
 
 ## Delivery and execution
 

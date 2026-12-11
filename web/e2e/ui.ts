@@ -144,3 +144,9 @@ export async function handOff(card: Locator, mode: 'commit' | 'commit_relay') {
 export function observationTransport(url: string) {
   return /^\/api\/v1\/terminals(?:\/[a-f0-9-]+\/(?:resize|close))?$/.test(new URL(url).pathname);
 }
+
+export async function openThemePicker(page: Page) {
+  await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Console preferences' }).click();
+  return page.getByRole('group', { name: 'Color theme', exact: true });
+}

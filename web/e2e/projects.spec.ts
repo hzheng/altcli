@@ -2,7 +2,7 @@ import { expect, test, type Page, type APIRequestContext } from '@playwright/tes
 import type { WorkspaceDiscovery, WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
 import type { DirectoryListing, FinishPreview, ProjectWorktree, TaskFinish, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreePreview } from '../src/contracts/projects';
-import { observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
+import { openThemePicker, observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
 
 const token = 'a'.repeat(64); // test fixture only
 const headers = { Authorization: `Bearer ${token}` };
@@ -1448,4 +1448,19 @@ test('Finish branch stops recovery for agents whose sessions are gone, while an 
   const stop = panel.getByRole('button', { name: 'Stop recovery for 1 agent', exact: true });
   await expect(stop).toBeEnabled(); await stop.click();
   await expect.poll(() => bodies).toEqual([{ requestId: shown.requestId, digest: shown.digest, outcome: 'close', stopActive: false, confirm: true }]);
+});
+
+test('a read-only host allows this browser to change its color theme', async ({ page, request }) => {
+  await page.route('**/api/v1/config', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), inputEnabled: false } });
+  });
+  await fixture(page, request, false);
+  const group = await openThemePicker(page);
+  const writes: string[] = [];
+  page.on('request', req => { if (req.method() !== 'GET' && !observationTransport(req.url())) writes.push(req.url()); });
+  const radio = group.getByRole('radio', { name: 'Solarized Light', exact: true });
+  await radio.check(); await expect(radio).toBeChecked();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(253, 246, 227)');
+  expect(writes).toEqual([]);
 });

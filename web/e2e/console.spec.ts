@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { WorkflowState, HookEvent, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, expandAgents, expandWorktree, editSettings, expand, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
+import { openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, expandAgents, expandWorktree, editSettings, expand, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 test.describe.configure({ mode: 'serial' });
@@ -342,7 +342,7 @@ test('Console project switching leaves an active run intact', async ({ page, req
   expect(after.runs.find(r => r.currentCommandId === command.id)).toEqual(before.runs.find(r => r.currentCommandId === command.id));
   expect(writes).toEqual([]);
 });
-test('an interrupted worker displays Interrupted, including durable execution evidence after backend restart', async ({ page, request }, info) => {
+test('an interrupted worker displays Interrupted, with themed history and durable execution evidence after backend restart', async ({ page, request }, info) => {
   // State presentation fixture; exact native correlation and ownership are exercised in server/hook tests.
   const pair = await post(request, 'pairs', { name: 'Interrupt fixture', sessions: ['codex', 'claude'] });
   const command = await post(request, 'commands', { requestId: crypto.randomUUID(), agentId: 'codex', kind: 'instruction', text: 'Review current changes', handoff: true, pairId: pair.id, autoContinue: true, confirmReady: true });
@@ -378,7 +378,12 @@ test('an interrupted worker displays Interrupted, including durable execution ev
   const historyBox = (await history.boundingBox())!, recoveryBox = (await recovery.boundingBox())!;
   expect(recoveryBox.y + recoveryBox.height).toBeLessThanOrEqual(historyBox.y);
   const activityRow = page.locator('details.activity-warning').filter({ has: activity });
-  await expect(history).toHaveCSS('background-color', await activityRow.evaluate(el => getComputedStyle(el).backgroundColor));
+  for (const label of ['AltCLI Light', 'Nord', 'AltCLI Classic']) {
+    const picker = await openThemePicker(page);
+    await picker.getByRole('radio', { name: label, exact: true }).check();
+    await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Console', exact: true }).click();
+    await expect(history).toHaveCSS('background-color', await activityRow.evaluate(el => getComputedStyle(el).backgroundColor));
+  }
   await expect(page.locator('details.history + .workbench')).toBeVisible();
   const historyLabel = history.locator('> summary .details-label');
   const arrow = () => historyLabel.evaluate(label => getComputedStyle(label, '::after').content);

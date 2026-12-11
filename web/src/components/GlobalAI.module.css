@@ -1,4 +1,4 @@
-.panel { border: 1px solid #7a808855; border-radius: 12px; padding: 20px; margin: 20px 0; }
+.panel { border: 1px solid var(--helper-line); border-radius: 12px; padding: 20px; margin: 20px 0; }
 .panel p { margin: 12px 0; overflow-wrap: anywhere; }
 .panel h2 { margin-bottom: 16px; }
 .panel label:not(.choice) { display: grid; gap: 8px; margin: 14px 0; }
@@ -7,11 +7,13 @@
 .choice input { flex: 0 0 auto; margin-top: 4px; }
 .tools { display: flex; gap: 10px; flex-wrap: wrap; }
 .tools button, .panel button { min-height: 40px; }
-.preview { margin-top: 16px; padding: 16px; border: 1px solid #7a808855; border-radius: 8px; }
+.preview { margin-top: 16px; padding: 16px; border: 1px solid var(--helper-line); border-radius: 8px; }
 .preview pre, .panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.terminal { background: #10151d; color: #e6ecf5; border-radius: 12px; padding: 12px; min-height: 400px; }
-.warning { border-left: 3px solid #ad7f20; padding: 10px 14px; margin: 16px 0; }
-.run { border-bottom: 1px solid #7a808855; padding: 12px 0; }
+.terminal { background: var(--helper-term-bg); color: var(--helper-term-text); border-radius: 12px; padding: 12px; min-height: 400px; }
+.terminal :global(.native-terminal) { background: var(--helper-controls-bg); color: var(--helper-controls-text); }
+.terminal pre { background: var(--helper-term-bg); color: var(--helper-term-text); }
+.warning { border-left: 3px solid var(--helper-warn); padding: 10px 14px; margin: 16px 0; }
+.run { border-bottom: 1px solid var(--helper-line); padding: 12px 0; }
 .run button { display: block; margin-top: 10px; }
 .evidence { max-height: 520px; overflow: auto; margin: 12px 0; }
 @media (max-width: 700px) { .panel { padding: 14px; } }

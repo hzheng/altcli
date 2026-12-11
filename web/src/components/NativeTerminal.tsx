@@ -1,4 +1,6 @@
 'use client';
+import { currentTheme, useThemeChoice } from '../client/theme-choice';
+import { resolveTheme } from '../client/themes';
 import { useEffect, useLayoutEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { TerminalConnection, TerminalFrame, TerminalTarget, KeyboardResult, ManualWriter } from '../contracts/terminals';
@@ -94,6 +96,10 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   const mount = useRef<HTMLDivElement>(null), terminal = useRef<Terminal | null>(null), body = useRef<HTMLDivElement>(null);
   // One input event may span several 4 KiB chunks; `start` marks each event's first chunk. `failed` makes the next toggle reconnect first.
   const live = useRef<{ id: string; bootId: string; paneId: string; sessionId: string; generation: string; writer: boolean; ready: boolean; failed: boolean; seq: number; queue: Queued[]; bytes: number; sending: boolean; draining: Promise<void> | null; ws: WebSocket } | null>(null);
+  const theme = useThemeChoice();
+  useEffect(() => {
+    if (terminal.current) terminal.current.options.theme = resolveTheme(theme).terminal;
+  }, [theme]);
   const [connected, setConnected] = useState(false), [native, setNative] = useState(false), [writer, setWriter] = useState(false);
   const [capture, setCapture] = useState(false), [notice, setNotice] = useState(autoInput ? 'Connecting to terminal…' : 'Open a terminal to observe this pane.'), [active, setActive] = useState('');
   const [busy, setBusy] = useState(false), [epoch, setEpoch] = useState(1);
@@ -305,7 +311,7 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       const [{ Terminal }, { FitAddon }] = await Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]);
       if (disposed || !mount.current) return;
       term = new Terminal({ cols: 80, rows: 24, scrollback: 3000, disableStdin: true, convertEol: false, cursorBlink: false, allowProposedApi: false, screenReaderMode: screenReaderRef.current,
-        linkHandler: { activate: (_event, text) => { try { const url=new URL(text); if(['http:','https:'].includes(url.protocol)&&window.confirm(`Open terminal link?\n${url.href}`)) window.open(url.href,'_blank','noopener,noreferrer'); } catch {} } }, theme: {background:'#101719',foreground:'#dae4e2'}, fontSize: 13 });
+        linkHandler: { activate: (_event, text) => { try { const url=new URL(text); if(['http:','https:'].includes(url.protocol)&&window.confirm(`Open terminal link?\n${url.href}`)) window.open(url.href,'_blank','noopener,noreferrer'); } catch {} } }, theme: resolveTheme(currentTheme()).terminal, fontSize: 13 });
       const fit = new FitAddon(); term.loadAddon(fit); term.open(mount.current); terminal.current = term;
       // Consume clipboard/title-changing escapes; output never controls the browser clipboard, links or page title.
       term.parser.registerOscHandler(52, () => true); term.parser.registerOscHandler(0, () => true); term.parser.registerOscHandler(2, () => true);

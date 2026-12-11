@@ -56,7 +56,7 @@ background server is enabled by default in that version; its hooks do not inheri
 the terminal's `TMUX`/`TMUX_PANE`, so AltCLI cannot attribute turns to that pane.
 This affects prompts submitted directly in xterm as well as Control commands.
 The Codex launch preset includes `--no-daemon`; add it to existing profiles under
-Settings → Launch profiles, then let current work finish before relaunching. A profile
+Agents → Workspace agents → Profiles, then let current work finish before relaunching. A profile
 whose executable is `codex` (including an absolute path) without the flag is marked **needs
 --no-daemon** in the saved-profile row, warned about in its editor, where **Add
 --no-daemon** inserts it, and in the launch preview before any session starts.
@@ -459,7 +459,7 @@ To launch agents from AltCLI:
 1. In **Projects**, enter the absolute path of the repository's main checkout under
    **Main/default starting checkout** (or choose **Browse…**, open the folder and
    **Select this directory**), check the branch shown, and choose **Add project**.
-2. In **Settings → Console preferences → Launch profiles**, choose **New ▾** and then
+2. In **Agents → Workspace agents → Profiles**, choose **New ▾** and then
    **Claude preset**, **Codex preset** or **Other**. The preset fills the label, the executable
    name and the adapter hint. Add literal arguments with **Add argument**, keep
    **Enabled** checked, and choose **Save profile**. The executable is a name found
