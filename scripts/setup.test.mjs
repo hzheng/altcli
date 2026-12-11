@@ -128,3 +128,71 @@ test('setup in a linked worktree installs dependencies, verifies the main instal
   assert.ok(!settings.includes(linked), 'The worktree never enters the host configuration.');
   const again = f.run({}, linked); assert.equal(again.status, 0, again.stderr); assert.match(again.stdout, /nothing was overwritten/);
 });
+test('the development launcher shares the configured store and socket across checkouts and ports', (t) => {
+  const f = fixture(t); const linked = worktreeOf(f); const token = 'b'.repeat(64);
+  writeFileSync(join(f.scratch, 'bin', 'npm'), `#!/usr/bin/env node
+const names = ['ALTCLI_TOKEN', 'ALTCLI_DATA_DIR', 'ALTCLI_TMUX_SOCKET', 'ALTCLI_ENV', 'ALTCLI_URL', 'ALTCLI_ALLOWED_ORIGINS'];
+console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), env: Object.fromEntries(names.map((name) => [name, process.env[name]])) }));
+`, { mode: 0o755 });
+  // The store and tmux endpoint stay shared; HTTP and new agents' hooks follow the selected port.
+  const main = { ALTCLI_DATA_DIR: join(f.scratch, 'main-store'), ALTCLI_TMUX_SOCKET: join(f.scratch, 'main.sock'), ALTCLI_URL: 'http://127.0.0.1:8787', ALTCLI_ALLOWED_ORIGINS: 'http://127.0.0.1:8787' };
+  const settings = join(f.root, 'web', '.env.local');
+  writeFileSync(settings, Object.entries({ ALTCLI_TOKEN: token, ...main }).map(([key, value]) => `${key}=${value}\n`).join(''));
+  delete f.env.ALTCLI_DATA_DIR; delete f.env.ALTCLI_TMUX_SOCKET;
+  const run = (checkout, args = [], extra = {}) => spawnSync(join(checkout, 'scripts', 'run-server.sh'), args, { cwd: f.scratch, env: { ...f.env,
+    ALTCLI_URL: main.ALTCLI_URL, ALTCLI_ALLOWED_ORIGINS: main.ALTCLI_ALLOWED_ORIGINS, ALTCLI_TOKEN: 'c'.repeat(64), ...extra }, encoding: 'utf8' });
+  const launched = (checkout, args = [], extra = {}) => { const result = run(checkout, args, extra); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout.split('\n').find(line => line.startsWith('{'))); };
+  const unprepared = run(linked); assert.equal(unprepared.status, 1); assert.ok(unprepared.stderr.includes(`Run node scripts/setup.mjs in ${linked} once`), unprepared.stderr);
+  for (const checkout of [f.root, linked]) mkdirSync(join(checkout, 'web', 'node_modules'));
+  for (const [checkout, port, ...args] of [[f.root, 8788], [f.root, 9000, '--port', '9000'], [linked, 8788]]) {
+    const { cwd, args: command, env } = launched(checkout, args);
+    assert.equal(cwd, checkout); assert.deepEqual(command, ['--prefix', 'web', 'run', 'dev', '--', '--port', String(port)]);
+    // The linked worktree has no settings of its own, so its server and hooks share the main checkout's token file, which
+    // is the hook's default and therefore not passed on.
+    assert.deepEqual(env, { ALTCLI_TOKEN: token, ALTCLI_DATA_DIR: main.ALTCLI_DATA_DIR, ALTCLI_TMUX_SOCKET: main.ALTCLI_TMUX_SOCKET,
+      ALTCLI_URL: `http://127.0.0.1:${port}`, ALTCLI_ALLOWED_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}` });
+  }
+  // Agents saved by a backend started with npm record neither hook setting; recovery requires the same values here.
+  const usual = launched(f.root, ['--port', '8787'], { ALTCLI_ENV: join(f.scratch, 'stale.env') }).env;
+  assert.equal(usual.ALTCLI_URL, undefined); assert.equal(usual.ALTCLI_ENV, undefined);
+  const own = join(linked, 'web', '.env.local'); writeFileSync(own, `ALTCLI_TOKEN=${token}\n`);
+  assert.equal(launched(linked).env.ALTCLI_ENV, own); rmSync(own);
+  const overrides = { ALTCLI_DATA_DIR: join(f.scratch, 'configured-store'), ALTCLI_TMUX_SOCKET: join(f.scratch, 'configured.sock') };
+  const overridden = launched(linked, [], overrides).env;
+  assert.equal(overridden.ALTCLI_DATA_DIR, overrides.ALTCLI_DATA_DIR);
+  assert.equal(overridden.ALTCLI_TMUX_SOCKET, overrides.ALTCLI_TMUX_SOCKET);
+  writeFileSync(settings, `ALTCLI_TOKEN=${token}\n`);
+  for (const checkout of [f.root, linked]) {
+    const defaults = launched(checkout).env;
+    assert.equal(defaults.ALTCLI_DATA_DIR, undefined, 'Use the application default store when unconfigured.');
+    assert.equal(defaults.ALTCLI_TMUX_SOCKET, undefined, 'Use the default tmux server when unconfigured.');
+  }
+  assert.equal(existsSync(join(f.env.HOME, '.local', 'share', 'altcli-dev')), false);
+  for (const port of ['0', '65536', '80a']) { const refused = run(f.root, ['--port', port]); assert.equal(refused.status, 1); assert.match(refused.stderr, /Port must be an integer/); }
+});
+test('production builds before starting and preserves shared configuration and HTTPS access', (t) => {
+  const f = fixture(t); const linked = worktreeOf(f); const token = 'd'.repeat(64);
+  const settings = join(f.root, 'web', '.env.local');
+  const main = { ALTCLI_TOKEN: token, ALTCLI_DATA_DIR: join(f.scratch, 'store'), ALTCLI_TMUX_SOCKET: join(f.scratch, 'tmux.sock'),
+    ALTCLI_ALLOWED_ORIGINS: 'https://host.example:9443,http://127.0.0.1:8787' };
+  writeFileSync(settings, Object.entries(main).map(([key, value]) => `${key}=${value}\n`).join(''));
+  mkdirSync(join(linked, 'web', 'node_modules'));
+  for (const key of Object.keys(main)) delete f.env[key];
+  writeFileSync(join(f.scratch, 'bin', 'npm'), `#!/usr/bin/env node
+const names = ['NODE_ENV', 'ALTCLI_TOKEN', 'ALTCLI_DATA_DIR', 'ALTCLI_TMUX_SOCKET', 'ALTCLI_ENV', 'ALTCLI_URL', 'ALTCLI_ALLOWED_ORIGINS'];
+console.log(JSON.stringify({cwd:process.cwd(), args:process.argv.slice(2), env:Object.fromEntries(names.map(name => [name, process.env[name]]))}));
+`, { mode: 0o755 });
+  for (const [port, args] of [[8787, []], [9000, ['--port', '9000']]]) {
+    const result = spawnSync(join(linked, 'scripts', 'run-server.sh'), ['--production', ...args], {
+      cwd: f.scratch, env: { ...f.env, NODE_ENV: 'development' }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = result.stdout.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+    assert.deepEqual(calls.map(call => call.args), [['--prefix', 'web', 'run', 'build'], ['--prefix', 'web', 'start', '--', '--port', String(port)]]);
+    for (const call of calls) {
+      assert.equal(call.cwd, linked);
+      assert.deepEqual(call.env, { ...main, NODE_ENV: 'production', ...(port === 8787 ? {} : { ALTCLI_URL: `http://127.0.0.1:${port}` }),
+        ALTCLI_ALLOWED_ORIGINS: [...new Set([...main.ALTCLI_ALLOWED_ORIGINS.split(','), `http://127.0.0.1:${port}`, `http://localhost:${port}`])].join(',') });
+    }
+  }
+});

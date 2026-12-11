@@ -12,12 +12,13 @@ From the main AltCLI checkout, run:
 
 ```bash
 node scripts/setup.mjs
-npm --prefix web run dev
+scripts/run-server.sh -P
 ```
 
 Setup installs web dependencies, links the handoff skills, configures the CLI hooks
 and creates `web/.env.local` on first use. Restart existing coding CLIs to pick up
-the hooks. For Codex 0.157+, launch with `codex --no-daemon` in tmux and review
+the hooks. The server script builds and starts production on port 8787.
+For Codex 0.157+, launch with `codex --no-daemon` in tmux and review
 and trust the AltCLI hooks in `/hooks`. Open `http://127.0.0.1:8787` and enter
 the token from `web/.env.local`. New configurations enable native terminals and
 agent launches. For a read-only first look, set
@@ -107,6 +108,24 @@ SQLite workflow store and tmux transport. Run one backend per store. Restart aft
 server-code changes once deliveries settle. **Settings → Console preferences** includes
 the light and dark themes for this browser. **Settings → Host configuration** controls
 Stage relay availability and automatic agent recovery for the host.
+
+Run `node scripts/setup.mjs` once in each checkout. After active deliveries settle,
+stop the other backend using the same database, then run on the server host:
+
+```bash
+scripts/run-server.sh                    # development, port 8788
+scripts/run-server.sh -P                 # build and start production, port 8787
+scripts/run-server.sh mbp26 -p 9000       # development + tunnel to mbp26, port 9000
+```
+
+The launcher shares the configured database and tmux socket. It reads this checkout's
+`web/.env.local`, falling back to the main checkout's file for a linked worktree.
+Existing agents keep their hook port; use `-p 8787` for the normal main endpoint.
+
+With a client host supplied, open the printed localhost URL on that client using the
+server's token. Ctrl+C closes the tunnel and stops the server, allowing up to 35
+seconds for shutdown. See `scripts/run-server.sh -h` for options, or
+`scripts/connect.sh -h` for a separate client-side tunnel.
 
 From the repository root, run the standard checks or the gate that also runs browser tests:
 
