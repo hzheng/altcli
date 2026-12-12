@@ -1,4 +1,5 @@
 'use client';
+import { ExecutableSourceLabel } from './ExecutableSourceLabel';
 import { CommandButton } from './CommandActivity';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type { GlobalAIPreview, GlobalAIView, ToolReply } from '../contracts/global-ai';
@@ -121,7 +122,7 @@ export function GlobalAI({ token, clientInstanceId, section, onSection, profiles
           <CommandButton type="button" disabled={busy || !profile || !view.enabled || held || unknownStart} onClick={() => operate(async () => {
             setPreview(await action({ action: 'preview', profileId: profile }) as GlobalAIPreview); setConfirmed(false);
           })}>Preview Helper launch</CommandButton>
-          {preview && <div className={styles.preview}><p>{preview.sessionName}</p><p>{preview.directory}</p><pre>{JSON.stringify([preview.executable, ...preview.args], null, 2)}</pre>
+          {preview && <div className={styles.preview}><p>{preview.sessionName}</p><p>{preview.directory}</p><pre>{JSON.stringify([preview.executable, ...preview.args], null, 2)}</pre>{preview.executableSource && <ExecutableSourceLabel source={preview.executableSource}/>}
             <label className={styles.choice}><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />I approve this native launch and sharing AltCLI records for all projects on this host with its model provider.</label>
             <CommandButton type="button" disabled={busy || !confirmed || held || unknownStart} onClick={() => operate(async () => {
               setPendingStartId(preview.id); setConfirmed(false);

@@ -622,7 +622,9 @@ test('unregistered agents are immediately usable; inline name saves on Enter and
   await editWorkspace(page, 'other');
   const detail = workspace(page, 'other');
   await expect(detail.getByRole('button', { name: /Register|Rename|Remove/ })).toHaveCount(0);
-  await expect(detail.getByLabel('Include zsh %2')).toBeDisabled();
+  // The managed agent table omits the shell in %2 entirely.
+  await expect(detail.getByRole('row').filter({ hasText: 'zsh' })).toHaveCount(0);
+  await expect(detail.getByRole('checkbox', { name: /^Include / })).toHaveCount(1);
   await expect(detail.getByLabel('Include demo')).toBeChecked();
   const original = (await state(request)).sessions.find((session) => session.identity.paneId === '%3')!;
   const name = detail.getByLabel('Name for Codex %3'); await expect(name).toHaveValue('demo');
@@ -662,7 +664,10 @@ test('a workspace with one registered eligible agent automatically forms a solo 
   await unlock(page); await openTab(page, 'Projects');
   await editWorkspace(page, 'other');
   await expect(page.getByLabel('Workspace group members')).toHaveText('Other Codex');
-  await expect(workspace(page, 'other').getByRole('checkbox')).toHaveCount(2);
+  const members = workspace(page, 'other').getByRole('checkbox');
+  await expect(members).toHaveCount(1);
+  await expect(members).toHaveAccessibleName('Include Other Codex');
+  await expect(members).toBeChecked();
   await openTab(page, 'Console');
   await expect(page.locator('article.pane .pane-name')).toHaveText(['Other Codex']);
   await expect(page.getByLabel('Other Codex native output')).toHaveCount(1); await expect(page.getByLabel('Codex native output', { exact: true })).toHaveCount(0);

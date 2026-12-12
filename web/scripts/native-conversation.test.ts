@@ -19,12 +19,12 @@ import { agentFor, saveAgent } from '../src/server/agent-records.ts';
 import { foregroundCheckpoint, launchProcess } from '../src/server/provider-checkpoint.ts';
 import { codexConversation, conflictingWriters } from '../src/server/codex-conversation.ts';
 import { sessionNamesOf } from '../src/core/session-names.ts';
+import { claudeReleaseVersion } from '../src/core/policy.ts';
 
 test('installed Claude automatically resumes saved conversations after tmux loss and retains ownership through its native handshake',async t=>{
   const launcher=resolveExecutable('claude');
-  const candidate=launcher && resolveExecutable(join(dirname(await realpath(launcher)), '2.1.337'));
-  const cli=candidate && await realpath(candidate);
-  if(!cli?.endsWith('/claude/versions/2.1.337')){t.skip('Requires the qualified Claude 2.1.337 native installation');return;}
+  const cli=launcher && await realpath(launcher);
+  if(!cli||!claudeReleaseVersion(cli)){t.skip('Requires a native Claude installation');return;}
   const dir=await realpath(await mkdtemp(join(tmpdir(),'ac-restore-'))),repo=join(dir,'repo'),provider=join(dir,'claude');
   await mkdir(repo);await mkdir(provider);
   const envBefore={...process.env};
@@ -70,6 +70,17 @@ test('installed Claude automatically resumes saved conversations after tmux loss
     }
     await until(async()=>{original.importObservations();return original.recoveryViews().every(r=>r.lastActivity?.state==='idle');},views);
     await until(async()=>{original.importObservations();return original.recoveryViews().every(r=>r.history.length>0);},views);
+    const record=agentFor(store.db,item)!;
+    const current=await foregroundCheckpoint(item,record);
+    assert.equal(current?.id,id);
+    // A registry entry for this PID and conversation still cannot confirm a different executable version.
+    const other=join(dir,'other','sessions');
+    await mkdir(other,{recursive:true});
+    await writeFile(join(other,item.identity!.panePid+'.json'),JSON.stringify({
+      version:'0.0.0',pid:Number(item.identity!.panePid),procStart:current!.start,cwd:repo,
+      tmux:item.sessionName+':'+item.windowId+'.'+item.identity!.paneId,kind:'interactive',entrypoint:'cli',sessionId:id,
+    }),{mode:0o600});
+    assert.equal(await foregroundCheckpoint(item,{...record,environment:{...record.environment,CLAUDE_CONFIG_DIR:dirname(other)}}),null);
     const namesAndPids=()=>run(['list-panes','-a','-F','#{session_name} #{pane_id} #{pane_pid}']);
     const inventory=await namesAndPids(),requests=modelRequests;
     const quiet=service();await quiet.runRecovery();

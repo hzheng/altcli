@@ -55,9 +55,10 @@ export function CommandForm({ onSubmit, activityLabel, ...props }: Omit<Componen
 }
 
 /** The state and discovery polls cover every checkout independently of the selected tab. */
-export function CommandStatus({ pending, state, discovery, stale, discoveryStale, awaitingStatus }: {
+export function CommandStatus({ pending, state, discovery, stale, discoveryStale, awaitingStatus, upgrade }: {
   pending: { label: string }[]; state: WorkflowState | null; discovery: WorkspaceDiscovery | null; stale: boolean; discoveryStale: boolean;
   awaitingStatus: boolean;
+  upgrade: { name: string; stale: boolean } | null;
 }) {
   const labels = pending.map(entry => `In progress · ${entry.label}`);
   const waiting: string[] = [];
@@ -105,6 +106,7 @@ export function CommandStatus({ pending, state, discovery, stale, discoveryStale
     waiting.push(`${stale ? 'Last reported · ' : ''}${diagnosis === 'queued' ? 'Background diagnosis queued' : 'Background diagnosis needs inspection'}`);
   }
   if (state?.backgroundActivity?.executing) observed('Background action in progress');
+  if (upgrade) observed(`Upgrading ${upgrade.name}`, upgrade.stale);
   const details = [...labels, ...waiting];
   return <div className="command-status" role="status" aria-label="Command activity" aria-atomic="true">
     {details.length > 0 && <>{labels.length > 0 && <span className="command-spinner" aria-hidden="true" />}<span>{details.join(' • ')}</span></>}

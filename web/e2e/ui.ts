@@ -77,7 +77,7 @@ export async function showSurface(page: Page, surface: 'Terminal' | 'Control') {
   if (await button.evaluateAll(buttons => buttons.some(button => button.getAttribute('aria-selected') === 'false'))) await button.click();
 }
 /** Opens Agents on one kind and, optionally, one of that kind's sections. Navigation only: it starts, sends and approves nothing. */
-export async function openAgents(page: Page, kind: 'Workspace agents' | 'Helper' | 'Background assistant', section?: string) {
+export async function openAgents(page: Page, kind: 'Workspace agents' | 'Helper' | 'Background assistant' | 'CLI installations', section?: string) {
   await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Agents', exact: true }).click();
   // The Background kind's name also carries its count of items not yet seen.
   await page.getByRole('navigation', { name: 'Agent kinds' }).getByRole('button', { name: kind }).click();

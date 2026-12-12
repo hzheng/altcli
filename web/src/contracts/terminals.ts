@@ -8,6 +8,8 @@ export interface ManualWriter {
   connectionId: string; clientInstanceId: string; generation: string; target: TerminalTarget;
   identity: PaneIdentity | null; sessionId: string | null;
   revision: number; live: boolean; bytes: number; inputMayHaveOccurred: boolean;
+  /** Last frame admitted for this generation. Absent before input and on older records. */
+  lastInputSeq?: number;
 }
 export interface ManualSession {
   /** Captured at admission. Null (or absent in historical records) covers the whole server. */

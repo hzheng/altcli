@@ -84,9 +84,11 @@ test('terminal status is informational; focus and keys in Display admit nothing,
   await expect(terminal.getByRole('textbox',{name:'Codex terminal input'})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Claim keyboard',exact:true})).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed','false');await expect(terminal.getByRole('group',{name:'Terminal keys'})).toHaveCount(0);
+  await expect(toggle).toHaveText('⌨️');await expect(toggle).toHaveAccessibleDescription(/^Enable manual input/);
   await terminal.locator('.xterm-helper-textarea').focus();await page.keyboard.insertText('x');await page.keyboard.press('Enter');
   await page.waitForTimeout(300);expect((await state(request)).manualSessions??[]).toHaveLength(0);
   await toggle.click();await expect(badge(terminal,'Typing enabled')).toBeVisible();await expect(toggle).toHaveAttribute('aria-pressed','true');
+  await expect(toggle).toHaveText('👁️');await expect(toggle).toHaveAccessibleDescription(/^Switch to view only/);
   await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();await page.keyboard.insertText('x');
   await expectKeyboard(page,'Codex');
   await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.bytes).toBe(1);
@@ -297,9 +299,21 @@ test('copy mode keeps the native terminal mounted and its keyboard generation in
 test('Clear context lists this checkout’s typing, stops and reconciles it, then keeps its receipt',async({page,request})=>{
   const card=await openKeyboard(page),pane=page.getByRole('article',{name:'Codex pane',exact:true});
   const sent=async()=>(await state(request)).commands.filter(c=>c.agentId==='codex'&&c.text==='/clear').length,before=await sent();
+  // Keep the displayed state one frame behind this page's own confirmed input until typing stops.
+  const reviewed=(await state(request)).manualSessions![0]!;
+  await page.route('**/api/v1/state',async route=>{
+    const response=await route.fetch(),body:WorkflowState=await response.json();
+    body.manualSessions=body.manualSessions?.map(m=>m.id===reviewed.id&&m.live?reviewed:m);
+    await route.fulfill({response,json:body});
+  });
+  const typed=page.waitForResponse(r=>r.url().endsWith('/input')&&r.request().postDataJSON().seq===2);
+  await card.locator('.xterm-helper-textarea').focus();await page.keyboard.insertText('x');
+  expect(await (await typed).json()).toMatchObject({seq:2});
+  await page.waitForResponse(async r=>r.url().endsWith('/api/v1/state')&&(await r.json()).manualSessions[0]?.bytes===3);
   await pane.getByRole('button',{name:'Clear context…',exact:true}).click();
   const confirmation=pane.getByRole('region',{name:'Clear context for Codex',exact:true});
   await expect(confirmation.getByRole('list',{name:'Consequences of clearing context',exact:true})).toContainText('Typing stops in Codex (this browser)');
+  await expect(confirmation).toContainText('Manual terminal input (3 bytes)');
   await confirmation.getByRole('button',{name:'Clear Codex context',exact:true}).click();
   const receipt=pane.getByRole('status').filter({hasText:'/clear sent to Codex'});
   await expect(receipt).toBeVisible();await expect(badge(card,'Typing enabled')).toHaveCount(0);
@@ -307,6 +321,52 @@ test('Clear context lists this checkout’s typing, stops and reconciles it, the
   // The refreshed view no longer lists any hold; the receipt of this click stays.
   await expect(page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true})).toBeVisible();
   await expect(receipt).toBeVisible();expect(await sent()).toBe(before+1);
+});
+test('Clear context keeps the hold if another client types through the frozen connection before stop',async({page,request})=>{
+  await openKeyboard(page);
+  const pane=page.getByRole('article',{name:'Codex pane',exact:true});
+  const writes:string[]=[];
+  page.on('request',r=>{if(r.url().endsWith('/terminals/reconcile')||r.url().endsWith('/sessions/clear-context'))writes.push(r.url());});
+  await page.route('**/api/v1/terminals/stop',async route=>{
+    const [writer]=route.request().postDataJSON().writers;
+    await post(request,`terminals/${writer.connectionId}/input`,{generation:writer.generation,seq:2,encoding:'utf8',data:'x'});
+    await route.continue();
+  },{times:1});
+  await page.waitForResponse(async r=>r.url().endsWith('/api/v1/state')&&(await r.json()).manualSessions[0]?.bytes===3);
+  await pane.getByRole('button',{name:'Clear context…',exact:true}).click();
+  const confirmation=pane.getByRole('region',{name:'Clear context for Codex',exact:true});
+  await expect(confirmation).toContainText('Manual terminal input (3 bytes)');
+  await confirmation.getByRole('button',{name:'Clear Codex context',exact:true}).click();
+  await expect(pane.getByRole('status').filter({hasText:'Manual input changed after your review'})).toBeVisible();
+  expect(writes).toEqual([]);
+  expect((await state(request)).manualSessions![0]).toMatchObject({live:false,reconciliationRequired:true,bytes:4});
+});
+test('Clear context requires another review when another tab joins, types and releases before this tab’s stop',async({page,request})=>{
+  const card=await openKeyboard(page),pane=page.getByRole('article',{name:'Codex pane',exact:true});
+  const sent=async()=>(await state(request)).commands.filter(c=>c.agentId==='codex'&&c.text==='/clear').length,before=await sent();
+  const reconciles:string[]=[];page.on('request',r=>{if(r.url().endsWith('/api/v1/terminals/reconcile'))reconciles.push(r.method());});
+  let arrived!:()=>void,proceed!:()=>void;
+  const stopping=new Promise<void>(r=>{arrived=r;}),joined=new Promise<void>(r=>{proceed=r;});
+  await page.route('**/api/v1/terminals/stop',async route=>{arrived();await joined;await route.continue();});
+  await pane.getByRole('button',{name:'Clear context…',exact:true}).click();
+  const confirmation=pane.getByRole('region',{name:'Clear context for Codex',exact:true});
+  await expect(confirmation.getByRole('list',{name:'Consequences of clearing context',exact:true})).toContainText('Typing stops in Codex (this browser)');
+  await confirmation.getByRole('button',{name:'Clear Codex context',exact:true}).click();
+  await stopping;
+  const other=await page.context().newPage();
+  try {
+    // Tab B joins the same checkout's period, types and returns to Display while this tab's stop is in flight.
+    await other.goto('/');await other.getByLabel('Host access token').fill('a'.repeat(64));await other.getByRole('button',{name:'Open console'}).click();
+    const bytes=await totalBytes(page),terminal=await toggleTerminal(other,'Claude');
+    await expect(badge(terminal,'Typing enabled')).toBeVisible();
+    await terminal.locator('.xterm-helper-textarea').focus();await other.keyboard.press('ArrowRight');
+    await expect.poll(()=>totalBytes(page)).toBe(bytes+3);
+    await terminal.getByRole('button',{name:'Terminal mode',exact:true}).click();await expect(badge(terminal,'Observing')).toBeVisible();
+  } finally {proceed();await other.close();}
+  await expect(pane.getByRole('status').filter({hasText:'Manual input changed after your review'})).toBeVisible();
+  await expect(badge(card,'Typing enabled')).toHaveCount(0);
+  expect(reconciles).toEqual([]);expect(await sent()).toBe(before);
+  expect(((await state(request)).manualSessions??[]).some(m=>m.reconciliationRequired)).toBe(true);
 });
 test('a copy-mode peer stays visible and blocks automated input without discarding the draft',async({page})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
@@ -826,7 +886,7 @@ test('Helper → Profiles saves the model as the only launchable profile Chat pr
     const sections=page.getByRole('navigation',{name:'Sections',exact:true});await openAgents(page,'Helper');
     // Helper uses Console's token. Worktree recovery stays in Console; with no conversation yet Chat is the start flow.
     await expect(page.getByRole('heading',{name:'Agents',level:1})).toBeVisible();await expect(page.getByLabel('AltCLI access token')).toHaveCount(0);
-    await expect(page.getByRole('navigation',{name:'Agent kinds'}).getByRole('button')).toHaveText(['Workspace agents','Helper','Background assistant']);
+    await expect(page.getByRole('navigation',{name:'Agent kinds'}).getByRole('button')).toHaveText(['Workspace agents','Helper','Background assistant','CLI installations']);
     const parts=page.getByRole('navigation',{name:'Helper sections'});
     await expect(parts.getByRole('button')).toHaveText(['Chat','Session','Profiles','Evidence','Guide']);
     await expect(parts.getByRole('button',{name:'Chat',exact:true})).toHaveAttribute('aria-pressed','true');
@@ -1018,9 +1078,12 @@ test('launch status refresh shows checking, unchanged results, changes and failu
     const controlsBox=(await controls.boundingBox())!;expect(controlsBox.y+controlsBox.height).toBeLessThanOrEqual(statusBox.y);
     const agents=page.getByRole('tab',{name:'Agents',exact:true}).filter({visible:true});
     const agentsBox=(await agents.boundingBox())!;expect(agentsBox.y+agentsBox.height).toBeLessThanOrEqual(statusBox.y);
-    const checkBox=(await check.boundingBox())!,cleanupBox=(await card.getByRole('button',{name:'Clean up…',exact:true}).boundingBox())!;
-    expect(Math.abs(checkBox.y+checkBox.height/2-cleanupBox.y-cleanupBox.height/2)).toBeLessThanOrEqual(1);
-    expect(cleanupBox.x).toBeGreaterThanOrEqual(checkBox.x+checkBox.width);
+    // Relaunch… is the next action beside the refresh. A narrow card can wrap Clean up… onto the following row.
+    const checkBox=(await check.boundingBox())!,relaunchBox=(await card.getByRole('button',{name:'Relaunch…',exact:true}).boundingBox())!;
+    const cleanupBox=(await card.getByRole('button',{name:'Clean up…',exact:true}).boundingBox())!;
+    expect(Math.abs(checkBox.y+checkBox.height/2-relaunchBox.y-relaunchBox.height/2)).toBeLessThanOrEqual(1);
+    expect(relaunchBox.x).toBeGreaterThanOrEqual(checkBox.x+checkBox.width);
+    expect(cleanupBox.y>=relaunchBox.y+relaunchBox.height||cleanupBox.x>=relaunchBox.x+relaunchBox.width).toBe(true);
     await card.scrollIntoViewIfNeeded();await check.click();await expect(card.getByRole('status')).toHaveText('Checking launch status…');
     await expect(card.getByRole('button',{name:'Checking…',exact:true})).toBeDisabled();await expect(sibling.getByRole('status')).toHaveCount(0);
     release();await expect(card.getByRole('status')).toContainText('running (unchanged)');

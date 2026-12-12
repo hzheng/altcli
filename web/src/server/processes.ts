@@ -51,7 +51,7 @@ export async function hostPaneProcesses(rootPid: string): Promise<HostPaneEviden
   return hostProcessesForPane(await processTable(), rootPid, String(process.pid), foreground);
 }
 /** Arguments are used transiently to identify CLI infrastructure, never returned or persisted. */
-function processArguments(): Promise<Map<string, string>> {
+export function processArguments(): Promise<Map<string, string>> {
   return new Promise((resolve, reject) => {
     execFile(spawnPath('ps'), ['-axo', 'pid=,args='], { encoding: 'utf8', timeout: 5000, maxBuffer: 8 * 1024 * 1024, shell: false }, (error, stdout) => {
       if (error) return reject(new AppError('PS_FAILED', 'Could not identify CLI infrastructure.', 409));
@@ -152,4 +152,14 @@ export async function paneProcessTree(rootPid: string): Promise<{ root: FinishPr
 export async function paneProcesses(rootPid: string): Promise<ProcessRecord[]> {
   const [rows, args] = await Promise.all([processTable(), processArguments()]);
   return processesForPane(rows.map((row) => ({ ...row, args: args.get(row.pid) })), rootPid);
+}
+/** A shell-backed adoption can return to a plain interactive shell, never a wrapper or script. */
+export async function paneShell(rootPid:string,childPid?:string) {
+  const [rows,args]=await Promise.all([processTable(),processArguments()]);
+  const root=rows.find(p=>p.pid===rootPid);
+  const shell=/^(?:\/[^\s]+\/)?-?(sh|bash|zsh|fish|dash|ksh|tcsh|csh)(?: (?:-[il]+|--noprofile|--norc))*$/.exec(args.get(rootPid)??'')?.[1];
+  if(!root||!shell||basename(root.command).replace(/^-/,'')!==shell||
+    (childPid ? !rows.some(p=>p.pid===childPid && p.ppid===rootPid) : paneMembers(rows,rootPid)!.size>0))
+    throw new AppError('RELAUNCH_SHELL','Cannot verify a plain pane shell without other jobs. Inspect the pane before relaunching.',409);
+  return shell;
 }

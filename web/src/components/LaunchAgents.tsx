@@ -1,4 +1,5 @@
 'use client';
+import { ExecutableSourceLabel } from './ExecutableSourceLabel';
 import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { SessionRegistration } from '../contracts/api';
@@ -12,6 +13,7 @@ import { isDirectCodexProfile, lacksCodexNoDaemon, usesCodexCodeModeHost } from 
 import { isTmuxAgentName, removedSessionName, resumableAfterStop, TMUX_AGENT_NAME_HINT } from '../core/session-names';
 import type { ConsoleAgentLink } from './Workspaces';
 import { LaunchCleanup } from './LaunchCleanup';
+import { Relaunch } from './Relaunch';
 import { prepared, useLatest, useMounted, useOverride, type Override } from './Holds';
 /** Only agent profiles launch worktree agents; Helper and Background assistant profiles never do. */
 const agentProfiles = (all: LaunchProfile[]) => all.filter(p => p.purpose === 'agent');
@@ -170,6 +172,9 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
           })}>Rename tmux to {label}</CommandButton> : <span className="fine">{TMUX_AGENT_NAME_HINT}</span>)}
       </div>}{(!(isMissing||isStopped)||item.status!=='running')&&<p>{tilde(item.message)}</p>}<div className="row-tools launch-actions">
       <CommandButton type="button" disabled={busy} onClick={()=>inspect(item)}>{inspection?.state==='checking'?'Checking…':'Refresh launch status'}</CommandButton>
+      {item.status==='running'&&!item.cleanup&&!isMissing&&!isStopped&&record?.launchId===item.id&&!record.pendingLaunchId&&
+        <Relaunch token={token} projectId={projectId} launchId={item.id} label={label} override={override} disabled={!enabled||!inputEnabled||busy||outerBusy||!!unknown||!!tree.error}
+          onChanged={async()=>{await refresh();await onChanged('Relaunch status refreshed.');}}/>}
       {usesCodexCodeModeHost(item)&&<CommandButton type="button" disabled={!enabled||!inputEnabled||busy} onClick={()=>checkFileRead(item)}>{inspection?.state==='reading'?'Checking file read…':'Check Codex file read'}</CommandButton>}
       {item.adopted ? release===item.id ? <><span>Stop tracking this agent and its recovery? The pane stays open.</span>
         <CommandButton type="button" disabled={!enabled||busy||outerBusy} onClick={()=>act(async()=>{
@@ -205,7 +210,7 @@ export function LaunchAgents({token,projectId,tree,workspace,sessions,enabled,in
       {!recreating&&agents.map((agent,i)=><div key={i} className="launch-agent"><label>Agent {i+1}<select aria-label={`Agent ${i+1} profile`} value={agent.profileId} disabled={busy||!!unknown} onChange={e=>{setAgents(agents.map((a,n)=>n===i?{profileId:e.target.value}:a));setPreview(null);}}><option value="">Choose profile</option>{profiles.filter(p=>p.enabled).map(p=><option value={p.id} key={p.id}>{p.label}</option>)}</select></label><button type="button" aria-label={`Remove agent ${i+1}`} disabled={busy||!!unknown} onClick={()=>{setAgents(agents.filter((_,n)=>n!==i));setPreview(null);}}>Remove agent</button></div>)}
       <div className="row-tools">{!recreating&&<button type="button" disabled={busy||!!unknown||agents.length>=6||!profiles.some(p=>p.enabled)} onClick={()=>{setAgents([...agents,{profileId:profiles.find(p=>p.enabled)?.id??''}]);setPreview(null);}}>Add agent</button>}
       {(!recreating||!preview||preview.blockers.length>0)&&<CommandButton type="button" disabled={busy||outerBusy||!enabled||held||(!recreating&&(!agents.length||agents.some(a=>!a.profileId)))||!!unknown} onClick={()=>act(async()=>{if(!await prepared(proceed,setError))return;setPreview(await api<LaunchPreview>(token,'launches/preview',{body:{projectId,...(recreating?{recreateLaunchIds:recreating,...(selectedId?{resume:true,conversationIds:{[recreating[0]!]:selectedId}}:{})}:{items:agents.map(a=>({...a,worktreeId:tree.id,count:1}))})}}));})}>{recreating?'Preview recreation':'Preview launch'}</CommandButton>}</div>
-      {preview&&<div className="notice"><table><thead><tr><th>Session</th><th>Literal executable and arguments</th><th>Commit</th></tr></thead><tbody>{preview.items.map(i=><tr key={i.id}><td>{i.sessionName}{i.resume&&<small> · {i.resume.environment==='current'?'current host environment':'recorded environment'}</small>}</td><td><code>{JSON.stringify([i.executable,...(i.resume?.args??i.profile.args)])}</code></td><td>{i.head.slice(0,12)}</td></tr>)}</tbody></table>
+      {preview&&<div className="notice"><table><thead><tr><th>Session</th><th>Literal executable and arguments</th><th>Commit</th></tr></thead><tbody>{preview.items.map(i=><tr key={i.id}><td>{i.sessionName}{i.resume&&<small> · {i.resume.environment==='current'?'current host environment':'recorded environment'}</small>}</td><td><code>{JSON.stringify([i.executable,...(i.resume?.args??i.profile.args)])}</code>{i.executableSource && <ExecutableSourceLabel source={i.executableSource}/>}</td><td>{i.head.slice(0,12)}</td></tr>)}</tbody></table>
         <p>Creates dedicated sessions with your host permissions. With automatic recovery enabled, a verified conversation may resume at backend startup. Startup requires fresh evidence of readiness. An uncertain launch keeps the checkout reserved for inspection.</p>{preview.blockers.map(b=><p key={b}>{b}</p>)}
         {[...new Set(preview.items.filter(i=>lacksCodexNoDaemon(i.profile)).map(i=>i.profile.label))].map(label=><p key={label} className="warning-text" role="status">Profile {label} runs Codex without <code>--no-daemon</code>: with Codex 0.157+ AltCLI cannot track these sessions' turns. Add it in Settings → Launch profiles and preview again.</p>)}
         {[...new Set(preview.items.filter(i=>i.profile.adapterHint==='codex'&&!isDirectCodexProfile(i.profile)).map(i=>i.profile.label))].map(label=><p key={label} role="status">Profile {label} uses a shell or wrapper. Check that its Codex command includes <code>--no-daemon</code>; AltCLI cannot verify that command.</p>)}

@@ -496,11 +496,12 @@ test('Settings shows the effective host configuration and the console preference
   // Settings keeps no profile editor: each kind's profiles live under Agents, which the preferences link to.
   await expect(preferences.getByRole('region', { name: 'Launch profiles' })).toHaveCount(0);
   await expect(preferences.getByRole('navigation', { name: 'Launch profiles' }).getByRole('button')).toHaveText(['Agents → Workspace agents → Profiles', 'Agents → Helper → Profiles', 'Agents → Background assistant → Profiles']);
+  await expect(preferences.getByRole('button', { name: 'Agents → CLI installations' })).toBeVisible();
   await sections.getByRole('button', { name: 'Agents', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
   const kinds = page.getByRole('navigation', { name: 'Agent kinds' });
   // The Background kind also shows how many attention items are not yet seen.
-  await expect(kinds.getByRole('button')).toHaveText(['Workspace agents', 'Helper', /^Background assistant/]);
+  await expect(kinds.getByRole('button')).toHaveText(['Workspace agents', 'Helper', /^Background assistant/, 'CLI installations']);
   await kinds.getByRole('button', { name: 'Helper', exact: true }).click();
   // Helper opens on Chat; Guide explains worktree controls without showing them globally.
   const helper = page.getByRole('navigation', { name: 'Helper sections' });

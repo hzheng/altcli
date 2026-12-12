@@ -72,6 +72,8 @@ real-agent acceptance is required before leaving a run unattended.
 
 ## Installation and storage
 
+CLI defaults and installation upgrades require owner access with host input and agent launch enabled. The web console previews a fixed installer command for a recognized installation and verifies the target at confirmation. The updater runs as the host user with bounded output, a deadline and a durable upgrade hold. CLI status reads inspect filesystem metadata. Custom wrappers and version pins use manual maintenance. [CLI installations](SETUP.md#cli-installations)
+
 The hook installer validates both edit plans first, preserves unrelated entries,
 refuses unsupported TOML, backs up changed files with mode 0600 and atomically
 replaces each file. Two files are not a single transaction; retain backups until

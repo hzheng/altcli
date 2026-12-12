@@ -213,7 +213,7 @@ export class TerminalBroker implements TerminalGateway {
       if (input.seq !== c.inputSeq + 1) throw new AppError('INPUT_SEQUENCE', 'Input sequence gap. Nothing was replayed.', 409);
       await c.attachment?.active();
       if (!c.writer || c.closed || !c.attachment) throw new AppError('KEYBOARD_REVOKED', 'Keyboard authority ended before writing.', 409);
-      if (c.manualId) this.authority.markInput(c.manualId, c.id, c.generation, bytes.length);
+      if (c.manualId) this.authority.markInput(c.manualId, c.id, c.generation, bytes.length, input.seq);
       try { await c.attachment.write(bytes); }
       catch { void this.close(c.id, 'Input may have occurred. Inspect it; never resend.'); throw new AppError('INPUT_UNCERTAIN', 'Input may have occurred. Inspect it; never resend.', 409); }
       c.inputSeq = input.seq; c.receipts.set(input.seq, digest);
@@ -256,7 +256,7 @@ export class TerminalBroker implements TerminalGateway {
       if (c.rateBytes + prepared.bytes.length > L.inputQueue) throw new AppError('INPUT_RATE', 'Terminal input rate exceeded. Nothing was inserted.', 429);
       c.rateBytes += prepared.bytes.length;
       this.services.pinImage(prepared.descriptor, `${c.id}:${input.generation}:${input.seq}`);
-      this.authority.markInput(c.manualId, c.id, c.generation, prepared.bytes.length);
+      this.authority.markInput(c.manualId, c.id, c.generation, prepared.bytes.length, input.seq);
       try { await (c.attachment.paste ? c.attachment.paste(prepared.bytes) : c.attachment.write(prepared.bytes)); }
       catch { void this.close(c.id, 'An image reference may have been inserted. Inspect it; never resend.'); throw new AppError('INPUT_UNCERTAIN', 'An image reference may have been inserted. Inspect it; never resend.', 409); }
       c.inputSeq = input.seq; c.receipts.set(input.seq, digest);

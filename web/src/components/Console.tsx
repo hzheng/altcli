@@ -16,6 +16,8 @@ import { HandoffProgress, RunPolicy } from './Implementation';
 import { PlanningProgress } from './PlanningProgress';
 import { PaneActions } from './PaneActions';
 import { ClearContext } from './ClearContext';
+import { CliInstallations, cliNames } from './CliInstallations';
+import type { CliInstallation, CliName, CliUpgrade } from '../contracts/cli-defaults';
 import { LaunchProfiles } from './LaunchProfiles';
 import { GlobalAISettings } from './GlobalAISettings';
 import { GlobalAI, type HelperSection } from './GlobalAI';
@@ -26,6 +28,7 @@ import { ThemePicker } from './ThemePicker';
 import { NativeTerminal, type NativeTerminalHandle } from './NativeTerminal';
 import { keyboardOwnerOf } from './KeyboardSelector';
 import { Acknowledgement, clearHolds, holdConsequences, holdKey, overrideKey, TakeControlHere, type Holds, type Override } from './Holds';
+import { manualInputSummary } from '../core/input-scope';
 import { HelpTip, IconButton, StatusIcon } from './Hint';
 import { PlanSetup } from './PlanSetup';
 import { CheckpointControls, InteractionComposer } from './InteractionControls';
@@ -44,8 +47,8 @@ const timeOf = (iso: string) => new Date(iso).toLocaleTimeString();
 type ConsolePanel = 'worktree' | 'agents' | 'settings' | 'run' | 'access' | null;
 type Tab = 'console' | 'workspaces' | 'agents' | 'settings';
 /** Agents holds three kinds, each with its own profiles: workspace agents, the one global Helper and the one global Background assistant. */
-export type AgentKind = 'workspace' | 'helper' | 'background';
-const AGENT_KINDS: [AgentKind, string][] = [['workspace', 'Workspace agents'], ['helper', 'Helper'], ['background', 'Background assistant']];
+export type AgentKind = 'workspace' | 'helper' | 'background' | 'installations';
+const AGENT_KINDS: [AgentKind, string][] = [['workspace', 'Workspace agents'], ['helper', 'Helper'], ['background', 'Background assistant'], ['installations','CLI installations']];
 type WorkspaceSection = 'inventory' | 'profiles';
 const WORKSPACE_SECTIONS: [WorkspaceSection, string][] = [['inventory', 'Inventory'], ['profiles', 'Profiles']];
 const HELPER_SECTIONS: [HelperSection, string][] = [['chat', 'Chat'], ['session', 'Session'], ['profiles', 'Profiles'], ['evidence', 'Evidence'], ['guide', 'Guide']];
@@ -343,6 +346,52 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   const [followedPhase, setFollowedPhase] = useRemembered<string | null>(`phaseFollowed:${ws}`, null, memory);
   const [settingsTab, setSettingsTab] = useRemembered<'preferences' | 'host'>('settingsTab', 'preferences', memory);
   // A Global AI save remounts Launch profiles so its list shows that profile.
+  const [installations,setInstallations] = useState<CliInstallation[]>([]);
+  const [installationError,setInstallationError] = useState('');
+  const [cliTab,setCliTab] = useRemembered<CliName>('cliInstallationTab','codex',memory);
+  /** Opens CLI installations, on one tool's tab when a caller names it. View state only. */
+  const openInstallations = (cli?: CliName) => {if (cli) setCliTab(cli);setAgentKind('installations');showTab('agents');};
+  const installationRead = useRef(0);
+  const unlockedGeneration = generation.current;
+  const activeUpgrade = installations.find(row => row.latest?.status === 'applying');
+  function recordUpgrade(op: CliUpgrade) {
+    if (generation.current !== unlockedGeneration) return;
+    // Show the confirmation receipt immediately. A read started before confirmation cannot replace it.
+    installationRead.current++;
+    setInstallations(rows => rows.map(row => row.cli === op.preview.cli ? {...row, latest:op} : row));
+    setInstallationError('');
+  }
+  const reloadInstallations = useCallback(async (signal?: AbortSignal) => {
+    if (generation.current !== unlockedGeneration) return;
+    const read = ++installationRead.current;
+    try {
+      const rows = await api<CliInstallation[]>(token,'cli-installations',{signal});
+      if (signal?.aborted || read !== installationRead.current) return;
+      setInstallations(rows); setInstallationError('');
+    } catch (error) {
+      if (signal?.aborted || read !== installationRead.current) return;
+      if (!signal) throw error;
+      setInstallationError(error instanceof Error ? error.message : 'Recheck the installation.');
+    }
+  },[token,unlockedGeneration]);
+  useEffect(() => {
+    if (!token || tab !== 'agents') return;
+    const abort = new AbortController();
+    void reloadInstallations(abort.signal);
+    return () => abort.abort();
+  },[token,tab,agentKind,reloadInstallations]);
+  // An upgrade outlives the installations panel. Follow it until the host reports a result.
+  useEffect(() => {
+    if (!token || !activeUpgrade) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      await reloadInstallations(abort.signal);
+      if (!abort.signal.aborted) timer = setTimeout(poll, 2500);
+    };
+    timer = setTimeout(poll, 2500);
+    return () => { abort.abort(); clearTimeout(timer); };
+  },[token,activeUpgrade?.latest?.preview.requestId,reloadInstallations]);
   const [profilesVersion, setProfilesVersion] = useState(0);
   // Stage relay is uncommitted review on main or the default branch; committed relays need a task branch.
   const stageAvailable = stagePeers && (git?.integration || implementationSettings.policy === 'peer');
@@ -443,8 +492,13 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   useEffect(() => { setReady(false); }, [holdsKey]);
   /** Projects: a worktree operation also ends that worktree's own controller run or delivery hold; a launch only needs manual input cleared. */
   const worktreeOverride = (root: string, scope: 'worktree' | 'launch', otherRoot?: string) => {
-    const runs = scope === 'launch' ? [] : (state?.runs ?? []).filter((r) => r.repository === root && ['running','waiting','paused'].includes(r.status));
-    const delivery = scope === 'launch' ? undefined : state?.reservations.find((r) => r.repository === root);
+    if (scope === 'launch') {
+      const manual = manualForRoot(root);
+      const input = overrideOf({ request: null, runs: [], delivery: null, manual });
+      return input && { ...input, manualNotice: tilde(manualInputSummary(manual)), clear: () => input.clear().finally(() => refresh()) };
+    }
+    const runs = (state?.runs ?? []).filter((r) => r.repository === root && ['running','waiting','paused'].includes(r.status));
+    const delivery = state?.reservations.find((r) => r.repository === root);
     return overrideOf({ request: null, runs: runs.map((r) => ({ id: r.id, commandId: r.currentCommandId, status: r.status, label: r.participants.map((p) => p.label).join(' ⇄ ') })),
       delivery: !runs.length && delivery ? delivery.activeCommandId : null, manual: (state?.manualSessions ?? []).filter(m => !m.scope || m.scope.root === root || m.scope.root === otherRoot) });
   };
@@ -608,6 +662,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     void api(token, 'terminals/revoke', {body:{clientInstanceId}}).catch(() => {});
     try { localStorage.removeItem(SAVED_TOKEN); } catch { /* preference only */ }
     generation.current++; readNumber.current++; discoveryRead.current++; setToken(''); setDraftToken(''); setState(null); setDiscovery(null); setTab(null); setGlobalOpened(false); setReveal(null); setReady(false);
+    installationRead.current++; setInstallations([]); setInstallationError('');
     setMessage(''); setError(''); setDiscoveryError(''); setRequestIssue(null); setResetFor(null); setConsent(''); setConfig(null); setConfigError(''); setSavingPreference(null); setPreferenceError('');
     setSavedPreferences(null); setPendingPreferences(null); preferenceChain.current = Promise.resolve(null);
     // Lock forgets drafts and form state, including image previews; server-owned runs and any image already in use continue.
@@ -767,6 +822,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     {!!unseenAttention && <span aria-hidden="true">⚑ </span>}Attention · {unseenAttention}{!!unseenAttention && <span className="sr-only"> not seen</span>}</button>;
   /** Opens the existing surface an attention item names. View state only: it sends, approves, resumes and reconciles nothing. */
   const openDestination = (destination: AttentionDestination) => {
+    if (destination.surface === 'cli-installations') {openInstallations(destination.cli);return;}
     if (destination.surface === 'helper-session') { setAgentKind('helper'); setHelperSection('session'); showTab('agents'); return; }
     if (destination.surface === 'launch') { setReveal({ ...destination, nonce: Date.now() }); showTab('workspaces'); return; }
     openWorktreeAccess(destination.repository);
@@ -939,7 +995,6 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
               return <p className="notice" role="status">No input checkpoint to review yet. It is saved once every agent in this checkout reports settled activity{unsettled.length ? ` (not yet: ${unsettled.join(', ')})` : ''}. Status reset is unavailable while the controller holds this checkout, so if an agent's activity stays unknown, take control in Control access.</p>;
             })()}
           </section>);
-  const unlockedGeneration = generation.current;
   function reportWorkStarted() {
     if (generation.current !== unlockedGeneration) return;
     // Only a state read begun after the receipt can say whether the work is still active.
@@ -957,9 +1012,11 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         {tab === 'agents' && agentKind === 'helper' && helperSection !== 'guide' ? <div className="heading-status">{attentionEntry}{connection}</div> : headingStatus}
         <button className="quiet" onClick={lock} disabled={busy}>Lock</button></div></header>
     <CommandStatus pending={commands.pending} state={state} discovery={discovery} stale={state ? stale : !!error} discoveryStale={!!discoveryError}
+      upgrade={activeUpgrade ? {name:cliNames[activeUpgrade.cli], stale:!!installationError} : null}
       awaitingStatus={awaitingStatus} />
     {/* The selected section tab names the page; the heading stays for assistive technology. */}
     <h1 className="sr-only">{tab === 'workspaces' ? 'Projects and agents' : tab === 'settings' ? 'Settings' : tab === 'agents' ? 'Agents' : 'Agent console'}</h1>
+    {state?.sharedDatabaseWarning && <div className="notice" role="alert">{state.sharedDatabaseWarning}</div>}
     {error && <div className="notice error" role="alert">{tilde(error)} <CommandButton onClick={() => refresh()}>Refresh</CommandButton></div>}
     {state && <>
     <div className="section-panel" hidden={tab !== 'workspaces'}>
@@ -1188,6 +1245,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
             Stay unlocked on this device</label>
           <p className="fine" id="stay-unlocked-help">Keep the host access token in this browser so reopening the console does not ask for it. Anyone who can use this browser profile can then open the console; the host still checks the token on every request. <strong>Lock</strong> always forgets the token.</p>
         </section>
+        <button type="button" onClick={() => openInstallations()}>Agents → CLI installations</button>
         <nav className="panel" aria-labelledby="launch-profile-links-heading">
           <h2 id="launch-profile-links-heading">Launch profiles</h2>
           <div className="profile-shortcuts">
@@ -1241,6 +1299,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       <nav className="section-tabs settings-tabs agent-kinds" aria-label="Agent kinds">
         {AGENT_KINDS.map(([id, name]) => <button type="button" key={id} className={agentKind === id ? 'selected' : ''} aria-pressed={agentKind === id} onClick={() => setAgentKind(id)}>
           {name}{id === 'background' && !!unseenAttention && <> <span className="badge warning">{unseenAttention}</span><span className="sr-only"> not seen</span></>}</button>)}</nav>
+      {tab==='agents' && agentKind==='installations' && <>{installationError && <p role="alert">{installationError}</p>}<CliInstallations token={token} rows={installations} recoveries={state?.recoveries ?? []} projects={discovery?.projects ?? []} selected={cliTab} onSelect={setCliTab} enabled={!!config?.launchEnabled && !!state?.inputEnabled} overrideFor={root=>worktreeOverride(root,'launch')} reload={reloadInstallations} onUpgrade={recordUpgrade} open={dest=>{if(dest.surface==='background-settings'){setAgentKind('background');setBackgroundSection('settings');} else openDestination(dest);}}/></>}
       <div hidden={agentKind !== 'workspace'}>
         <nav className="section-tabs settings-tabs" aria-label="Workspace agent sections">
           {WORKSPACE_SECTIONS.map(([id, name]) => <button type="button" key={id} className={workspaceSection === id ? 'selected' : ''} aria-pressed={workspaceSection === id} onClick={() => setWorkspaceSection(id)}>{name}</button>)}</nav>
@@ -1259,7 +1318,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         </section>}
         {/* Stays mounted, so switching keeps unsaved profile edits. */}
         <div hidden={workspaceSection !== 'profiles'}>
-          {state && <LaunchProfiles key={profilesVersion} token={token} enabled={config?.launchEnabled === true && state.inputEnabled === true} />}
+          {state && <LaunchProfiles installations={installations} onInstallations={openInstallations} key={profilesVersion} token={token} enabled={config?.launchEnabled === true && state.inputEnabled === true} />}
           <p className="fine">These profiles launch worktree agents from Projects. Helper and the Background assistant keep their own profiles.</p>
         </div>
       </div>
@@ -1270,7 +1329,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         {globalOpened && <GlobalAI token={token} clientInstanceId={clientInstanceId} section={helperSection} onSection={setHelperSection}
           profilesVersion={profilesVersion} holds={manualHolds} onOpenHold={root => root ? openWorktreeAccess(root) : openAccess()} />}
         {/* Keep this editor's draft across tabs and kinds; reentering Helper's Profiles section reads saved profiles again. */}
-        {state && helperSection === 'profiles' && <GlobalAISettings token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
+        {state && helperSection === 'profiles' && <GlobalAISettings installations={installations} onInstallations={openInstallations} token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
           onSaved={() => setProfilesVersion(v => v + 1)} />}
       </div>
       <section className="panel about" aria-label="How this works" hidden={helperSection !== 'guide'}>
@@ -1285,7 +1344,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           {BACKGROUND_SECTIONS.map(([id, name]) => <button type="button" key={id} className={backgroundSection === id ? 'selected' : ''} aria-pressed={backgroundSection === id} onClick={() => setBackgroundSection(id)}>{name}</button>)}</nav>
         {tab === 'agents' && agentKind === 'background' && backgroundSection !== 'profiles'
           && <BackgroundAssistant token={token} section={backgroundSection} feed={state.attention} stale={stale} onOpen={openDestination} onChanged={refresh} />}
-        {backgroundSection === 'profiles' && <GlobalAISettings purpose="background" token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
+        {backgroundSection === 'profiles' && <GlobalAISettings installations={installations} onInstallations={openInstallations} purpose="background" token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
           onSaved={() => {}} />}
       </div>
     </div>

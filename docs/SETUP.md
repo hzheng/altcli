@@ -41,6 +41,10 @@ dependencies, verifies the main checkout's hook and skill installation instead o
 reinstalling, and copies the main checkout's `web/.env.local` rather than minting a
 token: the installed hook posts the main checkout's token, so a backend started
 from the worktree must accept it. Run one backend per store at a time.
+If AltCLI detects another server with the same SQLite file open, it warns at
+startup and on every console tab. Each server tracks live CLI activity
+separately. Let active deliveries finish, then leave one server running on
+the port your agents use. The warning clears after AltCLI observes the change.
 
 Restart the coding CLIs to load the hooks and skills. For the first checks, set
 `ALTCLI_ENABLE_INPUT=false` in `web/.env.local`, then start the console:
@@ -121,7 +125,7 @@ or recovery of SSH and other system services.
 
 ### Upgrade an existing store
 
-The current SQLite schema is **26**. From the repository root, run
+The current SQLite schema is **27**. From the repository root, run
 `npm --prefix web run upgrade:check` to read the installed store version, migration
 target and any pre-registry settlement blockers. Stop the old backend after active
 deliveries settle. An upgrade of an existing versioned store creates a private
@@ -135,6 +139,7 @@ the backup with its matching application version while nothing is in flight.
 | 22–24 | Attention items and profiles, bounded Background investigations, then action permissions and their audit log |
 | 25 | Logical agent identities, running intent and saved provider conversations for recovery |
 | 26 | Persisted host preferences for automatic agent recovery and Stage relay availability |
+| 27 | Runtime CLI defaults and confirmed installation upgrade records |
 
 On restart, owned runs pause and interrupted deliveries or launches can require
 inspection. Check **Attention** and the affected checkout before starting new work.
@@ -154,6 +159,28 @@ backend, stop it and start the new one. An unresolved item blocks migration.
 Migration records only what earlier records prove. Repositories await confirmation
 of their base checkout and integration branch. A task worktree whose identity
 has no supporting record stays pending. Git and tmux still supply the live inventory.
+
+## CLI installations
+
+Open **Agents → CLI installations** to edit the default launcher for Codex, Claude Code or Antigravity CLI. Each tool has its own tab. A dot on a tab marks a launcher problem, an upgrade in progress or one that needs inspection. Use an absolute path, preferably the stable launcher supplied by the installer. **Use PATH** restores lookup by tool name. The page shows the launcher and its current target. A missing default can be repaired here while the server is running.
+
+Workspace, Helper and Background profiles that name the tool inherit its default. Choose **Override path** in a profile to use a particular installation. **Launched with** shows the executable used to start a session. **Current profile uses** appears when that profile now resolves to a different path. Restarting AltCLI leaves the CLI in tmux on its original executable. Select a project heading to collapse or expand its sessions. Re-preview after editing a default. Antigravity has a manual workspace profile and no workflow adapter.
+
+**Upgrade…** opens a confirmation dialog that previews one recognized Homebrew cask (Codex or Antigravity CLI) or native Claude installation. Review the exact command and affected sessions before confirming. Escape or **Cancel upgrade** closes it without running anything. Active or uncertain work can defer the upgrade. An installer can remove files needed by a running agent. Use **Recheck** after an external update or a manual installation change.
+
+**Update status** shows progress and the result beside the upgrade button. Select it to see the installation paths, updater output and any inspection controls. **No upgrade needed** means the updater succeeded and the executable path and version stayed the same.
+
+For an idle Codex or Claude worktree agent, choose **Relaunch…** here or on the worktree’s **Agents** tab. This includes agents added from **External agents**. AltCLI preselects the current conversation only when it can verify the live ID and saved transcript. Otherwise, choose a verified saved conversation by time and ID. Busy agents, unknown activity and missing transcripts block relaunch.
+
+If the dialog lists manual terminal input, inspect the affected terminals first. **Acknowledge and recheck** stops the listed typing connections, records your acceptance of earlier input and checks the session again. The CLI stays open until you choose **Confirm relaunch**. After a server restart, AltCLI may still need a fresh idle report. Once the CLI reports a completed turn, choose **Recheck**. Manually marking an agent ready cannot supply that report.
+
+If Relaunch shows two ports, use the port that receives the session’s activity. Existing CLI sessions keep their original hook port when you restart AltCLI. For example, if the session reports to 8787 and your development server uses 8788, wait for active work to finish, stop both web servers and run `scripts/run-server.sh -p 8787` from the desired checkout. Keep the tmux session running. For an external agent, check the hook settings it started with. The saved recovery profile cannot establish its original port.
+
+Review the command and tmux pane before confirming. AltCLI uses the linked profile. An adopted agent without a linked profile uses the **CLI installations** default with `--no-daemon resume <id>` for Codex or `--resume <id>` for Claude. AltCLI asks the CLI to exit and resumes that exact ID directly in the same pane. If the CLI runs under an interactive shell, the preview also asks to exit that shell. Unsent input and shell settings may be lost.
+
+After a Homebrew upgrade, the old Codex process can keep running even after its executable disappears. AltCLI checks the original process and live conversation before offering to replace it. If the pane, exit or resumed conversation cannot be verified, inspect **Agents** before continuing.
+
+After an interrupted upgrade, open **Attention → Open CLI installations**, which shows that tool's tab. Inspect the operation and launcher, and verify settlement before releasing its hold. The host retains the recorded request across restart. The read-only `upgrade:check` command also reports unresolved installation upgrades.
 
 ## Host and browser settings
 
@@ -536,12 +563,12 @@ worktree in **Projects**, select **Agents** and look under **Stopped agents and
 recovery**. Missing agents and pending resumes appear there alongside agents
 you stopped. A section containing only stopped history starts collapsed.
 
-Exact-ID resume accepts only provider releases whose resume behavior was qualified,
-listed by `qualifiesForResume` in `web/src/core/policy.ts`; another release blocks
-the resume preview. A CLI update can therefore stop resume until its release is
-qualified. A workspace agent profile can name a qualified Claude release in its
-native `versions` directory to keep resuming meanwhile. A running agent still
-verifies after an update deletes the file it was started from.
+Claude recovery accepts native releases in the `claude/versions` directory.
+The version in Claude’s live session registry must match the resolved executable.
+Use `claude` in a profile to follow the configured launcher. Automatic recovery
+still requires the original profile and executable. After either changes, preview
+the new selection with **Relaunch** or **Resume saved conversation**.
+Codex recovery requires 0.174.0. Owner-confirmed **Relaunch** also allows Codex 0.177.3.
 
 AltCLI confirms a Claude resume from its callback and matching foreground registry.
 Codex sends no resume callback, so AltCLI confirms it from the selected thread that

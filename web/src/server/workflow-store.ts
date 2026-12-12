@@ -42,6 +42,7 @@ export function manifestWire(requestId: string, path: string): string {
 }
 /** A durable execution ledger, separate from transport receipts and the bounded history view. */
 export class WorkflowStore {
+  assertParticipantsAvailable?: (participants: ManagedSession[]) => void;
   readonly store: Store;
   readonly assignmentDirectory: string;
   /** Wakes deterministic attention after a run's semantic state changed. The marker itself is written in the run's own
@@ -243,6 +244,7 @@ export class WorkflowStore {
         }
         return existing;
       }
+      this.assertParticipantsAvailable?.(participants);
       const lockKey = first.worktree?.indexPath ?? first.repository;
       if (this.owner(lockKey)) throw new AppError('RUN_ACTIVE', 'This worktree already has an execution owner. Pause or take over the existing run first.', 409);
       if (this.store.activeFor(first.repository)) throw new AppError('TURN_ACTIVE', 'Reconcile the older uncertain delivery before starting a run.', 409);

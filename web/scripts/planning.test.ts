@@ -57,6 +57,24 @@ function request(more: Partial<PlanStart> = {}): PlanStart {
     autoContinue: true, requireApproval: true, turnLimit: 20, implementation: { groupId: selected.id, groupRevision: selected.revision, registrations: registrations(selected), agentId: selected.members[0]!,
       policy: selected.members.length === 1 ? 'solo' : 'peer', handoff: selected.members.length > 1, branch: baseline }, confirmReady: true, ...more };
 }
+test('a CLI upgrade and a new Plan cannot own the same participant in either order', async () => {
+  plane.config.launchEnabled = true;
+  const cli = plane.cliInstallations;
+  const preview = cli.preview('codex');
+  const consent = {requestId:preview.requestId,digest:preview.digest,confirm:true};
+  const first = await plane.submitPlan(request());
+  assert.equal(first.status,'delivered');
+  await assert.rejects(cli.confirm('codex',consent),/changed/i);
+  await plane.action({action:'takeover',runId:first.id,confirmReady:true});
+  const op = await cli.confirm('codex',consent);
+  store.db.prepare("UPDATE cli_upgrades SET status='uncertain',value=? WHERE id=?").run(JSON.stringify({...op,status:'uncertain'}),preview.requestId);
+  const next = request(), before = sent.length;
+  await assert.rejects(plane.submitPlan(next),{code:'CLI_UPGRADE_ACTIVE'});
+  await assert.rejects(plane.submitStandalone({requestId:randomUUID(),groupId:group.id,groupRevision:group.revision,registrations:registrations(group),
+    policy:'peer',agentId:group.members[0]!,text:'Fixture',confirmReady:true}),{code:'CLI_UPGRADE_ACTIVE'});
+  assert.equal(plane.workflow.run(next.requestId),undefined);
+  assert.equal(sent.length,before);
+});
 function assignment(commandId: string): PlanningAssignment { return JSON.parse(readFileSync(join(plane.workflow.assignmentDirectory, `${commandId}.json`), 'utf8')); }
 function publish(commandId: string, text = '# Plan\nImplement and verify the task.\n', fields: Partial<PlanResult> = {}) {
   const turn = plane.workflow.execution(commandId)!.planning!;

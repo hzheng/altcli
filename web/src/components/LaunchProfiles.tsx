@@ -11,8 +11,9 @@ type Preset = keyof typeof PRESETS;
 const formOf = (p: LaunchProfile): Form => ({ label:p.label, executable:p.executable, args:[...p.args], adapterHint:p.adapterHint, enabled:p.enabled });
 /** Saved profiles in one row; the editor below shows the selected profile (the first by default) or a new draft. Revisions stay internal:
  * every write still sends expectedRevision, so a stale edit reports its conflict. Choosing a profile or preset never saves or launches. */
-export function LaunchProfiles({token,enabled}:{token:string;enabled:boolean}) {
+export function LaunchProfiles({token,enabled,installations=[],onInstallations}:{token:string;enabled:boolean;installations?:import('../contracts/cli-defaults').CliInstallation[];onInstallations?:(cli?:import('../contracts/cli-defaults').CliName)=>void}) {
   const [profiles,setProfiles]=useState<LaunchProfile[]>([]),[selected,setSelected]=useState<string|null>(null),[draft,setDraft]=useState<Preset|null>(null),[form,setForm]=useState<Form>(blank),[menu,setMenu]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const inherited=installations.find(i=>i.cli===form.executable);
   const editing=draft?null:profiles.find(p=>p.id===selected)??null;
   function show(p:LaunchProfile|undefined){setDraft(null);setSelected(p?.id??null);setForm(p?formOf(p):blank);}
   function startNew(preset:Preset){setDraft(preset);setForm({...PRESETS[preset],args:[...PRESETS[preset].args]});setMenu(false);}
@@ -32,6 +33,9 @@ export function LaunchProfiles({token,enabled}:{token:string;enabled:boolean}) {
     {(draft||editing)&&<CommandForm activityLabel="Save profile" onSubmit={() => save()}><h3>{editing?`Edit ${editing.label}`:`New profile${draft==='Other'?'':` (${draft})`}`}</h3>
       <label>Profile label<input value={form.label} maxLength={100} onChange={e=>setForm({...form,label:e.target.value})}/></label>
       <label>Executable<input value={form.executable} maxLength={4096} onChange={e=>setForm({...form,executable:e.target.value})}/></label>
+      {inherited && <p>Default launcher · <code>{inherited.default.path??inherited.cli}</code> <button type="button" onClick={()=>setForm({...form,executable:inherited.launcher??''})}>Override path</button></p>}
+      {!inherited && form.executable.startsWith('/') && <label>Use a CLI default<select aria-label="Use a CLI default" value="" onChange={e=>{if(e.target.value)setForm({...form,executable:e.target.value});}}><option value="">Choose…</option>{installations.map(i=><option key={i.cli}>{i.cli}</option>)}</select></label>}
+      <button type="button" onClick={()=>onInstallations?.(inherited?.cli)}>CLI installations</button>
       {form.args.map((arg,i)=><div className="row-tools" key={i}><label>Argument {i+1}<input aria-label={`Argument ${i+1}`} value={arg} maxLength={1024} onChange={e=>setForm({...form,args:form.args.map((a,n)=>n===i?e.target.value:a)})}/></label><button type="button" onClick={()=>setForm({...form,args:form.args.filter((_,n)=>n!==i)})}>Remove argument {i+1}</button></div>)}
       <button type="button" disabled={form.args.length>=32} onClick={()=>setForm({...form,args:[...form.args,'']})}>Add argument</button>
       {/* Saved profiles are never rewritten, so an existing Codex profile without the flag is called out where it is edited. */}
@@ -41,7 +45,7 @@ export function LaunchProfiles({token,enabled}:{token:string;enabled:boolean}) {
         : form.adapterHint==='codex'&&<p className="fine">For a shell or wrapper, check that its Codex command includes <code>--no-daemon</code>. AltCLI cannot verify or automatically edit that command.</p>}
       <label>Adapter hint<select value={form.adapterHint} onChange={e=>setForm({...form,adapterHint:e.target.value as LaunchProfile['adapterHint']})}><option value="manual">Manual</option><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
       <label><input type="checkbox" checked={form.enabled} onChange={e=>setForm({...form,enabled:e.target.checked})}/>Enabled</label>
-      <pre aria-label="Literal argument preview">{JSON.stringify([form.executable,...form.args],null,2)}</pre><p className="fine">No shell parsing, aliases or login files. An explicit shell profile runs with your host permissions; the hint does not grant automation eligibility.</p>
+      <pre aria-label="Literal argument preview">{JSON.stringify([inherited?.default.path??form.executable,...form.args],null,2)}</pre><p className="fine">No shell parsing, aliases or login files. An explicit shell profile runs with your host permissions; the hint does not grant automation eligibility.</p>
       <button disabled={!enabled||busy||!form.label||!form.executable}>Save profile</button>{editing&&<CommandButton type="button" disabled={!enabled||busy} onClick={()=>save(true)}>Delete profile</CommandButton>}
       {draft&&<button type="button" className="quiet" disabled={busy} onClick={()=>show(profiles.find(p=>p.id===selected)??profiles[0])}>Cancel</button>}
     </CommandForm>}{error&&<p role="alert">{error}</p>}

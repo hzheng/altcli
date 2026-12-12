@@ -83,7 +83,7 @@ export class AgentActivityTracker {
     const i = session.identity;
     return JSON.stringify([session.agentType, i.socketPath, i.serverPid, i.serverStarted, i.paneId, i.panePid, cliPid]);
   }
-  read(session: ManagedSession,display=false): AgentActivity {
+  read(session: Pick<ManagedSession,'identity'|'agentType'|'cliPid'|'id'>,display=false): AgentActivity {
     const observation = session.cliPid ? this.observations.get(this.key(session, session.cliPid)) : undefined;
     const key=session.cliPid?this.key(session,session.cliPid):null;
     const restored=key&&this.restored.get(key);
@@ -95,7 +95,7 @@ export class AgentActivityTracker {
   }
   /** Native evidence for a Git mutation, never a display acknowledgement. The caller must also inspect all live pane
    * processes: Codex cannot report in-process background state, whereas Claude must explicitly report clear. */
-  settledForGit(session: ManagedSession): boolean {
+  settledForGit(session: Pick<ManagedSession,'identity'|'agentType'|'cliPid'>): boolean {
     const observed = session.cliPid ? this.observations.get(this.key(session, session.cliPid)) : undefined;
     return !!observed && !observed.humanConfirmed && ['idle', 'ready'].includes(observed.state)
       && (session.agentType === 'codex' ? observed.backgroundState !== 'active' : observed.backgroundState === 'clear');

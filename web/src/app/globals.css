@@ -56,6 +56,68 @@ small { display:block; font-size:11px; color:var(--muted); font-weight:400; }
 .dot { display:inline-block; height:7px; width:7px; border-radius:50%; background:var(--accent); margin-right:7px; }
 .dot.dim { background:var(--warn-dim); }
 .notice { border:1px solid var(--warn-line); background:var(--warn-bg); color:var(--notice-text); border-radius:9px; padding:9px 14px; margin-bottom:10px; font-size:12px; }
+/* CLI installations: one tab per tool; sessions grouped by project; the upgrade confirmation is a modal dialog. */
+.cli-tabs { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:14px; padding-bottom:10px; border-bottom:1px solid var(--line); }
+.cli-tabs [role="tab"] { display:inline-flex; align-items:center; gap:8px; background:transparent; border-color:transparent; color:var(--muted); white-space:nowrap; }
+.cli-tabs [role="tab"][aria-selected="true"] { background:var(--accent-tab); border-color:var(--accent-strong); color:var(--accent); }
+.cli-tab-mark { width:8px; height:8px; border-radius:50%; background:var(--warn); }
+.cli-tab-mark.busy { background:var(--info); animation:breathe 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .cli-tab-mark.busy { animation:none; } }
+.cli-installation { display:grid; gap:12px; overflow-wrap:anywhere; }
+.cli-installation pre, .cli-upgrade-dialog pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; }
+.cli-installation .fine { margin-top:0; }
+.cli-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 14px; margin:0; padding:10px 12px; border:1px solid var(--line); border-radius:9px; background:var(--card); }
+.cli-facts dt { color:var(--muted); font-size:10px; font-weight:650; letter-spacing:.5px; text-transform:uppercase; padding-top:3px; }
+.cli-facts dd { margin:0; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.cli-facts code { font-size:12px; }
+.cli-problem { padding:8px 12px; border:1px solid var(--warn-line); border-radius:9px; background:var(--warn-bg); color:var(--warn); }
+.cli-actions { flex-wrap:wrap; margin:0; }
+.cli-edit { display:grid; gap:4px; padding:10px 12px; border:1px solid var(--accent-line); border-radius:9px; background:var(--accent-fill); }
+.cli-section-title { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:13px; font-weight:650; }
+.cli-count { font-size:10px; font-weight:650; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:0 7px; }
+.cli-project { border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+.cli-project + .cli-project { margin-top:10px; }
+.cli-project summary { display:block; padding:9px 12px; cursor:pointer; list-style:none; color:var(--accent); background:var(--accent-fill); }
+.cli-project summary::-webkit-details-marker { display:none; }
+.cli-project h4::before { content:"▸"; }
+.cli-project details[open] > summary h4::before { content:"▾"; }
+.cli-project summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.cli-project h4 { display:flex; align-items:center; gap:8px; margin:0; font-size:12px; font-weight:650; }
+.cli-project-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cli-project details > ul { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); }
+.cli-use { padding:9px 12px; background:var(--card); min-width:0; }
+.cli-use:nth-child(even) { background:var(--panel); }
+.cli-use + .cli-use { border-top:1px solid var(--line); }
+.cli-use-head { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+.cli-use-head > button { font-size:12px; }
+.cli-use-head > button:first-of-type { margin-left:auto; }
+.branch-chip { font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--info); background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:1px 7px; }
+.cli-paths { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; margin:6px 0 0; font-size:12px; }
+.cli-paths dt { color:var(--muted); }
+.cli-paths dd { margin:0; min-width:0; }
+.cli-paths .was { color:var(--faint); }
+.cli-paths .next { color:var(--accent); font-weight:600; }
+.cli-paths .missing { color:var(--warn); font-style:italic; }
+@media (max-width:600px) {
+  .cli-use .cli-paths { grid-template-columns:minmax(0,1fr); }
+  .cli-use .cli-paths dt + dd + dt { margin-top:4px; }
+}
+.cli-upgrade { min-width:0; padding:0 12px; border:1px solid var(--line); border-left:3px solid var(--muted); border-radius:9px; background:var(--card); }
+.cli-upgrade > summary { cursor:pointer; padding:9px 0; }
+.cli-upgrade > summary::marker { color:var(--accent); }
+.cli-upgrade > :not(summary) { margin:0 0 10px; }
+.cli-upgrade.done, .cli-upgrade.reconciled { border-left-color:var(--accent); }
+.cli-upgrade.applying { border-left-color:var(--info); }
+.cli-upgrade.uncertain { border-left-color:var(--warn); background:var(--warn-bg); }
+.cli-upgrade.failed { border-left-color:var(--danger); background:var(--danger-bg); }
+.cli-upgrade-dialog { position:fixed; inset:0; margin:auto; width:min(40rem, calc(100% - 2rem)); max-height:85vh; overflow:auto; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
+.cli-upgrade-dialog::backdrop { background:rgb(var(--shadow-rgb) / 60%); }
+.cli-upgrade-dialog > * + * { margin-top:12px; }
+.cli-upgrade-dialog > .row-tools { flex-wrap:wrap; }
+.cli-upgrade-dialog > .notice, .cli-upgrade-dialog > [role="alert"] { overflow-wrap:anywhere; }
+.cli-command { padding:8px 10px; border-radius:8px; background:var(--command-bg); font-size:12px; }
+.cli-notes { margin:0; padding-left:18px; list-style:disc; color:var(--muted); font-size:12px; }
+.cli-notes li + li { margin-top:3px; }
 .notice.error { color:var(--danger); background:var(--danger-bg); border-color:var(--danger-line); overflow-wrap:anywhere; }
 .notice button { margin-left:10px; }
 .pane-heading .badge { margin-right:6px; }

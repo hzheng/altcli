@@ -32,13 +32,23 @@ test("exact-ID resume qualifies a provider version wherever a recognized install
     ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-x86_64-debug/bin/codex", "codex"],
     ["/opt/homebrew/Caskroom/codex/0.172.0/bin/codex", "codex"],
     ["/custom/0.174.0/bin/codex", "codex"],
-    ["/home/test/.local/share/claude/versions/2.1.339", "claude"],
+    ["/home/test/.local/share/claude/versions/2.1.339-beta", "claude"],
+    ["/home/test/.local/share/claude/versions/2.1", "claude"],
+    ["/custom/versions/2.1.346", "claude"],
     ["/home/test/.local/share/claude/versions/2.1.337", "codex"],
     ["/opt/homebrew/Caskroom/codex/0.174.0/bin/codex", "manual"],
   ] as const) expect(qualifiesForResume(executable, hint), executable).toBe(false);
 });
-test("a profile can name a native Claude release directly, and exact-ID resume accepts it", () => {
-  const release = "/home/test/.local/share/claude/versions/2.1.337", id = "01234567-89ab-cdef-0123-456789abcdef";
+test("owner-confirmed Codex relaunch builds do not widen automatic recovery", () => {
+  const path = "/home/test/.codex/packages/app-server-daemon/releases/0.177.3-aarch64-apple-darwin/bin/codex";
+  expect(qualifiesForResume(path, "codex")).toBe(false);
+  expect(qualifiesForResume(path, "codex", true)).toBe(true);
+  expect(qualifiesForResume("/custom/codex", "codex", true)).toBe(false);
+});
+test.each(["2.1.337", "2.1.339", "2.1.341", "2.1.346"])("native Claude %s supports the exact-ID resume form", version => {
+  const release = `/home/test/.local/share/claude/versions/${version}`, id = "01234567-89ab-cdef-0123-456789abcdef";
+  expect(qualifiesForResume(release, "claude")).toBe(true);
+  expect(qualifiesForResume(release, "claude", true)).toBe(true);
   expect(isDirectClaudeProfile({ executable: "claude" })).toBe(true);
   expect(isDirectClaudeProfile({ executable: release })).toBe(false); // Helper and Background require the claude command.
   const resume = (executable: string) => resumeArguments({ executable, adapterHint: "claude", args: ["--effort", "high"] }, id);
@@ -47,6 +57,6 @@ test("a profile can name a native Claude release directly, and exact-ID resume a
     "/home/test/bin/claude-wrapper",
     "/home/test/.local/share/claude/versions/wrapper.sh",
     "/home/test/.local/share/claude/versions/2.1.337/run.sh",
-    "/home/test/.local/share/claude/versions/2.1.339",
+    "/home/test/.local/share/claude/versions/2.1.339.sh",
   ]) expect(resume(executable), executable).toBeNull();
 });

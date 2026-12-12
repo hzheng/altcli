@@ -15,7 +15,7 @@ export class NativeBackgroundHost extends NativeGlobalHost {
   protected override readonly marker = '@altcli_background';
   protected override readonly label = 'Background';
   readonly script: string;
-  constructor(config: Config, repoRoot: string) { super(config, repoRoot); this.script = join(repoRoot, 'web/scripts/background-runner.mjs'); }
+  constructor(config: Config, repoRoot: string, defaults?: import('../cli-defaults.ts').CliDefaults) { super(config, repoRoot, defaults); this.script = join(repoRoot, 'web/scripts/background-runner.mjs'); }
   override args(profile: LaunchProfile): string[] { return backgroundProfileArgs(profile); }
   protected override command(instance: NativeAppInstance): string[] { return [process.execPath, this.script, join(instance.directory, 'connection.json')]; }
   async version(executable: string): Promise<string> {

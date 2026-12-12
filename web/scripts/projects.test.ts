@@ -17,6 +17,7 @@ import { ControlPlane } from '../src/server/control-plane.ts';
 import { assertClean, branchState } from '../src/server/commit-handoff.ts';
 import { hostProcessesForPane, processesForPane } from '../src/server/processes.ts';
 import type { ListedPane } from '../src/server/adapters/terminal.ts';
+import { recordManagedPanes } from './lib/managed-launch.ts';
 import { parseDiscard, parseIntegrate, parseWorktreeCreate, parseWorktreePreview } from '../src/core/project-validation.ts';
 import { jsonBody } from '../src/server/http.ts';
 import { MAX_MESSAGE_JSON_BYTES, messageJsonBytes } from '../src/core/squash-message.ts';
@@ -470,7 +471,7 @@ async function squashPlane() {
 test('squash admission checks both checkout scopes and ignores an unrelated manual period', async () => {
   const { target } = await taskFixture(); const { plane } = await squashPlane();
   const preview = await plane.previewIntegration(target);
-  const save = (scope: unknown) => store.db.prepare('INSERT OR REPLACE INTO keyboard_sessions(id,value) VALUES (?,?)').run('scope-fixture', JSON.stringify({id:'scope-fixture',revision:1,live:false,reconciliationRequired:true,scope}));
+  const save = (scope: unknown) => store.db.prepare('INSERT OR REPLACE INTO keyboard_sessions(id,value) VALUES (?,?)').run('scope-fixture', JSON.stringify({id:'scope-fixture',revision:1,live:false,reconciliationRequired:true,scope,writers:[]}));
   for (const scope of [preview.worktree, preview.target, null]) {
     save(scope);await assert.rejects(plane.integrateWorktree(confirmSquash(preview)), {code:'MANUAL_INPUT_HELD'});
     assert.equal(store.worktreeIntegrations().length,0);
@@ -626,6 +627,7 @@ test(`squash confirmation refuses ${evidence} writer evidence without changing G
   let confirming = plane;
   if (evidence === 'working') await started();
   if (evidence === 'unknown' || evidence === 'acknowledged') {
+    if (evidence === 'acknowledged') recordManagedPanes(store, (await resolveWorktree(root))!, panes);
     const session = (await plane.state()).sessions[0]!;
     const fresh = new ControlPlane(new Controller(config, store, adapter)); confirming = fresh;
     if (evidence === 'acknowledged') {
@@ -1517,6 +1519,7 @@ test(`confirmed ${mode} proceeds with ${evidence} agent evidence`, async () => {
   commitOnMain('unrelated.txt', 'main work\n');
   const pane = { ...mockPanes()[1]!, cwd: request.path }; panes.push(pane);
   if (evidence === 'acknowledged') {
+    recordManagedPanes(store, (await resolveWorktree(request.path))!, [pane], join(root, '.git'));
     const session = (await plane.state()).sessions.find(s => s.identity.paneId === pane.identity.paneId)!;
     await plane.resetActivity({ agentId: session.id, registrationId: session.registrationId, expectedUpdatedAt: null, confirmReady: true });
   }

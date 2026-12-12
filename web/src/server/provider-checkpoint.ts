@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { isAbsolute, join } from 'node:path';
 import { foregroundPid } from './processes.ts';
 import { codexConversation } from './codex-conversation.ts';
-import { qualifiesForResume } from '../core/policy.ts';
+import { claudeReleaseVersion, qualifiesForResume } from '../core/policy.ts';
 import { uuid } from './observation-spool.mjs';
 import type { LaunchInstance } from '../contracts/launches.ts';
 import type { AgentRecord } from './agent-records.ts';
@@ -66,13 +66,27 @@ export async function foregroundDirectory(pid:string) {
     return path?realpathSync(path):null;
   }catch{return null;}
 }
+function missingPath(path:string) {
+  try{return !lstatSync(path,{throwIfNoEntry:false});}catch{return false;}
+}
+/** Homebrew renames the old Cask directory before unlinking it. Darwin can still
+ * report this name for the running image. Never accept an existing alternative binary. */
+export function removedCodexCask(path:string) {
+  return /\/Caskroom\/codex\/\d+\.\d+\.\d+\/bin\/codex$/.test(path) && missingPath(path);
+}
+export function sameAdoptedProgram(item:Pick<LaunchInstance,'adopted'|'executable'>,program:{pid:string;start:string;executable:string}) {
+  if(item.adopted?.cliPid!==program.pid || item.adopted.start!==program.start)return false;
+  return item.executable===program.executable ||
+    (program.executable===item.executable.replace(/\/bin\/codex$/,'.upgrading/bin/codex') &&
+      removedCodexCask(item.executable) && missingPath(program.executable));
+}
 export async function launchProcess(item:Pick<LaunchInstance,'identity'|'adopted'|'executable'>) {
   const panePid=item.identity?.panePid;
   if(!panePid)return null;
   const pid=item.adopted?.cliPid??panePid;
   if(item.adopted && await foregroundPid(panePid)!==pid)return null;
   const program=await foregroundProgram(pid);
-  return program && program.executable===item.executable && (!item.adopted || item.adopted.start===program.start)
+  return program && (item.adopted ? sameAdoptedProgram(item,program) : program.executable===item.executable)
     ? {pid,start:program.start}:null;
 }
 type Foreground = {pid:string;start:string};
@@ -97,8 +111,12 @@ export async function foregroundCheckpoint(item:LaunchInstance,record:AgentRecor
   if(record.provider!=='claude'&&record.provider!=='codex')return null;
   const foreground=await launchProcess(item);
   if(!foreground)return null;
-  if(record.provider==='claude'){const row=claudeRegistry(item,item.worktree.root,record.environment,foreground);return row?.version==='2.1.337'?row:null;}
-  if(!qualifiesForResume(item.executable,'codex')||!record.environment?.HOME)return null;
+  if(record.provider==='claude'){
+    const row=claudeRegistry(item,item.worktree.root,record.environment,foreground);
+    return row?.version===claudeReleaseVersion(item.executable)?row:null;
+  }
+  const relaunch=!!item.relaunch&&record.pendingLaunchId===item.id;
+  if(!qualifiesForResume(item.executable,'codex',relaunch)||!record.environment?.HOME)return null;
   const id=await codexConversation(foreground.pid,record.environment.CODEX_HOME??join(record.environment.HOME,'.codex'),item.worktree.root,record.conversationId,'confirmation');
   return typeof id==='string'&&(await launchProcess(item))?.start===foreground.start?{id,pid:foreground.pid,start:foreground.start}:null;
 }
@@ -134,15 +152,15 @@ export function savedTranscript(provider:string,id:string,environment:Record<str
 }
 
 /** Evidence for saving a resume target. Only the qualified checkpoint above can corroborate a replacement. */
-export async function observedConversation(item:LaunchInstance,record:AgentRecord,foreground:Foreground) {
+export async function observedConversation(item:LaunchInstance,record:AgentRecord,foreground:Foreground,purpose:'observation'|'confirmation'='observation') {
   if (!record.environment) return null;
-  return observePaneConversation(item,item.worktree.root,record.provider,record.environment,foreground,record.conversationId);
+  return observePaneConversation(item,item.worktree.root,record.provider,record.environment,foreground,record.conversationId,purpose);
 }
 export async function observePaneConversation(item:Pick<LaunchInstance,'identity'|'adopted'|'executable'|'windowId'>,cwd:string,
-  provider:'claude'|'codex',environment:Record<string,string>,foreground:Foreground,previous:string|null) {
+  provider:'claude'|'codex',environment:Record<string,string>,foreground:Foreground,previous:string|null,purpose:'observation'|'confirmation'='observation') {
   if (!environment.HOME || (item.adopted?.cliPid ?? item.identity?.panePid) !== foreground.pid) return null;
   const id=provider==='claude'?claudeRegistry(item,cwd,environment,foreground)?.id:
-    await codexConversation(foreground.pid,environment.CODEX_HOME??join(environment.HOME,'.codex'),cwd,previous);
+    await codexConversation(foreground.pid,environment.CODEX_HOME??join(environment.HOME,'.codex'),cwd,previous,purpose);
   if(!id)return null;
   return (await launchProcess(item))?.start===foreground.start?id:null;
 }

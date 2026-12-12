@@ -124,6 +124,8 @@ export interface HistoryCommand extends CommandRecord { runId: string | null; pa
   /** The worktree root its run executed in, so the console shows one checkout's history. */
   repository: string | null }
 export interface WorkflowState extends ConsoleState, HostPreferences {
+  /** Display warning while another AltCLI server has this database open. */
+  sharedDatabaseWarning?: string;
   /** Registration IDs of live workspace agents launched or explicitly adopted in their recorded checkout. */
   liveLaunchSessionIds: string[];
   recoveries?: import('./launches.ts').AgentRecovery[];

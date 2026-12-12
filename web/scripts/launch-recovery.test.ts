@@ -8,6 +8,7 @@ import { Store } from '../src/server/store.ts';
 import { InputAuthority } from '../src/server/input-authority.ts';
 import { ProjectCatalog } from '../src/server/projects.ts';
 import { LaunchService } from '../src/server/launches.ts';
+import { sameAdoptedProgram } from '../src/server/provider-checkpoint.ts';
 import { loadConfig } from '../src/server/config.ts';
 
 // Real SQLite; simulated launch execution and explicitly controlled tmux absence evidence.
@@ -29,6 +30,98 @@ beforeEach(async()=>{
   original=await confirm(await service.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:profile.id,count:2}]}));
 });
 afterEach(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+
+test('only an unlinked Homebrew upgrade image with the original PID and birth stamp matches an adoption',()=>{
+  const root=join(directory,'Caskroom/codex');
+  const executable=join(root,'0.175.0/bin/codex'),moved=join(root,'0.175.0.upgrading/bin/codex');
+  const item={executable,adopted:{cliPid:'91',start:'original'}};
+  const program={pid:'91',start:'original',executable:moved};
+  assert.ok(sameAdoptedProgram(item,program));
+  assert.ok(!sameAdoptedProgram(item,{...program,pid:'92'}));
+  assert.ok(!sameAdoptedProgram(item,{...program,start:'replacement'}));
+  assert.ok(!sameAdoptedProgram(item,{...program,executable:join(root,'0.177.3/bin/codex')}));
+  assert.ok(!sameAdoptedProgram(item,{...program,executable:moved.replace('0.175','0.176')}));
+  mkdirSync(join(moved,'..'),{recursive:true});writeFileSync(moved,'another executable');
+  assert.ok(!sameAdoptedProgram(item,program));
+  rmSync(moved);
+  mkdirSync(join(executable,'..'),{recursive:true});writeFileSync(executable,'restored');
+  assert.ok(!sameAdoptedProgram(item,program));
+});
+
+for(const provider of ['codex','claude'] as const)test(`unlinked adopted ${provider} uses the installation default and exact ID only on explicit relaunch`,async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  change(i=>{
+    i.adopted={cliPid:'91',start:'original'};
+    i.profile={...i.profile,id:i.id,adapterHint:provider,enabled:false,executable:'/old/'+provider,args:[]};
+  });
+  const source=read().items[0]!,record=agentFor(store.db,source)!,id=crypto.randomUUID();
+  record.provider=provider;record.cliStart='original';record.history=[{id,at:source.updatedAt}];saveAgent(store.db,record);
+  live.add(source.sessionName);absent=false;
+  const body={projectId:source.projectId,recreateLaunchIds:[source.id],relaunch:true,resume:true,conversationIds:{[source.id]:id}};
+  await assert.rejects(service.preview(body),{code:'UNKNOWN_ACTIVITY'});
+  service.relaunchActivity=(_pane,kind,_tree,pid,port)=>{assert.equal(kind,provider);assert.equal(pid,'91');assert.equal(port,null,'the adoption environment cannot identify the live hook port');return 1;};
+  const p=await service.preview(body),item=p.items[0]!;
+  assert.equal(item.relaunch?.installedDefault,true);assert.equal(item.relaunch?.exitShell,true);
+  assert.equal(item.executable,'/mock/bin/'+provider);
+  assert.deepEqual(item.resume?.args,provider==='codex'?['--no-daemon','resume',id]:['--resume',id]);
+  service.defaults.save(provider,'/changed/'+provider,0);
+  const consent={requestId:p.requestId,previewDigest:p.digest,confirm:true,resume:true,relaunch:true};
+  await assert.rejects(service.confirm(consent),{code:'LAUNCH_PREVIEW_CHANGED'});
+  assert.equal(service.batches().length,1);
+  const fresh=await service.preview(body);
+  const result=await service.confirm({...consent,requestId:fresh.requestId,previewDigest:fresh.digest});
+  const replacement=result.items[0]!;
+  assert.equal(replacement.executable,'/changed/'+provider);
+  assert.equal(replacement.identity?.paneId,source.identity?.paneId);
+  assert.equal(replacement.adopted,undefined);
+  assert.deepEqual(service.currentProfile(replacement),replacement.profile);
+  assert.equal(service.profiles().length,1);
+});
+
+test('same-pane relaunch requires fresh idle evidence, a saved ID and separate consent',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const source=original.items[0]!,record=agentFor(store.db,source)!;
+  const id=crypto.randomUUID(),unknown=crypto.randomUUID(),at=source.updatedAt;
+  record.history=[{id:unknown,at},{id,at}];saveAgent(store.db,record);
+  absent=false;live.add(source.sessionName);
+  let revision=1,saved=true;
+  service=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    saved:(_provider,target)=>target===id&&saved?true:null,
+  });
+  const body={projectId:source.projectId,recreateLaunchIds:[source.id],relaunch:true,resume:true,conversationIds:{[source.id]:id}};
+  await assert.rejects(service.preview(body),{code:'UNKNOWN_ACTIVITY'});
+  await service.authority.acquire(async()=>{
+    await assert.rejects(service.relaunchOptions(source.id),{code:'UNKNOWN_ACTIVITY'});
+    service.relaunchActivity=()=>revision;
+    await assert.rejects(service.relaunchOptions(source.id),{code:'MANUAL_INPUT_HELD'});
+    await assert.rejects(service.preview(body),{code:'MANUAL_INPUT_HELD'});
+  },[source.worktree.indexPath]);
+  assert.deepEqual(await service.relaunchOptions(source.id),{current:null,conversations:[{id,at}]});
+  await assert.rejects(service.preview({...body,conversationIds:{[source.id]:unknown}}),{code:'CONVERSATION_UNSAVED'});
+  await assert.rejects(service.preview({...body,recreateLaunchIds:original.items.map(i=>i.id)}),{code:'RELAUNCH_TARGET'});
+  const p=await service.preview(body),consent={requestId:p.requestId,previewDigest:p.digest,confirm:true,resume:true,relaunch:true};
+  assert.deepEqual(p.items[0]!.resume,{conversationId:id,args:['--no-daemon','resume',id],environment:'current'});
+  await assert.rejects(service.confirm({...consent,relaunch:undefined}),{code:'LAUNCH_PREVIEW_CHANGED'});
+  revision++;
+  await assert.rejects(service.confirm(consent),{code:'RELAUNCH_CHANGED'});
+  const second=await service.preview(body),confirmed={...consent,requestId:second.requestId,previewDigest:second.digest};
+  saved=false;await assert.rejects(service.confirm(confirmed),{code:'CONVERSATION_UNSAVED'});
+  assert.equal(service.batches().length,1);
+  saved=true;
+  const batch=await service.confirm(confirmed),replacement=batch.items[0]!;
+  assert.equal(replacement.sessionId,source.sessionId);assert.equal(replacement.windowId,source.windowId);
+  assert.equal(replacement.identity!.paneId,source.identity!.paneId);
+  assert.notEqual(replacement.identity!.panePid,source.identity!.panePid);
+  assert.equal((await service.confirm(confirmed)).requestId,batch.requestId);
+  assert.equal(service.batches().length,2);assert.ok(!read().items[0]!.closed);
+  assert.equal(agentFor(store.db,source)!.pendingLaunchId,replacement.id);
+  assert.ok(store.db.prepare('SELECT 1 FROM launch_reservations').get());
+  service.evidence.current=async i=>({id,pid:i.identity!.panePid,start:'Mon Dec  7 12:15:01 2026'});
+  Object.defineProperty(service,'verify',{value:async()=>({dead:false})});
+  await service.observePending();
+  assert.ok(read().items[0]!.closed);assert.equal(agentFor(store.db,replacement)!.conversationId,id);
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+});
 
 test('main recovery is explicit, retires only the missing records, and duplicate confirmations cannot launch twice',async()=>{
   const p=await service.preview(input());assert.deepEqual(p.blockers,[]);assert.equal(p.items[0]!.branch,'main');

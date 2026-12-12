@@ -31,6 +31,7 @@ let startup:Promise<void>|undefined;
 export function bootstrapRecovery() {
   if(startup || terminalHost().closing)return;
   const plane=controller();
+  void plane.databaseWarning().then(warning=>{if(warning)console.warn(warning);});
   startup=(async()=>{
     await plane.workspaces();
     await plane.launches.runRecovery();

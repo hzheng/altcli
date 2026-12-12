@@ -43,7 +43,7 @@ const str: Schema = { type: 'string' }, maybe: Schema = { type: ['string', 'null
 const record: Schema = { type: 'object' }, maybeRecord: Schema = { type: ['object', 'null'] };
 const list = (items: Schema, maxItems?: number): Schema => ({ type: 'array', items, ...(maxItems ? { maxItems } : {}) });
 const PHASES = ['implementation', 'plan', 'stage-relay', 'instruction'];
-const ITEM = object({ id: str, key: str, kind: { enum: ['run', 'plan', 'launch'] }, facets: list(str), subject: record, title: str, detail: str,
+const ITEM = object({ id: str, key: str, kind: { enum: ['run', 'plan', 'launch', 'upgrade'] }, facets: list(str), subject: record, title: str, detail: str,
   destination: record, revision: int, sourceVersion: int, status: { enum: ['open', 'resolved'] }, openedAt: str, updatedAt: str, resolvedAt: maybe,
   resolution: maybe, seenRevision: { type: ['integer', 'null'] }, stale: bool });
 const DATA: Record<string, Schema> = {

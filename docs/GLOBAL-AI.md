@@ -4,6 +4,8 @@ The UI calls this feature **Helper**, one of the three kinds under the **Agents*
 **Chat** section holds the conversation. Internal routes and identifiers keep the Global AI name used by
 ADR-0022/0023.
 
+Helper profiles can inherit the host’s Codex or Claude path. An existing Helper uses its recorded executable until an explicitly confirmed restart. [CLI installations](SETUP.md#cli-installations)
+
 ## Scope and status
 
 A1 adds a user-operated, app-wide Codex or Claude Code terminal and a read-only MCP

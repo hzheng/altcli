@@ -4,13 +4,13 @@ import { useEffect, useState } from 'react';
 import type { HostConfig } from '../contracts/api';
 import type { LaunchProfile } from '../contracts/launches';
 import { api } from '../client/api';
-import { findGlobalAIProfile, GLOBAL_AI_CLAUDE_EFFORTS, GLOBAL_AI_EFFORTS, GLOBAL_AI_MODEL, GLOBAL_AI_PROFILE_LABEL, isDirectClaudeProfile, isDirectCodexProfile } from '../core/policy';
+import { findGlobalAIProfile, GLOBAL_AI_CLAUDE_EFFORTS, GLOBAL_AI_EFFORTS, GLOBAL_AI_MODEL, GLOBAL_AI_PROFILE_LABEL } from '../core/policy';
 
 type Cli = 'codex' | 'claude';
-const CLIS: Record<Cli, { name: string; efforts: readonly string[]; direct: (p: LaunchProfile) => boolean; enforcement: string }> = {
-  codex: { name: 'Codex', efforts: GLOBAL_AI_EFFORTS, direct: isDirectCodexProfile,
+const CLIS: Record<Cli, { name: string; efforts: readonly string[]; enforcement: string }> = {
+  codex: { name: 'Codex', efforts: GLOBAL_AI_EFFORTS,
     enforcement: 'Codex runs with --sandbox read-only: the operating system blocks its commands from writing files unless you approve an exception.' },
-  claude: { name: 'Claude Code', efforts: GLOBAL_AI_CLAUDE_EFFORTS, direct: isDirectClaudeProfile,
+  claude: { name: 'Claude Code', efforts: GLOBAL_AI_CLAUDE_EFFORTS,
     enforcement: 'Claude Code runs in manual permission mode: it prompts for file edits and shell commands unless already allowed, and built-in read-only commands run without prompting. Your allow rules and hooks still apply; this is not an OS sandbox.' },
 };
 const FLAGS = ['--no-daemon', '--no-alt-screen'];
@@ -41,15 +41,17 @@ const COPY: Record<Purpose, { name: string; region: string; first: string; intro
 /** Launch profiles for an app-wide agent, each a name, CLI, model and reasoning effort: Helper's (Chat starts a conversation with one and
  * Session can restart with another) or the Background assistant's. Each purpose lists only its own profiles, and the host accepts only
  * arguments that purpose allows. Saving or deleting launches and stops nothing. */
-export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'helper' }: { token: string; config: HostConfig | null; enabled: boolean; onSaved: () => void; purpose?: Purpose }) {
+export function GlobalAISettings({ token, config, enabled, onSaved, installations = [], onInstallations, purpose = 'helper' }: { installations?: import('../contracts/cli-defaults').CliInstallation[]; onInstallations?:(cli?:import('../contracts/cli-defaults').CliName)=>void; token: string; config: HostConfig | null; enabled: boolean; onSaved: () => void; purpose?: Purpose }) {
   const copy = COPY[purpose];
   const [profiles, setProfiles] = useState<LaunchProfile[] | null>(null), [selected, setSelected] = useState<LaunchProfile | null>(null);
   const [label, setLabel] = useState(''), [cli, setCli] = useState<Cli>('codex');
   const [model, setModel] = useState(''), [effort, setEffort] = useState(''), [flags, setFlags] = useState<string[]>([]);
+  const [override,setOverride] = useState<string|null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   /** Shows a profile's values for the chosen CLI; another CLI, or a new profile, starts from that CLI's defaults. */
   function show(profile: LaunchProfile | null, next: Cli = profile?.adapterHint === 'claude' ? 'claude' : 'codex', name = profile?.label ?? '') {
     const parsed = parse(profile?.adapterHint === next ? profile.args : [], next);
+    setOverride(profile?.adapterHint===next && profile.executable!==next ? profile.executable : null);
     setSelected(profile); setLabel(name); setCli(next); setModel(parsed.model); setEffort(parsed.effort); setFlags(parsed.flags);
   }
   // The first profile is named Helper, which Chat preselects; later ones need a name of their own.
@@ -61,8 +63,9 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
     if (next) show(next); else startNew(listed);
   }
   useEffect(() => { reload(null).catch(e => setError(e instanceof Error ? e.message : `Could not read ${copy.name} profiles.`)); }, [token]);
-  const { name: cliName, efforts, direct, enforcement } = CLIS[cli];
-  const executable = selected && selected.adapterHint === cli && direct(selected) ? selected.executable : cli;
+  const { name: cliName, efforts, enforcement } = CLIS[cli];
+  const executable = override ?? cli;
+  const inherited = installations.find(i=>i.cli===cli)?.default.path ?? cli;
   const args = cli === 'claude' ? [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])]
     : [...new Set(['--no-daemon', ...flags]), ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : [])];
   const invalid = !!model && !GLOBAL_AI_MODEL.test(model);
@@ -111,9 +114,12 @@ export function GlobalAISettings({ token, config, enabled, onSaved, purpose = 'h
         {invalid && <p className="warning-text" role="alert">A model name uses only letters, digits and . _ : / - and starts with a letter or digit.</p>}
         <label>Reasoning effort<select value={effort} onChange={e => setEffort(e.target.value)}>
           <option value="">{purpose === 'background' ? `${cliName} default` : `${cliName}'s configured default`}</option>{efforts.map(v => <option key={v} value={v}>{v}</option>)}</select></label>
-        <pre aria-label={`${copy.name} command preview`}>{JSON.stringify([executable, ...args], null, 2)}</pre>
+        {override===null ? <p>Default launcher · <code>{inherited}</code> <button type="button" onClick={()=>setOverride(installations.find(i=>i.cli===cli)?.launcher??'')}>Override path</button></p>
+          : <label>Executable override<input value={override} onChange={e=>setOverride(e.target.value)}/><button type="button" onClick={()=>setOverride(null)}>Use CLI default</button></label>}
+        <button type="button" onClick={()=>onInstallations?.(cli)}>CLI installations</button>
+        <pre aria-label={`${copy.name} command preview`}>{JSON.stringify([override??inherited, ...args], null, 2)}</pre>
         <p className="fine">AltCLI does not list or verify the models your {cliName} sign-in offers. {purpose === 'background' ? 'Background reports failed jobs in Activity.' : `${cliName} reports an unavailable model in its terminal.`}</p>
-        <button disabled={!enabled || busy || invalid || !label.trim()}>{selected ? `Save ${copy.name} profile` : `Create ${copy.name} profile`}</button>
+        <button disabled={!enabled || busy || invalid || (override!==null && !override.startsWith('/')) || !label.trim()}>{selected ? `Save ${copy.name} profile` : `Create ${copy.name} profile`}</button>
         {selected && <CommandButton type="button" disabled={!enabled || busy} onClick={() => remove(selected)}>Delete {copy.name} profile</CommandButton>}
         {!selected && !!profiles.length && <button type="button" className="quiet" disabled={busy}
           onClick={() => show((purpose === 'helper' ? findGlobalAIProfile(profiles) : undefined) ?? profiles[0]!)}>Cancel</button>}

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ManualSession, ManualWriter, TerminalTarget } from '../contracts/terminals';
 import { api, HttpError } from '../client/api';
 import { stopTerminalWriters } from './KeyboardSelector';
-import type { NativeTerminalHandle } from './NativeTerminal';
+import type { FrozenWriter, NativeTerminalHandle } from './NativeTerminal';
 
 /** Recorded as the human decision on manual input when an action's acknowledgement overrides it. */
 export const OVERRIDE_NOTE = 'Acknowledged the listed consequences at an action and chose to proceed.';
@@ -19,7 +19,7 @@ export interface Holds {
 }
 /** An action's view of the holds: what proceeding does and risks, the identity an acknowledgement is bound to, and the steps that
  * clear exactly those holds. Null when nothing holds it. */
-export interface Override { lines: string[]; key: string; clear: () => Promise<void> }
+export interface Override { lines: string[]; key: string; clear: () => Promise<void>; manualNotice?: string }
 /** The structural identity of a set of holds: every request, run and command, delivery, and manual record with its writers. A change
  * here revokes an acknowledgement even when the listed consequences read the same. */
 export function holdKey(h: Holds): string {
@@ -44,10 +44,34 @@ export function holdConsequences(h: Holds, describe: (target: TerminalTarget) =>
   return lines;
 }
 
+/** Whether a plain stop's receipt holds input this review did not list. A plain stop accepts bytes that arrived after the reviewed
+ * snapshot, from any writer, and another tab can join, type and release meanwhile. Only input this page confirmed before freezing
+ * can add bytes, even on its own connection. The totals must match because a later grant can prune stopped writers from the record.
+ * The revision is not compared: saves that are not input, such as a writer's new generation, also advance it. */
+function unreviewedInput(reviewed: ManualSession, receipt: ManualSession, local: ReadonlyMap<string, FrozenWriter>): boolean {
+  const key = (w: ManualWriter) => `${w.connectionId}\n${w.generation}`;
+  const listed = new Map(reviewed.writers.map(w => [key(w), w]));
+  let added = 0, newlyUncertain = false;
+  for (const after of receipt.writers) {
+    const before = listed.get(key(after));
+    // A writer or writer generation that joined after this review.
+    if (!before) return true;
+    const grew = after.bytes - before.bytes, uncertain = after.inputMayHaveOccurred && !before.inputMayHaveOccurred;
+    if (grew < 0 || (before.inputMayHaveOccurred && !after.inputMayHaveOccurred)) return true;
+    if (!grew && !uncertain) continue;
+    const frozen = local.get(after.connectionId);
+    if (!frozen || frozen.generation !== after.generation || after.lastInputSeq !== frozen.confirmedSeq) return true;
+    added += grew; newlyUncertain ||= uncertain;
+  }
+  return receipt.bytes - reviewed.bytes !== added || (receipt.recoveryRequired && !reviewed.recoveryRequired) ||
+    (receipt.inputMayHaveOccurred !== reviewed.inputMayHaveOccurred && !(newlyUncertain && !reviewed.inputMayHaveOccurred));
+}
+
 /** Performs the acknowledged steps in order, each its own checked request. The first refusal or unknown response stops the rest and the
  * error says what already happened. Nothing is retried, replayed or marked successful. */
 export async function clearHolds(token: string, h: Holds, handle: (writer: ManualWriter) => NativeTerminalHandle | undefined, clearRequest: () => void): Promise<void> {
   const done: string[] = [];
+  const changed = Error('Manual input changed after your review. Inspect the terminal again before accepting the new input.');
   try {
     if (h.request) { clearRequest(); done.push('cleared the uncertain-request warning'); }
     for (const run of h.runs) {
@@ -59,15 +83,18 @@ export async function clearHolds(token: string, h: Holds, handle: (writer: Manua
     const stopped: ManualSession[] = [];
     for (const manual of h.manual) {
       const live = manual.writers.filter(w => w.live);
-      stopped.push(live.length ? await stopTerminalWriters(token, manual, live, handle, true) : manual);
-      if (live.length) done.push(`stopped ${live.length} typing connection${live.length === 1 ? '' : 's'}`);
+      if (!live.length) { stopped.push(manual); continue; }
+      const { receipt, local } = await stopTerminalWriters(token, manual, live, handle, true);
+      done.push(`stopped ${live.length} typing connection${live.length === 1 ? '' : 's'}`);
+      if (unreviewedInput(manual, receipt, local)) throw changed;
+      stopped.push(receipt);
     }
     for (const manual of stopped) {
       await api(token, 'terminals/reconcile', { body: { requestId: crypto.randomUUID(), manualSessionId: manual.id, expectedRevision: manual.revision, confirmInspected: true, note: OVERRIDE_NOTE } });
       done.push('recorded your decision on manual input');
     }
   } catch (error) {
-    const unknown = !(error instanceof HttpError) || error.status >= 500;
+    const unknown = error !== changed && (!(error instanceof HttpError) || error.status >= 500);
     throw Error(`${unknown ? 'The last step’s result is unknown' : 'Stopped'}: ${error instanceof Error ? error.message : 'a step failed.'} ${done.length ? `Already done: ${done.join('; ')}.` : 'Nothing was changed.'} The action was not started and nothing was retried; check the current state before trying again.`);
   }
 }

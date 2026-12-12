@@ -70,6 +70,12 @@ with explicit acknowledgement of interrupted work. The final tmux check binds th
 original pane PID. Group membership does not gate closing; existing identity,
 ownership, background-work and no-retry safeguards still apply.
 
+## CLI installations
+
+The owner may set a host-wide executable path for Codex, Claude Code or Antigravity CLI. A bare provider name in a profile follows this setting. An explicit profile path pins its launcher. Previews for inherited paths bind the default revision and resolved file. Running instances, their identities and recovery qualifications retain their existing boundaries.
+
+An explicit preview and owner confirmation permit upgrading a recognized existing Homebrew Codex or Antigravity cask or a managed native Claude installation. The host chooses the installer and arguments. The operation records consent before spawning, holds conflicting admissions, and retains uncertainty through restart until inspection and reconciliation. Other installations use manual maintenance. Antigravity remains a manual workspace profile.
+
 ## October 3 amendment: recreate verified missing sessions
 
 The owner requested recovery after a host reboot. Each existing worktree, including
@@ -171,6 +177,37 @@ observed pane also leaves the agent on its original launch, but only an explicit
 may follow it. Stopped intent stays final for automatic recovery. After Close agent or
 cleanup has verified the session's removal, the owner may preview and confirm resuming
 a saved conversation, which restores running intent.
+
+### December 12 amendment — relaunching an idle CLI
+
+The owner can preview and confirm one live managed Codex or Claude worktree agent in CLI
+installations or the worktree’s Agents tab. The current enabled profile must still
+use the same provider. An adoption without a linked profile uses the current CLI
+installation default and standard resume arguments without creating a saved profile.
+The owner selects an exact historical ID with a readable
+transcript in the current environment. Only a matching foreground observation can
+preselect it. The additional Codex release in the provider policy applies solely to
+this explicit operation. Claude recovery and relaunch accept native versioned
+executables. The foreground registry must report the exact release identified by
+the executable path, and the resume callback must confirm the selected conversation.
+Automatic recovery still requires the original execution fields and executable path.
+
+Recheck native idle activity, background processes, input ownership, the checkout,
+profile, executable and exact foreground CLI before exit. Persist the replacement
+claim first. A guarded exit targets the original CLI in a single retained tmux
+pane. For a shell-backed adoption, confirmation includes exiting the plain
+interactive parent shell once the CLI has exited and no jobs remain. Never type a
+launch command into a shell. Respawn only after observing
+the original pane dead, without forcing it or falling back to a new session.
+The normal exact conversation handshake transfers group membership and retires the
+old process registration. An unknown result keeps the claim for inspection and
+never triggers another exit, respawn or automatic cleanup.
+
+Homebrew can move a running Codex image to the same version’s `.upgrading`
+directory before deleting it. Recognize this exact missing path for the original
+adopted PID and start time only when both files are absent. Keep the recorded
+executable unchanged and require the live conversation before relaunch. This
+exception grants no automatic recovery or permission to dispatch with missing files.
 
 ### December 9 amendment — managing an existing pane
 

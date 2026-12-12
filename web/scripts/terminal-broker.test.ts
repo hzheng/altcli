@@ -11,6 +11,7 @@ import { Store, STORE_SCHEMA } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
 import { InputAuthority } from '../src/server/input-authority.ts';
+import { terminalHost } from '../src/server/terminal-gateway.ts';
 import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
 import { loadConfig } from '../src/server/config.ts';
 import { parseStandalone } from '../src/core/implementation-validation.ts';
@@ -40,6 +41,8 @@ test('worktree writers have independent periods, snapshots, admission and reconc
   const first=await grant(a), ma=first.manualSession!;
   assert.equal(ma.scope?.indexPath,'/demo/project/.git/index');
   assert.ok(ma.panes.length && ma.panes.every(p=>p.cwd==='/demo/project'));
+  assert.throws(()=>plane.authority.assertAutomated(['/demo/project/.git/index']),
+    {code:'MANUAL_INPUT_HELD',message:/still enabled for \/demo\/project\. Recorded tmux pane %\d+\. Switch .*view only.*Control access → Take control/});
   await assert.rejects(plane.authority.automated(async()=>{},['/demo/project/.git/index']),/Manual terminal input/);
   await plane.authority.automated(async()=>{},['/demo/other/.git/index']);
   const second=await grant(b), mb=second.manualSession!;
@@ -66,6 +69,8 @@ test('a global period overlaps both worktrees and releasing it preserves a scope
   const local=plane.authority.get(first.manualSession!.id);
   const global=plane.authority.save({...local,id:randomUUID(),scope:null,revision:0,writers:[],runs:[]});
   assert.equal(plane.authority.blockedFor(['/demo/other/.git/index']),true);
+  assert.throws(()=>plane.authority.assertAutomated(['/demo/other/.git/index']),
+    {code:'MANUAL_INPUT_HELD',message:/earlier session blocks automation for every worktree on this server\. Review the earlier input/});
   await plane.reconcileManual({requestId:randomUUID(),manualSessionId:global.id,expectedRevision:global.revision,confirmInspected:true,note:'Inspected the global period.'});
   assert.equal(plane.authority.get(local.id).reconciliationRequired,true);
   assert.equal(plane.authority.blockedFor(['/demo/project/.git/index']),true);
@@ -296,10 +301,14 @@ test('two writers join one original period without revoking or resetting each ot
   assert.equal(period.id,owner.manualSession!.id);assert.deepEqual(period.panes,owner.manualSession!.panes);
   assert.equal(period.bytes,3);assert.equal(period.writers.filter(w=>w.live).length,2);
   assert.equal(period.writers.find(w=>w.connectionId===first.opened.connectionId)!.generation,owner.generation);
+  assert.equal(period.writers.find(w=>w.connectionId===first.opened.connectionId)!.lastInputSeq,2);
+  assert.equal(period.writers.find(w=>w.connectionId===second.opened.connectionId)!.lastInputSeq,1);
 });
 test('restart or disconnect retains the barrier even when terminal feature is disabled',async()=>{
   const c=await connect();await grant(c);c.socket.close();await settle();assert.equal(plane.authority.pending()[0]!.live,false);assert.equal(plane.authority.blocked,true);
   const recovered=new InputAuthority(store);assert.equal(recovered.blocked,true);plane.config.terminalEnabled=false;
+  assert.throws(()=>recovered.assertAutomated(['/demo/project/.git/index']),
+    {code:'MANUAL_INPUT_HELD',message:/input is off for \/demo\/project\. AltCLI restarted.*Control access → Take control/});
   await assert.rejects(plane.submit({requestId:randomUUID(),agentId:'codex',kind:'relay',confirmReady:true}),/Manual terminal input/);
 });
 test('human reconciliation requires a bounded inspection note and refuses any live keyboard or operation',async()=>{
@@ -352,6 +361,29 @@ test('project entry persists empty mock projects without panes, deduplicates, an
   const p=await plane.projects.add({path:'/demo/new'});assert.deepEqual(await plane.projects.add({path:'/demo/new'}),p);
   const list=await plane.projects.discover([],[]);assert.ok(list.find(x=>x.id===p.id)?.worktrees.length);
   plane.config.inputEnabled=false;await assert.rejects(plane.projects.add({path:'/demo/other'}),/disabled/);
+});
+test('Relaunch explains a different saved hook port before suggesting a fresh turn',async()=>{
+  const bridge=terminalHost(),previous=bridge.loopbackOrigin,priorUrl=process.env.ALTCLI_URL;
+  try {
+    delete process.env.ALTCLI_URL;
+    const project=await plane.projects.add({path:'/demo/new'});
+    const tree=(await plane.projects.discover([],[])).find(p=>p.id===project.id)!.worktrees[0]!;
+    const profile=(await plane.launches.profile({label:'CX',executable:'codex',args:['--no-daemon'],adapterHint:'codex',enabled:true}))!;
+    const preview=await plane.launches.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:profile.id,count:1}]});
+    const batch=await plane.launches.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true});
+    const source=batch.items[0]!;
+    bridge.loopbackOrigin=process.env.ALTCLI_URL='http://127.0.0.1:8788';
+    const mismatch={code:'HOOK_PORT_MISMATCH',message:/Codex.*port 8787.*port 8788.*Relaunch/};
+    await assert.rejects(plane.launches.relaunchOptions(source.id),mismatch);
+    await assert.rejects(plane.launches.preview({projectId:project.id,recreateLaunchIds:[source.id],relaunch:true,resume:true,
+      conversationIds:{[source.id]:randomUUID()}}),mismatch);
+    bridge.loopbackOrigin='http://127.0.0.1:8787';
+    await assert.rejects(plane.launches.relaunchOptions(source.id),{code:'UNKNOWN_ACTIVITY',message:/complete a new turn/});
+    assert.equal(plane.launches.batches().length,1);
+  } finally {
+    bridge.loopbackOrigin=previous;
+    if(priorUrl===undefined)delete process.env.ALTCLI_URL;else process.env.ALTCLI_URL=priorUrl;
+  }
 });
 test('profile previews freeze revisions; launch confirmations are idempotent and mock panes stay discoverable',async()=>{
   const p=await plane.projects.add({path:'/demo/new'});const tree=(await plane.projects.discover([],[])).find(x=>x.id===p.id)!.worktrees[0]!;

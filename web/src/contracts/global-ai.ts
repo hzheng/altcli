@@ -10,6 +10,7 @@ export interface GlobalAIInstance {
   role: 'global_ai';
   profile: LaunchProfile;
   executable: string;
+  executableSource?: import('./cli-defaults.ts').ExecutableSource;
   args: string[];
   directory: string;
   sessionName: string;
@@ -28,6 +29,7 @@ export interface GlobalAIPreview {
   expiresAt: string;
   profile: LaunchProfile;
   executable: string;
+  executableSource?: import('./cli-defaults.ts').ExecutableSource;
   args: string[];
   directory: string;
   sessionName: string;

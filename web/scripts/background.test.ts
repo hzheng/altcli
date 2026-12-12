@@ -267,6 +267,17 @@ test('three failed attempts open the circuit; manual retries obey durable spacin
   assert.equal(f.service.settings().paused, true); assert.equal(f.service.settings().failures, 3);
   assert.equal((f.store.db.prepare('SELECT count(*) n FROM background_admissions').get() as { n: number }).n, 3);
 });
+test('Background binds the default revision and defers a held installation without admitting a job', async () => {
+  const f = fixture(); let revision=0, held=false;
+  f.services.host.source = () => ({cli:'claude',revision,path:null,realpath:'/bin/claude',fileId:{dev:1,ino:1,size:1,mtimeMs:0}});
+  f.services.installationBusy = () => held;
+  const preview = await f.service.preview({profileId:f.profile.id},'http://127.0.0.1:8787');
+  revision++;
+  await assert.rejects(f.service.enable({id:preview.id,digest:preview.digest,requestId:randomUUID(),confirm:true}),{code:'PROFILE_CHANGED'});
+  await f.enable(); held=true; await f.service.tick(); await f.advance();
+  assert.equal(f.launches(),0);assert.equal(f.service.settings().failures,0);
+  held=false;await f.advance();assert.equal(f.launches(),1);
+});
 test('a duplicate completion acknowledges the original result; profile edits invalidate a pending enable preview', async () => {
   const f = fixture(); const p = await f.service.preview({ profileId: f.profile.id }, 'http://127.0.0.1:8787'); f.profile.revision++;
   await assert.rejects(f.service.enable({ id: p.id, digest: p.digest, requestId: randomUUID(), confirm: true }), { code: 'PROFILE_CHANGED' });

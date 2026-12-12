@@ -20,6 +20,7 @@ import { assertIdentity } from '../src/core/policy.ts';
 import type { SessionRegistration } from '../src/contracts/api.ts';
 import { codexCompletion, codexStartState } from '../../hooks/protocol.mjs';
 import { png, upload } from './lib/images.ts';
+import { recordManagedPanes } from './lib/managed-launch.ts';
 import type { Group, HandoffEntry, ImplementationStart } from '../src/contracts/implementation.ts';
 import type { WorktreeRenameConfirm } from '../src/contracts/projects.ts';
 import type { HookEvent, ManagedSession, StartInput } from '../src/contracts/workflow.ts';
@@ -1508,7 +1509,9 @@ test('a complete archive reproduces binary content exactly; unreproducible or ov
   // A text file holding invalid UTF-8 cannot be stored faithfully as JSON text: mark the archive incomplete rather than alter the bytes.
   writeFileSync(join(root, 'latin1.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])); git('add', 'latin1.txt'); git('commit', '-m', 'Latin-1 text');
   const latin = await archiveCommit(root, git('rev-parse', 'HEAD'));
-  assert.equal(latin.complete, false); assert.match(latin.patch, /latin1\.txt \| /); assert.doesNotMatch(latin.patch, /caf/);
+  assert.equal(latin.complete, false); assert.match(latin.patch, /latin1\.txt \| /);
+  // A commit ID in the header can contain "caf". Check everything except those hashes.
+  assert.doesNotMatch(latin.patch.replace(/^(?:commit|parent) [0-9a-f]+$/gm, ''), /caf/);
   // Oversized binary content keeps its diffstat within the bound.
   writeFileSync(join(root, 'blob.bin'), randomBytes(1100 * 1024)); git('add', 'blob.bin'); git('commit', '-m', 'Large binary');
   const oversized = await archiveCommit(root, git('rev-parse', 'HEAD'));
@@ -1717,14 +1720,21 @@ test('native work in an unselected discovered checkout agent faults an unfinishe
   assert.equal(plane.workflow.owner(`${root}/.git/index`), first.requestId); assert.equal(sent.length, 2);
 });
 
+/** Keep the original mock pane list when the controller also publishes the simulated launches. */
+async function managedTmuxPlane() {
+  const panes = await adapter.listPanes();
+  adapter.listPanes = async () => panes;
+  recordManagedPanes(store, (await resolveWorktree(root))!, panes.filter(p => ['%0', '%1'].includes(p.identity.paneId)));
+  adapter.foreground = async s => String(100 + Number(s.identity.paneId.slice(1)));
+  plane = new ControlPlane(new Controller({ ...config(), mode: 'tmux' }, store, adapter));
+}
 /** Real cwd/index inspection with simulated panes; the extra pane is never registered or selected. */
 async function subdirectoryPanes(command = 'codex') {
   const subdirectory = join(root, 'web'); mkdirSync(subdirectory);
   const inspect = adapter.inspect.bind(adapter), list = adapter.listPanes.bind(adapter);
   adapter.inspect = async id => ({ ...await inspect(id), ...(id === '%3' ? { cwd: subdirectory, command } : {}) });
   adapter.listPanes = async () => (await list()).filter(p => ['%0', '%1', '%3'].includes(p.identity.paneId));
-  adapter.foreground = async s => String(100 + Number(s.identity.paneId.slice(1)));
-  plane = new ControlPlane(new Controller({ ...config(), mode: 'tmux' }, store, adapter));
+  await managedTmuxPlane();
   for (const session of store.sessions() as ManagedSession[]) await plane.recordEvent({
     event: 'session_started', source: session.agentType as 'codex' | 'claude', sessionId: `session-${session.id}`,
     identity: session.identity, paneId: session.identity.paneId, socketPath: session.identity.socketPath,
@@ -1894,8 +1904,7 @@ test('a Claude completion under a keyboard hold captures its checkpoint once the
   await plane.terminals.shutdown();
 });
 test('a held checkpoint waits for an unknown peer to settle and is captured by its later lifecycle evidence', async () => {
-  checkpointPanes(); adapter.foreground = async s => String(100 + Number(s.identity.paneId.slice(1)));
-  plane = new ControlPlane(new Controller({ ...config(), mode: 'tmux' }, store, adapter));
+  checkpointPanes(); await managedTmuxPlane();
   const started = (id: string) => { const s = store.sessions().find(x => x.id === id) as ManagedSession;
     return plane.recordEvent({ event: 'session_started', source: s.agentType as 'codex' | 'claude', sessionId: `session-${s.id}`, identity: s.identity, paneId: s.identity.paneId,
       socketPath: s.identity.socketPath, cliPid: s.cliPid!, startedAt: new Date().toISOString() }); };

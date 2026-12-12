@@ -60,13 +60,16 @@ export const GLOBAL_AI_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] a
 /** Claude Code's --effort levels; Codex's are GLOBAL_AI_EFFORTS. */
 export const GLOBAL_AI_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** Exact-ID resume is qualified per provider version, wherever a recognized installation keeps that version: Claude's native
- * versions directory, Codex's Homebrew cask or its app-server-daemon release for a target triple. */
-export function qualifiesForResume(executable: string, adapterHint: string): boolean {
-  if (adapterHint === "claude") return /\/claude\/versions\/2\.1\.337$/.test(executable);
+/** Claude's native launcher resolves to a versioned executable. Its live registry must report that release. */
+export const claudeReleaseVersion = (executable: string) => /\/claude\/versions\/(\d+\.\d+\.\d+)$/.exec(executable)?.[1] ?? null;
+export const CODEX_RESUME_VERSION = '0.174.0';
+const CODEX_RELAUNCH_VERSION = '0.177.3';
+export function qualifiesForResume(executable: string, adapterHint: string, relaunch=false): boolean {
+  if (adapterHint === "claude") return claudeReleaseVersion(executable) !== null;
   if (adapterHint !== "codex") return false;
-  return /\/Caskroom\/codex\/0\.174\.0\/bin\/codex$/.test(executable) ||
-    /\/packages\/app-server-daemon\/releases\/0\.174\.0-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl))\/bin\/codex$/.test(executable);
+  const versions = relaunch ? [CODEX_RESUME_VERSION, CODEX_RELAUNCH_VERSION] : [CODEX_RESUME_VERSION];
+  const release=/\/packages\/app-server-daemon\/releases\/([^/]+)-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl))\/bin\/codex$/.exec(executable)?.[1];
+  return versions.some(v=>executable.endsWith(`/Caskroom/codex/${v}/bin/codex`) || release===v);
 }
 /** The exact-ID forms have one positional slot. Accept only options whose arity is known for the qualified CLI. */
 export function resumeArguments(profile: { executable:string; adapterHint:string; args:string[] }, id:string):string[]|null {

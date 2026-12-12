@@ -203,6 +203,7 @@ test('an explicit image insertion writes exactly one quoted bracketed-paste refe
   assert.ok(!pty.writes[0]!.includes('\r') && !pty.writes[0]!.includes('\n'));
   assert.deepEqual(refs(receipt.id), [{ kind: 'native' }]);
   assert.equal(plane.authority.pending()[0]!.bytes, pty.writes[0]!.length);
+  assert.equal(plane.authority.pending()[0]!.writers[0]!.lastInputSeq, 1);
   await assert.rejects(plane.attachments.remove(receipt.id), /may already have been used/);
   // A duplicate receipt is returned without writing again; a different image under that sequence conflicts.
   assert.deepEqual(await image(c, receipt), { generation: c.generation, seq: 1 }); assert.equal(pty.writes.length, 1);

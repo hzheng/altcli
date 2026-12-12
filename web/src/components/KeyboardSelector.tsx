@@ -16,8 +16,8 @@ export function keyboardOwnerOf(sessions: ManualSession[] | undefined, clientIns
 /** Freeze every local queue before asking the server to stop the exact displayed set. With `remote`, writers without a terminal in
  * this page (another browser or tab) are stopped too; that page sees the stop and switches to Display.
  * After a request is sent, an error never thaws a grant that may already have ended. */
-export async function stopTerminalWriters(token: string, manual: ManualSession, writers: ManualWriter[], handle: (writer: ManualWriter) => NativeTerminalHandle | undefined, remote = false): Promise<ManualSession> {
-  const frozen: { terminal: NativeTerminalHandle; state: FrozenWriter }[] = [];
+export async function stopTerminalWriters(token: string, manual: ManualSession, writers: ManualWriter[], handle: (writer: ManualWriter) => NativeTerminalHandle | undefined, remote = false) {
+  const frozen: { connectionId: string; terminal: NativeTerminalHandle; state: FrozenWriter }[] = [];
   let sent = false;
   try {
     for (const writer of writers) {
@@ -25,7 +25,7 @@ export async function stopTerminalWriters(token: string, manual: ManualSession, 
       if (!terminal?.matches(writer)) { if (remote) continue; throw Error('A selected terminal is no longer writable in this page. Inspect its input.'); }
       const state = terminal.freeze(true);
       if (!state) throw Error('A selected writer changed. Nothing was stopped.');
-      frozen.push({ terminal, state });
+      frozen.push({ connectionId: writer.connectionId, terminal, state });
     }
     sent = true;
     const result = await api<ManualSession>(token, 'terminals/stop', { body: { requestId: crypto.randomUUID(), expectedBootId: manual.bootId,
@@ -35,7 +35,7 @@ export async function stopTerminalWriters(token: string, manual: ManualSession, 
       !result.writers.some(stopped => stopped.connectionId === w.connectionId && stopped.generation === w.generation && !stopped.live)))
       throw Error('The stop receipt does not match the selected writers. Inspect manual input.');
     for (const item of frozen) item.terminal.stopped(item.state);
-    return result;
+    return { receipt: result, local: new Map(frozen.map(item => [item.connectionId, item.state])) };
   } catch (error) {
     for (const item of frozen) {
       if (!sent) item.terminal.thaw(item.state);

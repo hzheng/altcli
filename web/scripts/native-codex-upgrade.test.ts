@@ -84,11 +84,15 @@ int main(int argc, char **argv) {
       await tmux(['resize-window', '-t', item.windowId!, '-x', '800', '-y', '30']);
       return item;
     }
-    const pinned = await profile('CX', join(link, 'codex'));
+    plane.cliInstallations.save('codex',{expectedRevision:0,executable:join(oldVersion,'codex')});
+    const pinned = await profile('CX', 'codex');
     const old = await launch(pinned.id);
     const peer = await launch((await profile('Custom peer', join(dir, 'custom', 'codex'))).id);
     assert.equal(old.codeModeHost, true); assert.equal(peer.codeModeHost, undefined);
     await symlink(newVersion, link + '-new'); await rename(link + '-new', link);
+    const stale = await plane.launches.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:pinned.id,count:1}]});
+    plane.cliInstallations.save('codex',{expectedRevision:1,executable:join(link,'codex')});
+    await assert.rejects(plane.launches.confirm({requestId:stale.requestId,previewDigest:stale.digest,confirm:true}),/changed/i);
     const fresh = await launch(pinned.id);
     assert.equal(old.executable, join(oldVersion, 'codex')); assert.equal(fresh.executable, join(newVersion, 'codex'));
 
@@ -179,6 +183,22 @@ int main(int argc, char **argv) {
     const next = await select([replacement]);
     const result = await plane.submitStandalone({ ...next, agentId: replacement.id, text: 'Hash the private fixture', policy: 'solo', confirmReady: true, requestId: randomUUID() });
     assert.equal(result.status, 'delivered', result.error ?? ''); await expectDigest(fresh);
+    await release(result.id);
+
+    // Change the shared default after the inert pane is marked, immediately before the respawn check.
+    const lastPreview = await plane.launches.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:pinned.id,count:1}]});
+    const admission = plane.launches.assertUpgradeAvailable;
+    plane.launches.assertUpgradeAvailable = item => {
+      admission(item);
+      if ('placeholder' in item && item.placeholder) {
+        plane.cliInstallations.save('codex',{expectedRevision:2,executable:join(dir,'custom','codex')});
+      }
+    };
+    const retained = (await plane.launches.confirm({requestId:lastPreview.requestId,previewDigest:lastPreview.digest,confirm:true})).items[0]!;
+    assert.ok(retained.placeholder);
+    assert.equal(retained.status,'uncertain');
+    assert.match(retained.message,/changed before startup/);
+    assert.equal((await tmux(['display-message','-p','-t',retained.placeholder.paneId,'#{pane_current_command}'])).trim(),'sleep');
   } finally {
     await tmux(['kill-server']).catch(() => {});
     store.close(); await rm(dir, { recursive: true, force: true });

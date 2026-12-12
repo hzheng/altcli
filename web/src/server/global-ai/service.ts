@@ -26,6 +26,7 @@ export interface InstanceRepository {
   save(instance: GlobalAIInstance): void;
 }
 export interface GlobalHost {
+  source?(profile: LaunchProfile): GlobalAIPreview['executableSource'];
   executable(profile: LaunchProfile): Promise<string>;
   environmentHash(): string;
   args(profile: LaunchProfile, directory: string): string[];
@@ -42,6 +43,7 @@ export interface GlobalServices {
   repository: InstanceRepository;
   host: GlobalHost;
   reads: AppReads;
+  withCliAdmission?<T>(profile: LaunchProfile, target: string, work: () => Promise<T>): Promise<T>;
   directory: string;
   profiles(): LaunchProfile[];
   enabled(): boolean;
@@ -119,7 +121,8 @@ export class GlobalAIService {
     const executable = await this.services.host.executable(profile);
     const id = randomUUID(), directory = join(this.services.directory, id), args = this.services.host.args(profile, directory);
     const environment = this.services.host.environmentHash(), endpoint = toolEndpoint(origin), expiresAt = new Date(Date.now() + 120000).toISOString();
-    const core = { id, expiresAt, profile: structuredClone(profile), executable, args, directory, sessionName: `altcli-global-${id}` };
+    const executableSource = this.services.host.source?.(profile);
+    const core = { id, expiresAt, ...(executableSource ? {executableSource} : {}), profile: structuredClone(profile), executable, args, directory, sessionName: `altcli-global-${id}` };
     const preview = { ...core, digest: hash({ ...core, environment, endpoint }) };
     for (const [id, held] of this.previews) if (Date.parse(held.preview.expiresAt) < Date.now()) this.previews.delete(id);
     if (this.previews.size >= 16) throw new GlobalAIError('PREVIEW_LIMIT', 'Too many pending previews. Let older previews expire.');
@@ -150,8 +153,10 @@ export class GlobalAIService {
       const profile = this.services.profiles().find(s => s.id === p.profile.id);
       if (!profile || hash(profile) !== hash(p.profile) || await this.services.host.executable(profile) !== p.executable || held.environment !== this.services.host.environmentHash())
         throw new GlobalAIError('PROFILE_CHANGED', 'The profile, executable or launch environment changed. Preview again.');
-      return this.services.launchGuard(async () => {
+      const launch = () => this.services.launchGuard(async () => {
         this.checkEnabled();
+        if (await this.services.host.executable(profile) !== p.executable || (p.executableSource && hash(this.services.host.source?.(profile)) !== hash(p.executableSource)))
+          throw new GlobalAIError('PROFILE_CHANGED', 'The CLI installation changed. Preview again.');
         if (hash(this.services.profiles().find(s => s.id === p.profile.id)) !== hash(p.profile) || held.environment !== this.services.host.environmentHash())
           throw new GlobalAIError('PROFILE_CHANGED', 'Launch settings changed during admission. Preview again.');
         // Serialization binds the old instance; launch admission excludes manual acquisition through the replacement launch.
@@ -160,7 +165,7 @@ export class GlobalAIService {
         if (current) await this.stopAndRetire(current);
         const at = new Date().toISOString();
         const instance: GlobalAIInstance = { schema: 1, id, requestId, requestDigest, role: 'global_ai', profile: p.profile,
-          executable: p.executable, args: p.args, directory: p.directory, sessionName: p.sessionName,
+          ...(p.executableSource ? {executableSource: p.executableSource} : {}), executable: p.executable, args: p.args, directory: p.directory, sessionName: p.sessionName,
           sessionId: null, windowId: null, identity: null, phase: 'reserved', status: 'launching',
           message: 'Confirmed launch recorded before any process starts.', createdAt: at, updatedAt: at };
         this.services.repository.save(instance);
@@ -177,6 +182,7 @@ export class GlobalAIService {
         }
         return this.publicView(instance, 'unverified', instance.message);
       });
+      return this.services.withCliAdmission ? this.services.withCliAdmission(profile,p.executable,launch) : launch();
     });
   }
   /** Revocation is always available, even with host input disabled or another writer active. */

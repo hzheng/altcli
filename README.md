@@ -86,6 +86,8 @@ saved conversation ID. An unresolved provider confirmation keeps the checkout re
 In **Projects → worktree → Agents**, you can select a saved conversation to resume or
 preview a fresh recreation. Recovering an agent leaves its workflow paused. [Agent recovery](docs/SETUP.md#agent-recovery)
 
+**Agents → CLI installations** sets live launcher defaults for Codex, Claude Code and Antigravity CLI and previews upgrades for recognized installations. [CLI installations](docs/SETUP.md#cli-installations)
+
 Under **Agents**, **Helper** is an interactive Codex or Claude Code session with
 read-only AltCLI tools. **Background assistant** can investigate Attention items with
 Claude when enabled. App actions and host commands need your confirmation or a saved

@@ -155,6 +155,17 @@ test('restart validates the instance and admits stop and launch together, even w
   assert.equal(admissions, 1); assert.equal(stops, 1); assert.equal(f.launches(), 2);
   await assert.rejects(f.service.start({ ...request, instanceId: randomUUID() }, 'restart'), { code: 'ID_CONFLICT' });
 });
+test('a default revision changed inside Helper restart admission leaves the original Helper running', async () => {
+  const f = serviceFixture();
+  let revision = 0, stops = 0;
+  f.host.source = () => ({cli:'codex',revision,path:null,realpath:'/usr/bin/codex',fileId:{dev:1,ino:1,size:1,mtimeMs:0}});
+  const original = await f.start();
+  const preview = await f.service.preview({profileId:profile.id},'http://127.0.0.1:8787');
+  f.host.stop = async () => {stops++;};
+  f.services.launchGuard = async work => {revision++; return work();};
+  await assert.rejects(f.service.start({id:preview.id,digest:preview.digest,requestId:randomUUID(),confirm:true,instanceId:original.view.instance!.id},'restart'),{code:'PROFILE_CHANGED'});
+  assert.equal(stops,0); assert.equal(f.launches(),1);
+});
 test('a lost stop result consumes the restart preview and never launches or repeats the stop', async () => {
   const f = serviceFixture(), first = await f.start();
   const preview = await f.service.preview({ profileId: profile.id }, 'http://127.0.0.1:8787');

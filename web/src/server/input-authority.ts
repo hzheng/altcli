@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ManualSession, ManualWriter } from '../contracts/terminals.ts';
 import { AppError } from '../core/errors.ts';
 import type { Store } from './store.ts';
-import { manualCovers, scopesOverlap, type InputScopes } from '../core/input-scope.ts';
+import { manualCovers, manualInputSummary, scopesOverlap, type InputScopes } from '../core/input-scope.ts';
 /** Shared admission counters plus durable barriers; no live writer never implies safe automation. */
 export class InputAuthority {
   readonly bootId = randomUUID();
@@ -24,7 +24,14 @@ export class InputAuthority {
   get blocked(): boolean { return this.blockedFor(null); }
   get busy(): boolean { return this.busyFor(null); }
   assertAutomated(scopes: InputScopes = null): void {
-    if (this.blockedFor(scopes)) throw new AppError('MANUAL_INPUT_HELD', 'Manual terminal input holds this worktree or the whole server. Release and reconcile it first.', 409);
+    const pending = this.pending(scopes);
+    if (pending.length) {
+      const stop = pending.some(s => s.live) ? ' Switch the affected terminals to view only.' : '';
+      throw new AppError('MANUAL_INPUT_HELD', manualInputSummary(pending) + stop +
+        ' Inspect the terminals, then review the listed actions under Control access → Take control… before confirming.', 409);
+    }
+    if ([...this.acquisitions].some(s => scopesOverlap(s.scopes, scopes)))
+      throw new AppError('MANUAL_INPUT_HELD', 'Manual terminal input is connecting. Wait for the keyboard status to update, then recheck.', 409);
   }
   async automated<T>(work: () => Promise<T> | T, scopes: InputScopes = null): Promise<T> {
     this.assertAutomated(scopes); const held = { scopes: scopes && [...scopes] }; this.operations.add(held);
@@ -59,12 +66,12 @@ export class InputAuthority {
     const s = this.get(id), writer = this.writer(id, connectionId);
     return this.save({ ...s, writers: s.writers.map(w => w.connectionId === connectionId ? { ...writer, ...patch, revision: writer.revision + 1 } : w) });
   }
-  markInput(id: string, connectionId: string, generation: string, bytes: number): void {
+  markInput(id: string, connectionId: string, generation: string, bytes: number, seq: number): void {
     const s = this.get(id);
     const writer = this.writer(id, connectionId);
     if (!writer.live || writer.generation !== generation) throw new AppError('KEYBOARD_REVOKED', 'Keyboard authority ended. No input was sent.', 409);
     this.save({ ...s, inputMayHaveOccurred: true, bytes: s.bytes + bytes, writers: s.writers.map(w => w.connectionId === connectionId
-      ? { ...w, revision: w.revision + 1, inputMayHaveOccurred: true, bytes: w.bytes + bytes } : w) });
+      ? { ...w, revision: w.revision + 1, inputMayHaveOccurred: true, bytes: w.bytes + bytes, lastInputSeq: seq } : w) });
   }
   release(id: string, connectionId: string, reason: string, uncertain = false): ManualSession {
     const s = this.get(id);

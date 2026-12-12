@@ -15,6 +15,8 @@ The runtime is implemented locally. Background is disabled by default; saving pr
 Claude Code 2.1.288 probe, and on October 3, 2026 the 2.1.289 probe, passed using synthetic issue evidence, scoped MCP reads, validated
 structured output and verified process-group exit. The same real-tmux pipeline also passed with the installed provider; its restart and cancellation cases use a fixture provider. Neither is physical-device or production-data acceptance.
 
+Background profiles inherit the Claude launcher unless a profile supplies a direct override. After a path or release change, stop and preview the profile again. New releases still require qualification. [CLI installations](SETUP.md#cli-installations)
+
 ## The Agents tab
 
 The top bar is **Console · Projects · Agents · Settings**. Agents holds three kinds:

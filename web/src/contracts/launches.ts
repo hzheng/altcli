@@ -4,8 +4,11 @@ import type { WorktreeIdentity } from './workflow.ts';
  * purposes existed lack it; the host reports every saved profile with one. */
 export interface LaunchProfile { id: string; revision: number; label: string; executable: string; args: string[]; adapterHint: 'codex'|'claude'|'manual'; enabled: boolean; purpose?: 'agent'|'helper'|'background' }
 export interface LaunchItem {
+  executableSource?: import('./cli-defaults.ts').ExecutableSource;
   agentId?: string; generation?: number;
   resume?: { conversationId: string; args: string[]; environment: 'recorded'|'current' };
+  /** Owner-confirmed replacement of one live managed CLI in its original pane. */
+  relaunch?: { paneId: string; guard: string; installedDefault?: true; exitShell?: true };
   recovery?: { attemptId: string };
   id: string; projectId: string; worktreeId: string; worktree: WorktreeIdentity; commonDir: string; branch: string|null; head: string;
   profile: LaunchProfile; executable: string; sessionName: string; environmentDigest: string;
@@ -14,10 +17,14 @@ export interface LaunchItem {
   /** ADR-0024: a launched coding agent's role, and the recorded task workspace it was launched into (null when its checkout is not
    * one, such as a base checkout or a launch made before workspaces were recorded). Absent on schema-19 records until migration. */
   role?: 'workspace-agent'; workspaceId?: string | null;
-  /** Explicit fresh launch replacing a verified missing session; digest pins its historical record. */
+  /** The digest pins the missing, stopped or explicitly relaunched predecessor. */
   recreates?: { launchId: string; digest: string };
 }
 export interface LaunchPreview { requestId: string; digest: string; expiresAt: string; items: LaunchItem[]; blockers: string[] }
+export interface RelaunchOptions {
+  current: string|null;
+  conversations: { id: string; at: string }[];
+}
 /** A coding CLI outside the checkout roster. Only an explicitly managed instance has a management ID. */
 export interface DirectoryAgent {
   directory: string; identity: PaneIdentity; cliPid: string|null; provider: 'codex'|'claude'; location: string;

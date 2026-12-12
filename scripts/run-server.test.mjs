@@ -36,25 +36,35 @@ async function fixture(t, mode = '', { production = false, tunnel = true } = {})
   writeFileSync(join(root, 'web/package.json'), JSON.stringify({ private: true, type: 'module', scripts: {
     predev: 'node prepare.mjs', dev: 'node server.ts', build: 'node build.mjs', start: 'node server.ts',
   } }));
+  // File existence signals readiness to the parent. Publish each PID record only once its JSON is complete.
+  writeFileSync(join(root, 'record.cjs'), `const {renameSync, writeFileSync} = require('node:fs');
+module.exports = (file, value) => {
+  writeFileSync(file + '.tmp', JSON.stringify(value));
+  renameSync(file + '.tmp', file);
+};
+`);
   writeFileSync(join(root, 'web/build.mjs'), `import { writeFileSync } from 'node:fs';
+import record from '../record.cjs';
 import { spawnSync } from 'node:child_process';
-writeFileSync('../build.json', JSON.stringify({pid:process.pid,group:Number(spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], {encoding:'utf8'}).stdout)}));
+record('../build.json', {pid:process.pid,group:Number(spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], {encoding:'utf8'}).stdout)});
 if (process.env.REMOTE_FIXTURE_MODE === 'build-wait') setInterval(() => {}, 1000);
 else if (process.env.REMOTE_FIXTURE_MODE === 'build-failure') process.exit(23);
 else writeFileSync('../built', 'yes');
 `);
   writeFileSync(join(root, 'web/prepare.mjs'), "import {writeFileSync} from 'node:fs'; writeFileSync('../prepared', 'yes');");
   writeFileSync(join(root, 'web/worker.mjs'), `import { writeFileSync } from 'node:fs';
-writeFileSync('../worker.json', JSON.stringify({pid: process.pid}));
+import record from '../record.cjs';
 setInterval(() => {}, 1000);
 process.on('SIGTERM', () => { if (process.env.REMOTE_FIXTURE_MODE !== 'stuck') setTimeout(() => { writeFileSync('../worker-stopped', 'yes'); process.exit(0); }, 150); });
+record('../worker.json', {pid: process.pid});
 `);
   writeFileSync(join(root, 'web/server.ts'), `import { spawn, spawnSync } from 'node:child_process';
 import { writeFileSync, existsSync } from 'node:fs';
+import record from '../record.cjs';
 import { createServer } from 'node:net';
 const worker = spawn(process.execPath, ['worker.mjs'], {stdio: 'ignore'});
 const server = createServer(socket => { socket.on('error', () => {}); socket.end('fixture\\n'); });
-server.listen(Number(process.argv.at(-1)), '127.0.0.1', () => writeFileSync('../backend.json', JSON.stringify({pid:process.pid, group:Number(spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], {encoding:'utf8'}).stdout), built:existsSync('../built'), nodeEnv:process.env.NODE_ENV})));
+server.listen(Number(process.argv.at(-1)), '127.0.0.1', () => record('../backend.json', {pid:process.pid, group:Number(spawnSync('ps', ['-o', 'pgid=', '-p', String(process.pid)], {encoding:'utf8'}).stdout), built:existsSync('../built'), nodeEnv:process.env.NODE_ENV}));
 process.once('SIGTERM', () => {
   worker.kill('SIGTERM');
   if (process.env.REMOTE_FIXTURE_MODE !== 'stuck') server.close(() => setTimeout(() => { writeFileSync('../backend-stopped', 'yes'); process.exit(0); }, 150));
@@ -63,12 +73,12 @@ setInterval(() => { if (existsSync('../exit-backend')) process.exit(19); }, 25);
 `);
   // SSH is simulated, but the launcher, npm, backend, descendants and listening sockets are real.
   writeFileSync(join(root, 'bin/ssh'), `#!/usr/bin/env node
-const {writeFileSync} = require('node:fs');
+const record = require('../record.cjs');
 const {createServer} = require('node:net');
-writeFileSync('ssh-args.json', JSON.stringify(process.argv.slice(2)));
+record('ssh-args.json', process.argv.slice(2));
 if (process.env.REMOTE_FIXTURE_MODE === 'ssh-failure') process.exit(17);
 const server = createServer(socket => { socket.on('error', () => {}); socket.end(); });
-server.listen(0, '127.0.0.1', () => writeFileSync('ssh.json', JSON.stringify({pid:process.pid,port:server.address().port})));
+server.listen(0, '127.0.0.1', () => record('ssh.json', {pid:process.pid,port:server.address().port}));
 `, { mode: 0o755 });
   if (mode === 'missing-ssh') {
     rmSync(join(root, 'bin/ssh'));

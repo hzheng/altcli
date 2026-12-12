@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { Store } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
-import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
+import { MockAdapter, mockPanes, mockSessions } from '../src/server/adapters/mock.ts';
+import { recordManagedPanes } from './lib/managed-launch.ts';
 import { loadConfig } from '../src/server/config.ts';
 import { currentBranch, resolveWorktree, sameWorktree, worktreeFingerprint } from '../src/server/worktree.ts';
 import { discoverWorkspaces } from '../src/server/workspaces.ts';
@@ -547,6 +548,12 @@ test('a CLI that exited or restarted in its pane is reported and refused deliver
   assert.equal(plane.workflow.run(second.requestId)!.status, 'paused'); assert.equal(sent.length, 1);
 });
 test('a real-mode registration without a pinned CLI pid must be renewed', async () => {
+  const repo = join(directory, 'repo'); execFileSync('git', ['init', '-q', repo]);
+  const worktree = (await resolveWorktree(repo))!;
+  const panes = mockPanes().slice(0, 2).map(p => ({ ...p, cwd: worktree.root }));
+  adapter.listPanes = async () => panes;
+  for (const session of store.sessions() as ManagedSession[]) store.saveSession({ ...session, repository: worktree.root, worktree } as ManagedSession);
+  recordManagedPanes(store, worktree, panes);
   plane.transport.config.mode = 'tmux';
   await assert.rejects(plane.submit(start({ pairId: pair().id })), /current CLI process can be pinned/);
   assert.equal(sent.length, 0);

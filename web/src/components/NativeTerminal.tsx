@@ -10,7 +10,7 @@ import { HelpTip, IconButton, StatusIcon } from './Hint';
 import { AttachImageButton, AttachmentTray, IMAGE_LIMIT_NOTE, pasteImages, useImageTray } from './AttachmentTray';
 
 /** A writer stopped locally before an explicit stop; it may be restored only if nothing changed since. */
-export interface FrozenWriter { readonly connection: object; readonly generation: string; readonly frames: number }
+export interface FrozenWriter { readonly connection: object; readonly generation: string; readonly frames: number; readonly confirmedSeq: number }
 export interface NativeTerminalHandle {
   matches: (writer: ManualWriter) => boolean;
   abandon: (reason: string) => void;
@@ -29,7 +29,8 @@ const BADGES = {
   Observing: ['👁️', 'Display mode: view only. Use the Terminal toggle to type; focus and output alone never enable input.'],
 } as const;
 const TOOL_HELP = [
-  ['⌨️', 'Terminal / 👁️ Display', 'the toggle: type in this pane, or only view it. Toggling again resets a failed connection'],
+  ['⌨️', 'Enable manual input', 'switch to Terminal mode to type in this pane. Reconnects first if needed'],
+  ['👁️', 'Switch to view only', 'stop typing and keep watching this pane. Automation waits for reconciliation'],
   ['▶️', 'Open terminal / 🔄 Reconnect', 'watch this pane live; this does not start typing'],
   ['📄', 'Captured text / 🖥️ Show terminal', 'a readable, selectable snapshot with its timestamp, not the live terminal'],
   ['⤢', 'Expand / ⤡ Collapse terminal', 'enlarge within the page without reconnecting or changing the mode'],
@@ -420,7 +421,8 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
     if (allowPending) { unsentImages(c.queue); c.queue = []; c.bytes = 0; }
     busyRef.current = true; setBusy(true);
     c.writer = c.ready = false; setWriter(false); clearTransient(); if (terminal.current) terminal.current.options.disableStdin = true;
-    return { connection: c, generation: c.generation, frames: frames.current };
+    // drain sends one frame at a time. The in-flight sequence has no verified receipt yet.
+    return { connection: c, generation: c.generation, frames: frames.current, confirmedSeq: c.sending ? c.seq - 1 : c.seq };
   },
   thaw: (frozen) => {
     const c = live.current;
@@ -451,15 +453,15 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       const text=event.clipboardData.getData('text/plain');
       if(!allowPaste(text)){event.preventDefault();event.stopPropagation();}else clearModifiers();
     }}>
-    {/* The mode toggle already shows typing or viewing; the status badge appears only for states the toggle cannot show. */}
+    {/* The toggle icon shows the next action. The pressed state reports whether typing is enabled. */}
     <div className={pane ? "terminal-tools pane-header" : "terminal-tools"}>{pane?.heading}{pane?.tabs}
       {!pane?.control && <div className="terminal-tool-buttons"><div className="primary-tools">
       {paneWarning ? !pane.attention && <IconButton icon={BADGES[badge][0]} label={badge}
         help={`${BADGES[badge][1]} Open details.`} onClick={e => pane.onWarning(e.currentTarget, keyboardWarning)} />
         : !autoInput && (!inputEnabled || (badge !== 'Typing enabled' && badge !== 'Observing')) && <StatusIcon icon={BADGES[badge][0]} label={badge} help={BADGES[badge][1]} />}
-      {inputEnabled && !autoInput && <IconButton icon={writer ? '⌨️' : '👁️'} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
-        help={writer ? 'Terminal: typing goes to this pane. Press to switch to Display (view only); input already sent stays, and automation waits until manual input is reconciled.'
-          : 'Display: view only. Press to switch to Terminal and type here. If the connection failed, this reconnects first.'}
+      {inputEnabled && !autoInput && <IconButton icon={writer ? '👁️' : '⌨️'} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
+        help={writer ? 'Switch to view only. Input already sent stays in this pane. Automation waits until manual input is reconciled.'
+          : 'Enable manual input to type in this pane. Reconnects first if needed.'}
         onClick={event=>{if(!event.isTrusted)return;return writer ? enterDisplay() : enterTerminal();}} />}
       {pane?.tools}
       {connected && writer && <IconButton icon="📋" label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)return pasteText();}} />}

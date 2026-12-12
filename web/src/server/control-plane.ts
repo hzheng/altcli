@@ -4,6 +4,9 @@ import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { ClearContextInput, CommandRecord, HostConfig, PaneIdentity, PairInput, RegistrationInput, RegistrationResult, RenameSession, SessionRegistration } from '../contracts/api.ts';
 import { clearContextCommand } from '../core/clear-context.ts';
+import { CliInstallations, type InstallationUse } from './cli-installations.ts';
+import type { LaunchProfile } from '../contracts/launches.ts';
+import { launchEnvironment, usesInstalledDefault } from './launches.ts';
 import { describeConfig } from './config.ts';
 import type { ActivityReset, BackgroundEvidence, Execution, HookEvent, HookReceipt, InstanceState, ManagedSession, ProcessRecord, RunAction, StartInput, WorkflowState, WorkspaceDiscovery, WorkspaceReset, WorkspaceResetResult } from '../contracts/workflow.ts';
 import { backgroundAuthorization, decisionActor } from './background/action-context.ts';
@@ -30,6 +33,7 @@ import { assertPlanArtifacts, assertPlanBaseline, capturePlanResult, planRoot } 
 import { ProjectCatalog, type SessionRenames } from './projects.ts';
 import { installedInside } from './cli-install.ts';
 import { AgentActivityTracker } from './agent-activity.ts';
+import { agentRecords } from './agent-records.ts';
 import type { WorktreeCreateInput, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeIntegrateRequest, WorktreeIntegrationInput, WorktreeIntegrationRelease, WorktreePreviewInput, WorktreeRemovalInput, WorktreeRemoveInput, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeUpdateInput, WorktreeUpdateRequest } from '../contracts/projects.ts';
 import type { Checkpoint, CheckpointInput, InteractionInput, InteractionRecord } from '../contracts/interactions.ts';
 import type { RelayRun } from '../contracts/workflow.ts';
@@ -49,18 +53,30 @@ import { parseManualReconcile } from '../core/terminal-validation.ts';
 import { AttachmentService, imageAgent } from './attachments.ts';
 import type { AttachmentDescriptor, InstructionManifest } from '../contracts/attachments.ts';
 import { ObservedRead } from './observation.ts';
+import { backendPort, sharedDatabaseWarning } from './backend-ports.ts';
 
 /** The writer-guard wording for each way of aligning a task branch with main. */
 const ALIGN_ACTION = { update: 'Update', rebase: 'Rebase', reset: 'Reset' } as const;
 /** Pane identities belong to one tmux server. A registration from an earlier server on the same socket can never be bound again, so its name is free. */
 const earlierServer = (other: PaneIdentity, live: PaneIdentity) =>
   other.socketPath === live.socketPath && (other.serverPid !== live.serverPid || other.serverStarted !== live.serverStarted);
+/** A saved launch or registration can outlive its process even when cleanup happened outside AltCLI. */
+export async function missingInstallationSessions(plane: ControlPlane) {
+  const missing=new Set<string>();
+  if(plane.config.mode!=='tmux')return missing;
+  const recorded=[...plane.store.sessions(),...plane.launches.batches().flatMap(b=>b.items.filter(i=>!i.closed))];
+  const panes=await plane.adapter.listPanes().catch(()=>null);
+  if(panes)for(const {id,identity} of recorded)
+    if(identity&&!panes.some(p=>isDeepStrictEqual(p.identity,identity)))missing.add(id);
+  return missing;
+}
 /** The only controller exposed to HTTP. The older Controller supplies transport/read-model helpers, not scheduling. */
 export class ControlPlane {
   readonly workflow: WorkflowStore;
   readonly authority: InputAuthority;
   readonly terminals: TerminalBroker;
   readonly launches: LaunchService;
+  readonly cliInstallations: CliInstallations;
   readonly finish: FinishCoordinator;
   readonly interactions: InteractionStore;
   readonly attachments: AttachmentService;
@@ -78,6 +94,7 @@ export class ControlPlane {
   /** Ephemeral identity proposals. Discovery never writes registrations or starts work. */
   private readonly discovered = new Map<string, ManagedSession>();
   private readonly stateObservation = new ObservedRead<WorkflowState>(2000);
+  private readonly databaseObservation = new ObservedRead<string | undefined>(10_000);
   private readonly workspaceObservation = new ObservedRead<WorkspaceDiscovery>(5000);
   /** Stored generation replaced by an idle discovery candidate; checked again before an explicit action binds it. */
   private readonly renewalBases = new Map<string, string>();
@@ -111,7 +128,31 @@ export class ControlPlane {
     this.launches.onRestoredBoundaryLost=item=>{if(item.identity)this.activity.clearRestored(item.identity,item.profile.adapterHint==='claude'?'claude':'codex');};
     this.launches.onRestoredActivity=(item,state,at,detail)=>{if(item.identity)this.activity.restore(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',state,at,detail);};
     this.launches.onCoverageLoss=(item,detail)=>{if(item.identity)this.activity.invalidate(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',detail);};
-    this.transport.inputGuard = agentId => this.authority.assertAutomated(this.agentScopes(agentId));
+    this.cliInstallations = new CliInstallations(this.config, this.launches.defaults, () => this.installationUses());
+    this.workflow.assertParticipantsAvailable = participants => { for (const p of participants) this.assertParticipantInstallation(p); };
+    this.launches.assertUpgradeAvailable = item => this.cliInstallations.assertAvailable(this.profileTool(item.profile), item.executable);
+    this.launches.relaunchActivity = (identity,agentType,tree,cliPid,hookPort) => {
+      const native=this.nativeIn(scopesFor(tree));
+      if(native.active)throw new AppError('AGENT_BUSY','AltCLI is updating agent activity for this worktree. Wait a moment and recheck.',409);
+      if(!this.activity.settledForGit({identity,agentType,cliPid})){
+        const {state}=this.activity.read({identity,agentType,cliPid,id:identity.paneId});
+        if(state==='working')throw new AppError('AGENT_BUSY','The agent is still working. Wait for the turn to finish, then recheck.',409);
+        const cli=agentType==='codex'?'Codex':'Claude Code';
+        const port=backendPort();
+        if(port && hookPort && hookPort!==port)throw new AppError('HOOK_PORT_MISMATCH',
+          `This ${cli} session reports activity to port ${hookPort}. AltCLI on port ${port} cannot see when it finishes. Once work finishes, run just this version of AltCLI on port ${hookPort} and open Relaunch there. Leave the tmux session running.`,409);
+        if(port && !hookPort)throw new AppError('UNKNOWN_ACTIVITY',
+          `AltCLI cannot verify that ${cli} is idle or which port receives its activity. Check that the session’s hooks report to port ${port}, then recheck after a completed turn.`,409);
+        throw new AppError('UNKNOWN_ACTIVITY',`AltCLI cannot verify that ${cli} is idle. If the session is already idle, complete a new turn there so ${cli} can report it. Then choose Recheck. Marking the agent ready by hand won’t enable Relaunch.`,409);
+      }
+      return native.revision;
+    };
+    this.launches.detachObservers = paneId => this.terminals.closePanes(new Set([paneId]),'Relaunching the CLI in this pane.');
+    this.transport.inputGuard = agentId => {
+      this.authority.assertAutomated(this.agentScopes(agentId));
+      const session = this.store.sessions().find(s => s.id === agentId);
+      if (session) this.assertParticipantInstallation(session);
+    };
     this.terminals = new TerminalBroker({ config: this.config, authority: this.authority,
       resolve: target => this.terminalTarget(target), begin: (input, id, generation, prior, scope) => this.beginKeyboard(input, id, generation, prior, scope),
       scope: target => this.keyboardScope(target),
@@ -153,6 +194,62 @@ export class ControlPlane {
   }
   /** Read-only host directory browsing for choosing a project's starting checkout. */
   directories(value: unknown) { return listDirectory(value, this.config.mode); }
+  private assertParticipantInstallation(session: SessionRegistration) {
+    if (!this.cliInstallations.held()) return;
+    const recorded = this.launches.batches().flatMap(b => b.items).find(i => !i.closed && isDeepStrictEqual(i.identity,session.identity));
+    this.cliInstallations.assertAvailable(session.agentType,recorded?.executable);
+  }
+  private profileTool(profile: LaunchProfile) {
+    const name = basename(profile.executable);
+    return ['codex','claude','agy'].includes(name) ? name : name === 'antigravity' ? 'agy' : profile.adapterHint;
+  }
+  protected installationUse(item: {id:string; sessionName:string; executable:string; profile:LaunchProfile}, busy:boolean): InstallationUse {
+    const profile = this.launches.currentProfile(item);
+    let next: string | null = null;
+    try { if (profile?.enabled) next = this.launches.defaults.resolve(profile.executable, launchEnvironment()).realpath; } catch { /* Show the missing next target. */ }
+    return {id:item.id, name:item.sessionName, tool:this.profileTool(item.profile), recorded:item.executable, next, busy,
+      ...(usesInstalledDefault(item)?{installedDefault:true as const}:{})};
+  }
+  protected installationUses(): InstallationUse[] {
+    const sessions = this.withoutClosedLaunches(this.store.sessions() as ManagedSession[]);
+    const active = new Map(this.ownedRuns().flatMap(run => run.participants.map(p => [p.id,p] as const)));
+    for (const reservation of this.store.reservations()) {
+      const command = this.store.get(reservation.activeCommandId);
+      const session = sessions.find(s => s.id === command?.agentId);
+      if (session) active.set(session.id, session);
+    }
+    const recovering = new Set((this.store.db.prepare("SELECT predecessor_launch_id FROM recovery_attempts WHERE status <> 'done'").all() as {predecessor_launch_id:string}[]).map(r => r.predecessor_launch_id));
+    const uses: InstallationUse[] = [];
+    const batches = this.launches.batches();
+    const checkoutEnd = this.launches.checkoutEndLookup();
+    const agents = new Map(agentRecords(this.store.db).map(r=>[r.launchId,r]));
+    for (const batch of batches) for (const item of batch.items) {
+      if (item.closed && !recovering.has(item.id)) continue;
+      const participant = [...active.values()].find(p => isDeepStrictEqual(p.identity,item.identity));
+      if (participant) active.delete(participant.id);
+      const provider=item.profile.adapterHint;
+      const working=item.identity && provider!=='manual' && this.activity.read({id:item.id,identity:item.identity,cliPid:item.adopted?.cliPid??item.identity.panePid,agentType:provider}).state==='working';
+      const busy = !!participant || !!working || recovering.has(item.id) || ['applying','starting','uncertain','exited'].includes(item.status)
+        || item.cleanup?.status === 'uncertain' || item.cleanup?.status === 'applying';
+      // Cleaning up a replacement can stop its agent while the predecessor still has a historical running status.
+      const agent=agents.get(item.id);
+      if (!busy && (checkoutEnd(item.worktree, batch.createdAt) || agent?.intent==='stopped' && !agent.pendingLaunchId)) continue;
+      const relaunch=agent?.intent==='running' && !agent.pendingLaunchId && item.identity && !item.closed &&
+        !item.cleanup && item.status==='running' && provider!=='manual';
+      uses.push({...this.installationUse(item,busy), ...(relaunch?{relaunch:true as const}:{}),
+        destination:{surface:'launch',projectId:item.projectId,worktreeId:item.worktreeId,launchId:item.id,repository:item.worktree.root}});
+    }
+    // A registered external pane has no managed launch path. Keep its provider visible in the preview.
+    const items = batches.flatMap(batch => batch.items);
+    for (const session of sessions) {
+      if (session.worktree && checkoutEnd(session.worktree, session.registeredAt)) continue;
+      if (!active.has(session.id) && !items.some(item => !item.closed && isDeepStrictEqual(item.identity,session.identity))) {
+        uses.push({id:session.id,name:session.label,tool:session.agentType,recorded:'External pane',next:null,busy:false,repository:session.repository});
+      }
+    }
+    for (const p of active.values()) uses.push({id:p.id, name:p.label, tool:p.agentType, recorded:'External pane', next:null, busy:true, repository:p.repository});
+    return uses;
+  }
   private ownedRuns(): RelayRun[] {
     return (this.store.db.prepare('SELECT run_id FROM workflow_owners').all() as { run_id: string }[]).map(row => this.workflow.run(row.run_id)!);
   }
@@ -347,9 +444,11 @@ export class ControlPlane {
   }
   /** Shared display snapshots only. Actions keep calling the uncached inspection methods below. */
   protected observationRevision = () => `${(this.store.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n}:${this.lifecycleRevision}`;
+  databaseWarning() { return this.databaseObservation.read(() => sharedDatabaseWarning(this.store.db.name)); }
   observedState(): Promise<WorkflowState> { return this.stateObservation.read(() => this.state(true), this.observationRevision); }
   observedWorkspaces(): Promise<WorkspaceDiscovery> { return this.workspaceObservation.read(() => this.workspaces(), this.observationRevision); }
   async state(observed = false): Promise<WorkflowState> {
+    const warning = observed ? this.databaseWarning() : undefined;
     const discovery = await (observed ? this.observedWorkspaces() : this.workspaces());
     const sessions = this.workspaceSessions(discovery);
     const instances = await Promise.all(sessions.map((s) => this.instance(s)));
@@ -369,7 +468,7 @@ export class ControlPlane {
       const session = sessions.find(s => s.id === snapshot.agentId);
       if (session) Object.assign(snapshot, unavailableLaunchSnapshot(session, launches, recoveries));
     }
-    return { ...base, commands, sessions, liveLaunchSessionIds: liveIds, recoveries, groups: this.workspaceGroups(discovery), autoRecovery: this.config.autoRecovery === true, legacyEnabled: this.config.legacyEnabled === true, runs: this.workflow.runs(), executions: this.workflow.activeExecutions(), instances, activities,
+    return { ...base, sharedDatabaseWarning: await warning, commands, sessions, liveLaunchSessionIds: liveIds, recoveries, groups: this.workspaceGroups(discovery), autoRecovery: this.config.autoRecovery === true, legacyEnabled: this.config.legacyEnabled === true, runs: this.workflow.runs(), executions: this.workflow.activeExecutions(), instances, activities,
       manualSessions: this.authority.pending(), interactions: this.interactions.recent(), checkpoints: this.interactions.activeCheckpoints() };
   }
   /** Same CLI process as at registration? A registration made before pids were recorded stays unknown until renewed. */
@@ -666,11 +765,15 @@ export class ControlPlane {
   /** Closed launches retain registrations for history, but cannot remain console or discovery targets.
    * A respawn can change panePid; closing the original server's pane retires every CLI it hosted. */
   private withoutClosedLaunches(sessions: ManagedSession[]): ManagedSession[] {
-    const closed = this.launches.batches().flatMap(batch => batch.items.flatMap(item => {
+    const items = this.launches.batches().flatMap(batch => batch.items);
+    // A relaunch retires the old process registration while keeping the very same tmux pane.
+    const replaced = new Set(items.filter(i=>i.relaunch && i.identity).map(i=>i.recreates?.launchId));
+    const closed = items.flatMap(item => {
       const identity = item.identity ?? item.placeholder;
-      return item.closed && !item.adopted && identity ? [identity] : [];
-    }));
-    return sessions.filter(session => !closed.some(identity => identity.socketPath === session.identity.socketPath &&
+      const processOnly = replaced.has(item.id);
+      return (item.closed || processOnly) && !item.adopted && identity ? [{identity,processOnly}] : [];
+    });
+    return sessions.filter(session => !closed.some(({identity,processOnly}) => (!processOnly || identity.panePid===session.identity.panePid) && identity.socketPath === session.identity.socketPath &&
       identity.serverPid === session.identity.serverPid && identity.serverStarted === session.identity.serverStarted &&
       identity.paneId === session.identity.paneId));
   }

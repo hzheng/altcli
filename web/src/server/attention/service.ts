@@ -5,6 +5,7 @@ import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { LaunchInstance } from '../../contracts/launches.ts';
 import type { RelayRun } from '../../contracts/workflow.ts';
 import { AppError } from '../../core/errors.ts';
+import { hash } from '../global-ai/reads.ts';
 import { helperAttention, helperKey, helperResolution, launchKey, launchResolution, runKey, runResolution, type Derived } from './derive.ts';
 import { deriveLaunch, deriveRun, helperInstances, launchItems, loadRun, markSource, ownedRunIds } from './sources.ts';
 
@@ -57,6 +58,7 @@ export class AttentionService {
     if (full) {
       for (const id of ownedRunIds(this.db)) keys.add(runKey(id));
       for (const item of launchesNow().values()) if (deriveLaunch(this.db,item)) keys.add(launchKey(item.id));
+      for (const row of this.db.prepare("SELECT id FROM cli_upgrades WHERE status='uncertain'").all() as {id:string}[]) keys.add('upgrade:'+row.id);
       for (const instance of helpersNow()) if (helperAttention(instance)) keys.add(helperKey(instance.id));
     }
     for (const key of keys) {
@@ -96,6 +98,16 @@ export class AttentionService {
       if (type === 'launch') {
         const item = launches().get(id);
         return item ? { found: true, derived: deriveLaunch(this.db,item), resolution: launchResolution(item) } : { found: false };
+      }
+      if (type === 'upgrade') {
+        const row = this.db.prepare('SELECT value FROM cli_upgrades WHERE id=?').get(id) as {value:string} | undefined;
+        if (!row) return {found:false};
+        const op: import('../../contracts/cli-defaults.ts').CliUpgrade = JSON.parse(row.value);
+        const cli = op.preview.cli;
+        return {found:true,resolution:op.message,derived:op.status !== 'uncertain' ? null : {
+          key, kind:'upgrade', facets:['upgrade_uncertain'], subject:{type:'upgrade',operationId:id,cli},
+          destination:{surface:'cli-installations',cli}, title:`Inspect the ${cli} upgrade`, detail:op.message, fingerprint: hash([op.status,op.message]),
+        }};
       }
       if (type === 'helper') {
         const instance = helpers().find((i) => i.id === id);

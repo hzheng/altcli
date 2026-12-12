@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { LaunchProfile } from '../../contracts/launches.ts';
 import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { Config } from '../config.ts';
+import { CliDefaults } from '../cli-defaults.ts';
 import { resolveExecutable } from '../config.ts';
 import { inspectPane } from '../adapters/tmux.ts';
 import { terminalRunner, tmuxLiteral } from '../terminal-environment.ts';
@@ -32,7 +33,8 @@ export type NativeAppInstance = Omit<GlobalAIInstance, 'role'>;
 export class NativeGlobalHost implements GlobalHost {
   readonly config: Config;
   readonly bridge: string;
-  constructor(config: Config, repoRoot: string) { this.config = config; this.bridge = join(repoRoot, 'web/scripts/global-ai-mcp.mjs'); }
+  readonly defaults?: CliDefaults;
+  constructor(config: Config, repoRoot: string, defaults?: CliDefaults) { this.defaults = defaults ? new CliDefaults(defaults.db,'tmux') : undefined; this.config = config; this.bridge = join(repoRoot, 'web/scripts/global-ai-mcp.mjs'); }
   protected readonly marker: string = '@altcli_global_ai';
   protected readonly label: string = 'Helper';
   protected environment(): Record<string, string> {
@@ -47,8 +49,13 @@ export class NativeGlobalHost implements GlobalHost {
   protected runner(instance: NativeAppInstance) {
     return terminalRunner({ ...this.config, tmuxSocket: instance.identity?.socketPath ?? this.config.tmuxSocket });
   }
+  source(profile: LaunchProfile) { return this.defaults?.resolve(profile.executable, this.environment()).source; }
   async executable(profile: LaunchProfile): Promise<string> {
     helperProfileArgs(profile);
+    if (this.defaults) {
+      try { return this.defaults.resolve(profile.executable, this.environment()).realpath; }
+      catch (error) { throw new GlobalAIError('CLI_MISSING', error instanceof Error ? error.message : 'CLI unavailable.'); }
+    }
     const path = resolveExecutable(profile.executable, this.environment());
     if (!path) throw new GlobalAIError('CLI_MISSING', `${profile.adapterHint === 'claude' ? 'Claude Code' : 'Codex'} is not executable on the host PATH. Install/sign in yourself before launching.`);
     return realpath(path);

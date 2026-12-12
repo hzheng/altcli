@@ -12,7 +12,8 @@ export const REGISTRY_SCHEMA = 20;
 /** 21: worktree-scoped manual input, all older periods remaining global. 22: attention records and Background assistant profiles,
  * an additive change that needs no settlement. 23: durable Background instance and attempt accounting. 24: action permissions, audit and delegated decisions.
  * 25: agent recovery. 26: persisted host preferences, so older controllers cannot ignore a saved opt-out. */
-export const STORE_SCHEMA = 26;
+/** 27 records live CLI defaults and owner-confirmed installation upgrades. */
+export const STORE_SCHEMA = 27;
 /** Unresolved work that only the backend version which started it can settle. */
 export interface UpgradeBlocker { kind: string; id: string; detail: string }
 
@@ -71,7 +72,7 @@ export function settlementBlockers(db: Database.Database): UpgradeBlocker[] {
     if (settings.instance && settings.instance.status !== 'retired') blockers.push({ kind: 'background-instance', id: settings.instance.id, detail: 'A recorded Background reservation or session has not been retired.' });
   for (const action of values<{ id: string; status: string }>(db, 'background_actions'))
     if (['running', 'uncertain'].includes(action.status)) blockers.push({ kind: 'background-action', id: action.id, detail: `Background action is ${action.status}` });
-  return blockers;
+  return [...blockers,...cliUpgradeBlockers(db)];
 }
 
 /** Refuses an upgrade before the store changes. The previous version still owns everything listed. */
@@ -90,6 +91,12 @@ const sameIdentity = (a: WorktreeIdentity, b: WorktreeIdentity) => a.root === b.
 const within = (at: string, from: string, until: string | null) => at >= from && (until === null || at < until);
 
 export interface RegistryPlan { projects: ProjectRecord[]; workspaces: ManagedWorkspace[]; launches: LaunchBatch[] }
+export function cliUpgradeBlockers(db: Database.Database): UpgradeBlocker[] {
+  if (!exists(db,'cli_upgrades')) return [];
+  return (db.prepare("SELECT id,cli,status FROM cli_upgrades WHERE status IN ('applying','uncertain')").all() as {id:string;cli:string;status:string}[])
+    .map(r => ({kind:'cli-upgrade',id:r.id,detail:r.cli+' '+r.status}));
+}
+
 /** Read-only: what migration records. Every persisted project becomes a registration awaiting the owner's confirmation; schema 19 never
  * recorded a base checkout or integration choice, so none is invented. Each verified ready creation becomes a task workspace whose
  * identity must be anchored by saved records from its own lifetime (operations, launches, registrations) that agree; otherwise it is
@@ -149,7 +156,7 @@ export function inspectUpgrade(path: string): UpgradeReport {
     const plan = pending ? planRegistry(db) : null;
     const workspaces = { active: 0, pending: 0, retired: 0 };
     for (const workspace of plan?.workspaces ?? []) workspaces[workspace.status]++;
-    return { version, target: STORE_SCHEMA, blockers: pending ? settlementBlockers(db) : [], repositories: plan?.projects.length ?? 0, workspaces,
+    return { version, target: STORE_SCHEMA, blockers: pending ? settlementBlockers(db) : cliUpgradeBlockers(db), repositories: plan?.projects.length ?? 0, workspaces,
       linkedLaunches: plan?.launches.flatMap((batch) => batch.items).filter((item) => item.workspaceId).length ?? 0 };
   } finally { db.close(); }
 }

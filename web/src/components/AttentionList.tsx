@@ -6,7 +6,7 @@ import type { BackgroundAttempt } from '../contracts/background';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
 
-const OPEN: Record<AttentionDestination['surface'], string> = { 'control-access': 'Open Control access', launch: 'Open launch card', 'helper-session': 'Open Helper session' };
+const OPEN: Record<AttentionDestination['surface'], string> = { 'cli-installations':'Open CLI installations', 'control-access': 'Open Control access', launch: 'Open launch card', 'helper-session': 'Open Helper session' };
 const FACETS: Record<string, string> = {
   delivery_uncertain: 'delivery uncertain', interrupted: 'turn interrupted', completion_gate: 'completion gate', input_review: 'input review',
   restart: 'backend restarted', paused: 'paused', approval: 'approval needed', disagreement: 'disagreement', branch: 'branch consent needed',
@@ -70,7 +70,7 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
   if (!feed) return <section className="panel" aria-label="Attention"><p className="muted">Reading attention records…</p></section>;
   const full = wanted && snapshot?.revision === feed.revision;
   const items = full ? snapshot!.items : feed.items;
-  const subjectOf = (item: AttentionItem) => item.subject.type === 'helper' ? `Helper · ${item.subject.sessionName}`
+  const subjectOf = (item: AttentionItem) => item.subject.type === 'upgrade' ? item.subject.cli : item.subject.type === 'helper' ? `Helper · ${item.subject.sessionName}`
     : item.subject.type === 'run' ? `${tilde(item.subject.repository)} · ${item.subject.participants.join(' ⇄ ')}` : `${tilde(item.subject.repository)} · ${item.subject.profileLabel}`;
   return <section className="panel attention" aria-label="Attention">
     <div className="section-heading"><h2>Attention</h2><span className="badge">{feed.open} OPEN · {feed.unseen} NOT SEEN</span></div>
@@ -80,7 +80,7 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
     {error && <p className="notice error" role="alert">{error}</p>}
     {!items.length ? <p>Nothing needs attention.</p> : <ul className="attention-items" aria-label="Open attention items">{items.map(item => <li key={item.id} id={`attention-item-${item.id}`} tabIndex={-1} className={unseen(item) ? 'unseen' : undefined}>
       <div className="attention-title"><span className="badge">{item.kind}</span><strong>{item.title}</strong>{unseen(item) && <span className="badge warning">Not seen</span>}</div>
-      <p className="mono attention-subject" title={item.subject.type === 'helper' ? item.subject.instanceId : item.subject.repository}>{subjectOf(item)}</p>
+      <p className="mono attention-subject" title={item.subject.type === 'upgrade' ? item.subject.operationId : item.subject.type === 'helper' ? item.subject.instanceId : item.subject.repository}>{subjectOf(item)}</p>
       {item.detail && <p className="attention-detail">{item.detail}</p>}
       <p className="fine">{item.facets.map(f => FACETS[f] ?? f).join(' · ')} · revision {item.revision} · updated {timeOf(item.updatedAt)}
         {item.stale && ' · its record could not be read; kept open until it can'}</p>

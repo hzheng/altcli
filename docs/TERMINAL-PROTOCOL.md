@@ -120,17 +120,21 @@ worktree. Reconciliation of one period leaves the others and their run holds int
 marks every older period global because its writers could navigate. A settled backend restart is
 required to activate this transport; restarting never certifies old input as settled.
 
-The terminal's **Terminal / Display** toggle posts `acquire` or `release` for its own connection;
-a toggle on a failed or closed connection first opens a fresh observer connection. The toggle is the
-pane's only typing/viewing indicator; a status badge beside it appears only for other states
+The terminal's **Terminal / Display** toggle shows the next action. Choose ⌨️ to enable manual
+input (`acquire`) or 👁️ to return to view only (`release`) for this connection. Its pressed state
+reports whether typing is enabled. A failed or closed connection first opens a fresh observer
+connection. A status badge beside it appears only for other states
 (disconnected, replaced CLI, held or unresolved manual input). An action's acknowledgement freezes
 the local queues it stops and posts `/api/v1/terminals/stop` with period ID, boot ID and the exact connection, generation and
 writer revision set. Plain stop accepts subsequent byte revisions, drains admitted work and
-retains the barrier; a replacement generation is always refused. Another browser's writers are
+retains the barrier. A replacement generation is always refused. Before the action reconciles
+the period, extra bytes must match input this page confirmed before freezing. The stop receipt
+records the last admitted input sequence for each writer generation. Later or unconfirmed input,
+even through the same connection, requires another review. Another browser's writers are
 stopped only by an action's acknowledgement that lists them. Disconnect, expiry, Lock and restart
 retain the barrier and mark the period for recovery; new writers may still join it, and other
 existing writers remain live. Metadata contains identities,
-checkpoints, times and byte counts, never raw input. Stopped writer details may be pruned on join;
+checkpoints, times, input sequences and byte counts, never raw input. Stopped writer details may be pruned on join;
 the period retains its aggregate counts and initial targets for cleanup checks.
 
 **Strict settlement API:** the command-bound `handoffRequestId` / `keyboardSettlement` path

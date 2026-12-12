@@ -45,25 +45,37 @@ export class GlobalControlPlane extends ControlPlane {
       background: () => ({ attention: true, runtime: 'available', enabled: this.background?.settings().enabled ?? false }),
       featureFlags: () => ({ nativeTerminals: this.config.terminalEnabled === true, agentLaunch: this.config.launchEnabled === true,
         input: this.config.inputEnabled, stageRelay: this.config.legacyEnabled === true, globalAIReadTools: true, delegatedActions: true }) });
-    this.globalAI = new GlobalAIService({ repository, reads, host: new NativeGlobalHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot),
+    this.globalAI = new GlobalAIService({ repository, reads, host: new NativeGlobalHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot, this.launches.defaults),
       directory: join(realpathSync(this.config.dataDir), 'global-ai'), profiles: () => this.launches.profiles(),
       enabled: () => this.config.mode === 'tmux' && this.config.inputEnabled && this.config.terminalEnabled === true && this.config.launchEnabled === true,
       launchGuard: work => this.authority.automated(work),
+      withCliAdmission: (profile,target,work) => this.cliInstallations.admit(profile.adapterHint,target,work),
     });
     this.attention = attention;
     this.background = new BackgroundService({ db: this.store.db, attention, reads,
-      host: new NativeBackgroundHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot),
+      host: new NativeBackgroundHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot, this.launches.defaults),
       directory: join(realpathSync(this.config.dataDir), 'background'), profiles: () => this.launches.profiles(),
       enabled: () => this.config.mode === 'tmux' && this.config.inputEnabled && this.config.terminalEnabled === true && this.config.launchEnabled === true,
       launchGuard: work => this.authority.automated(work),
+      installationBusy: target => this.cliInstallations.busy('claude',target),
+      withCliAdmission: (profile,target,work) => this.cliInstallations.admit(profile.adapterHint,target,work),
       actions: { ownerToken: this.config.token, execute: (action, signal, started, admitted, grant) => action.operation.kind === 'app'
         ? executeApp(action, signal, admitted, grant, this.config.token, this.config.allowedOrigins)
         : this.authority.automated(() => executeCommand(action, signal, started, admitted, this.config.token)) } });
     const signal = () => attention.schedule();
+    this.cliInstallations.attentionSignal = signal;
     this.workflow.attentionSignal = signal; this.interactions.attentionSignal = signal; this.launches.attentionSignal = signal;
     // The first pass reconciles markers recovery wrote before anything listened; a sweep then repairs any missed path.
     attention.start();
     this.background.start();
+  }
+  protected override installationUses() {
+    const uses = super.installationUses();
+    for (const item of this.globalAI.services.repository.all()) if (item.status !== 'retired')
+      uses.push({...this.installationUse(item, item.status === 'launching' || item.status === 'uncertain'),destination:{surface:'helper-session',instanceId:item.id}});
+    const bg = this.background.settings().instance;
+    if (bg && bg.status !== 'retired') uses.push({...this.installationUse(bg, bg.status === 'uncertain' || this.background.hasActiveJob()),destination:{surface:'background-settings'}});
+    return uses;
   }
   /** Recorded facts for get_launch: a workspace launch or a Helper start, never live pane output. */
   private launchFacts(id: string): LaunchFacts | undefined {

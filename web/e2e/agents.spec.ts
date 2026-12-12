@@ -1,7 +1,8 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Route } from '@playwright/test';
 import type { AttentionFeed, AttentionItem } from '../src/contracts/attention';
 import { BACKGROUND_LIMITS, type BackgroundView } from '../src/contracts/background';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
+import type { CliInstallation, CliUpgrade } from '../src/contracts/cli-defaults';
 import { worktreeDetails, openAgents, resetPreferences } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
@@ -30,6 +31,331 @@ test.beforeEach(async ({ request }) => {
   for (const run of current.runs.filter((r) => ['running', 'waiting', 'paused'].includes(r.status))) await post(request, 'runs', { runId: run.id, action: 'takeover', confirmReady: true });
   for (const repository of [...new Set(current.sessions.map((s) => s.repository))]) await post(request, 'workspaces/reset', { repository, confirmReady: true });
   await post(request, 'sessions', { paneId: '%0', label: 'Codex' }); await post(request, 'sessions', { paneId: '%1', label: 'Claude' });
+});
+
+test('edit a live default, confirm a simulated upgrade in its dialog and restore PATH', async ({page,request})=>{
+  await unlock(page); await openAgents(page,'CLI installations');
+  const tabs=page.getByRole('tablist',{name:'CLI tools'});
+  await expect(tabs.getByRole('tab')).toHaveText([/^Codex/,/^Claude Code/,/^Antigravity CLI/]);
+  await tabs.getByRole('tab',{name:'Codex'}).focus(); await page.keyboard.press('End');
+  await expect(tabs.getByRole('tab',{name:'Antigravity CLI'})).toBeFocused();
+  await expect(tabs.getByRole('tab',{name:'Antigravity CLI'})).toHaveAttribute('aria-selected','true');
+  await expect(page.getByRole('region',{name:'Codex',exact:true})).toBeHidden();
+  const card=page.getByRole('region',{name:'Antigravity CLI',exact:true});
+  try {
+    await card.getByRole('button',{name:'Edit path'}).click();
+    await card.getByLabel('Default launcher path').fill('/test tools/agy');
+    await card.getByRole('button',{name:'Save path'}).click();
+    await expect(card).toContainText('Configured launcher');
+    // The confirmation is a modal dialog: Escape dismisses it, and Confirm upgrade closes it.
+    const dialog=page.getByRole('dialog',{name:'Upgrade Antigravity CLI'});
+    await card.getByRole('button',{name:'Upgrade…'}).click();
+    await expect(dialog).toContainText('antigravity-cli');
+    await page.keyboard.press('Escape'); await expect(dialog).toBeHidden();
+    await card.getByRole('button',{name:'Upgrade…'}).click();
+    await dialog.getByRole('button',{name:'Confirm upgrade'}).click();
+    await expect(dialog).toBeHidden();
+    await expect(card).toContainText('Simulated upgrade');
+    await card.getByRole('button',{name:'Use PATH'}).click();
+    await expect(card).toContainText('Host PATH');
+  } finally {
+    const rows=await (await request.get('/api/v1/cli-installations',{headers})).json();
+    const row=rows.find((item:{cli:string})=>item.cli==='agy');
+    if(row.default.path)await request.patch('/api/v1/cli-installations/agy',{headers,data:{expectedRevision:row.default.revision,executable:null}});
+  }
+});
+
+test('an unchanged installation shows one path under a collapsed Update status',async({page,request})=>{
+  const rows:CliInstallation[]=await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const row=rows.find(r=>r.cli==='codex')!,version='0.177.3',target='/opt/homebrew/Caskroom/codex/0.177.3/bin/codex';
+  const preview=await post(request,'cli-installations/codex/upgrades/preview',{});
+  row.latest={preview:{...preview,target,version},status:'done',pid:1,processStart:null,startedAt:new Date().toISOString(),
+    endedAt:new Date().toISOString(),exitCode:0,signal:null,message:'Upgrade command completed and launcher verified.',
+    after:{target,version},outputTail:'The latest version is already installed.'};
+  await page.route('**/api/v1/cli-installations',route=>route.fulfill({json:rows}));
+  await unlock(page);await openAgents(page,'CLI installations');
+  await page.getByRole('tablist',{name:'CLI tools'}).getByRole('tab',{name:/Codex/}).click();
+  const feedback=page.getByRole('region',{name:'Codex',exact:true}).locator('.cli-upgrade');
+  const toggle=feedback.getByText('Update status',{exact:true});
+  await expect(feedback.getByRole('status')).toHaveText('No upgrade needed · 0.177.3 unchanged');
+  await expect(feedback.locator('dl')).toBeHidden();
+  await toggle.click();
+  await expect(feedback.getByRole('term')).toHaveText(['Installed']);
+  await expect(feedback.locator('code')).toHaveText([target]);
+  await expect(feedback.getByText('The latest version is already installed.')).toBeVisible();
+  await expect(feedback).not.toContainText('Upgrade done');
+  await toggle.click();
+  await expect(feedback.locator('dl')).toBeHidden();
+  await expect(feedback.getByText('The latest version is already installed.')).toBeHidden();
+});
+
+test('upgrade progress and output stay by the button, with activity across sections', async ({page,request}) => {
+  const rows: CliInstallation[] = await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const row = rows.find(r => r.cli === 'agy')!;
+  row.latest = null;
+  row.drift = [{id:'session',name:'Existing session',recorded:'/old/agy',next:row.resolved,busy:false}];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let result!: CliUpgrade;
+  await page.route('**/api/v1/cli-installations', route => route.fulfill({json:rows}));
+  await page.route('**/api/v1/cli-installations/agy/upgrades', async route => {
+    await gate;
+    const response = await route.fetch();
+    result = {...await response.json(), after:{target:'/new/agy',version:'1.5.30'}, outputTail:'Updated Antigravity CLI'};
+    // The mock updater finishes immediately. Hold its result back until the panel is closed.
+    row.latest = {...result, status:'applying', endedAt:null, after:null, outputTail:'', message:'Confirmed upgrade reserved.'};
+    await route.fulfill({response, json:row.latest});
+  });
+  await unlock(page); await openAgents(page,'CLI installations');
+  await page.getByRole('tab',{name:'Antigravity CLI'}).click();
+  const card = page.getByRole('region',{name:'Antigravity CLI',exact:true});
+  const upgrade = card.getByRole('button',{name:'Upgrade…'});
+  const feedback = card.locator('.cli-actions + .cli-upgrade');
+  const activity = page.getByRole('status',{name:'Command activity'});
+  await upgrade.click();
+  const confirm = page.getByRole('button',{name:'Confirm upgrade'});
+  try {
+    await confirm.click();
+    await expect(confirm).toHaveAttribute('aria-busy','true');
+  } finally { release(); }
+  await expect(feedback.getByRole('status')).toContainText('Upgrade in progress');
+  await expect(feedback.locator('.command-spinner')).toBeVisible();
+  await expect(upgrade).toBeDisabled();
+  await expect(card.getByText('Existing session')).toBeVisible();
+  await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Projects'}).click();
+  await expect(activity).toContainText('Upgrading Antigravity CLI');
+  row.latest = result;
+  await expect(activity).not.toContainText('Upgrading Antigravity CLI');
+  await openAgents(page,'CLI installations');
+  await expect(feedback).toContainText('Upgrade done');
+  await expect(feedback.locator('.command-spinner')).toHaveCount(0);
+  await expect(upgrade).toBeEnabled();
+  await feedback.getByText('Update status',{exact:true}).click();
+  await expect(feedback.getByRole('term')).toHaveText(['Before','After']);
+  await expect(feedback.getByRole('heading',{name:'Updater output'})).toBeVisible();
+  await expect(feedback.getByText('Updated Antigravity CLI')).toBeVisible();
+});
+
+test('an upgrade preview places a registered pane in its project and stays dismissible while the list refresh is pending', async ({page,request})=>{
+  const discovery = await (await request.get('/api/v1/workspaces', {headers})).json() as WorkspaceDiscovery;
+  const project = discovery.projects!.find(p => p.worktrees.some(w => w.path === '/demo/project'))!;
+  const tree = project.worktrees.find(w => w.path === '/demo/project')!;
+  // Holds the installation-list refresh that follows a preview; the preview itself is not held.
+  const held: Route[] = []; let stall = false;
+  await page.route('**/api/v1/cli-installations', route => { if (stall && route.request().method() === 'GET') held.push(route); else return route.continue(); });
+  const release = async () => { stall = false; for (const route of held.splice(0)) await route.continue(); };
+  try {
+    await unlock(page); await openAgents(page,'CLI installations');
+    await page.getByRole('tablist',{name:'CLI tools'}).getByRole('tab',{name:'Codex'}).click();
+    const card = page.getByRole('region',{name:'Codex',exact:true}), dialog = page.getByRole('dialog',{name:'Upgrade Codex'});
+    for (const dismiss of ['Cancel upgrade','Escape']) {
+      stall = true;
+      await card.getByRole('button',{name:'Upgrade…'}).click();
+      // The registered Codex pane at /demo/project is listed under that project with its branch, not under Other sessions.
+      const pane = dialog.getByRole('region',{name:project.name,exact:true}).getByRole('listitem').filter({has:page.getByText('Codex',{exact:true})});
+      await expect(pane).toBeVisible();
+      if (tree.branch) await expect(pane.locator('.branch-chip')).toHaveText(tree.branch);
+      await expect(dialog.getByRole('region',{name:'Other sessions',exact:true}).getByText('Codex',{exact:true})).toHaveCount(0);
+      await expect.poll(() => held.length).toBeGreaterThan(0);
+      if (dismiss === 'Escape') await page.keyboard.press('Escape'); else await dialog.getByRole('button',{name:dismiss}).click();
+      await expect(dialog).toBeHidden();
+      await release();
+      await expect(card.getByRole('button',{name:'Upgrade…'})).toBeEnabled();
+    }
+  } finally { await release(); }
+});
+
+test('a Helper profile inherits the shared path and can pin its own launcher', async ({page,request})=>{
+  const rows = await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const prior = rows.find((i:{cli:string})=>i.cli==='codex').default;
+  const update = await request.patch('/api/v1/cli-installations/codex',{headers,data:{executable:'/shared/codex',expectedRevision:prior.revision}});
+  expect(update.ok()).toBe(true);
+  try {
+    await unlock(page);await openAgents(page,'Helper','Profiles');
+    const form=page.getByRole('region',{name:'Helper profiles'});
+    await form.getByRole('combobox',{name:'CLI',exact:true}).selectOption('codex');
+    await expect(form.getByLabel('Helper command preview')).toContainText('/shared/codex');
+    await form.getByRole('button',{name:'Override path'}).click();
+    await form.getByRole('textbox',{name:/Executable override/}).fill('/pinned/codex');
+    await expect(form.getByLabel('Helper command preview')).toContainText('/pinned/codex');
+    await form.getByRole('button',{name:'Use CLI default'}).click();
+    await expect(form.getByLabel('Helper command preview')).toContainText('/shared/codex');
+  } finally {
+    await request.patch('/api/v1/cli-installations/codex',{headers,data:{executable:prior.path,expectedRevision:prior.revision+1}});
+  }
+});
+
+for(const adopted of [false,true])test(`Relaunch previews the ${adopted?'CLI default and parent shell exit':'linked profile'} and waits for confirmation`,async({page,request})=>{
+  const rows:CliInstallation[]=await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const row=rows.find(r=>r.cli==='codex')!,launchId=crypto.randomUUID(),id=crypto.randomUUID(),next=crypto.randomUUID();
+  const destination={surface:'launch' as const,projectId:'project',worktreeId:'worktree',repository:'/demo/project',launchId};
+  row.latest=null;row.currentSessions=[];
+  row.drift=[{id:launchId,name:'CX-same-pane',next:'/new/codex',recorded:'/old/codex',busy:false,relaunch:true,destination,
+    ...(adopted?{installedDefault:true as const}:{})}];
+  const item={id:next,sessionName:'CX-same-pane',worktree:{root:destination.repository},profile:{label:'CX'},executable:'/new/codex',
+    relaunch:{paneId:'%42',...(adopted?{installedDefault:true,exitShell:true}:{})},resume:{conversationId:id,args:['--no-daemon','resume',id]}};
+  const requestId=crypto.randomUUID(),calls:string[]=[];
+  await page.route('**/api/v1/cli-installations',route=>route.fulfill({json:rows}));
+  await page.route('**/api/v1/launches/'+launchId+'/relaunch',route=>route.fulfill({json:{current:adopted?id:null,conversations:[{id,at:new Date().toISOString()}]}}));
+  await page.route('**/api/v1/launches/preview',route=>{
+    calls.push('preview');
+    expect(route.request().postDataJSON()).toEqual({projectId:'project',recreateLaunchIds:[launchId],resume:true,relaunch:true,conversationIds:{[launchId]:id}});
+    return route.fulfill({json:{requestId,digest:'reviewed',items:[item],blockers:[]}});
+  });
+  await page.route('**/api/v1/launches',route=>{
+    if(route.request().method()==='GET')return route.continue();
+    calls.push('confirm');
+    expect(route.request().postDataJSON()).toEqual({requestId,previewDigest:'reviewed',confirm:true,resume:true,relaunch:true});
+    return route.fulfill({json:{items:[{...item,status:'running'}]}});
+  });
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[{launchId:next,conversation:'verified',conversationId:id}]}));
+  await unlock(page);await openAgents(page,'CLI installations');
+  await page.getByRole('tab',{name:/Codex/}).click();
+  await page.getByRole('button',{name:'Relaunch…'}).click();
+  const dialog=page.getByRole('dialog',{name:'Relaunch CX-same-pane'});
+  const select=dialog.getByRole('combobox',{name:'Saved conversation'});
+  if(adopted){
+    await expect(select).toHaveValue(id);
+    await expect(dialog).toContainText('installation default');
+    await expect(dialog).toContainText('parent shell');
+  }else{
+    await expect(select).toHaveValue('');expect(calls).toEqual([]);
+    await select.selectOption(id);
+    await expect(dialog).toContainText('current CX profile');
+  }
+  await expect(dialog).toContainText('%42');await expect(dialog.locator('pre')).toContainText(id);
+  expect(calls).toEqual(['preview']);
+  await dialog.getByRole('button',{name:'Confirm relaunch'}).click();
+  await expect(dialog.getByRole('status')).toContainText('Relaunched CX-same-pane with conversation '+id);
+  expect(calls).toEqual(['preview','confirm']);
+});
+
+test('a shared database warning follows the user across tabs and clears on a fresh state read',async({page,request})=>{
+  const snapshot=await state(request);
+  snapshot.sharedDatabaseWarning='AltCLI on port 8788 shares this database with AltCLI on port 8787.';
+  await page.route('**/api/v1/state',route=>route.fulfill({json:snapshot}));
+  await unlock(page);
+  const warning=page.getByRole('alert').filter({hasText:'shares this database'});
+  await expect(warning).toContainText('8788');
+  await openAgents(page,'CLI installations');
+  await expect(warning).toContainText('8787');
+  delete snapshot.sharedDatabaseWarning;
+  await expect(warning).toHaveCount(0,{timeout:8000});
+});
+
+test('Relaunch reviews only the matching keyboard record and keeps unknown activity visible',async({page,request})=>{
+  const snapshot=await state(request),rows:CliInstallation[]=await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const row=rows.find(r=>r.cli==='codex')!,launchId=crypto.randomUUID(),id=crypto.randomUUID(),now=new Date().toISOString();
+  const destination={surface:'launch' as const,projectId:'project',worktreeId:'worktree',repository:'/demo/project',launchId};
+  row.latest=null;row.drift=[];row.currentSessions=[{id:launchId,name:'CX-review',next:'/bin/codex',recorded:'/bin/codex',busy:false,relaunch:true,destination}];
+  const manual=(root:string)=>({id:crypto.randomUUID(),scope:{root,gitDir:root+'/.git',indexPath:root+'/.git/index'},
+    revision:4,bootId:'boot',clientInstanceId:'client',connectionId:'gone',generation:'g',target:{launchId},targets:[],
+    live:false,reconciliationRequired:true,recoveryRequired:true,inputMayHaveOccurred:true,bytes:5,createdAt:now,updatedAt:now,
+    reason:'Host restarted',panes:[],runs:[],writers:[]});
+  const here=manual(destination.repository),other=manual('/demo/other');
+  snapshot.manualSessions=[here,other];
+  const calls:string[]=[];
+  let idle=false;
+  await page.route('**/api/v1/state',r=>r.fulfill({json:snapshot}));
+  await page.route('**/api/v1/cli-installations',r=>r.fulfill({json:rows}));
+  await page.route('**/api/v1/launches/'+launchId+'/relaunch',r=>idle
+    ? r.fulfill({json:{current:id,conversations:[{id,at:now}]}})
+    : r.fulfill({status:409,json:{error:{code:'UNKNOWN_ACTIVITY',message:'AltCLI cannot verify that Codex is idle.'}}}));
+  await page.route('**/api/v1/terminals/reconcile',r=>{
+    calls.push('review');
+    expect(r.request().postDataJSON()).toMatchObject({manualSessionId:here.id,expectedRevision:5,confirmInspected:true});
+    snapshot.manualSessions=[other];
+    return r.fulfill({json:{...here,revision:6,reconciliationRequired:false}});
+  });
+  await page.route('**/api/v1/launches/preview',r=>{
+    calls.push('preview');
+    return r.fulfill({json:{requestId:crypto.randomUUID(),digest:'fresh',blockers:[],items:[{sessionName:'CX-review',
+      worktree:{root:destination.repository},profile:{label:'CX'},executable:'/bin/codex',relaunch:{paneId:'%22'},resume:{conversationId:id,args:['--no-daemon','resume',id]}}]}});
+  });
+  await page.route('**/api/v1/launches',r=>{if(r.request().method()==='GET')return r.continue();calls.push('confirm');return r.abort();});
+  await unlock(page);await openAgents(page,'CLI installations');
+  await page.getByRole('tab',{name:/Codex/}).click();
+  const open=page.getByRole('button',{name:'Relaunch…'}),dialog=page.getByRole('dialog',{name:'Relaunch CX-review'});
+  await open.click();
+  await expect(dialog).toContainText('off for /demo/project');
+  await expect(dialog).not.toContainText('/demo/other');
+  await expect(dialog.getByRole('alert')).toContainText('cannot verify');
+  const accept=dialog.getByRole('checkbox'),review=dialog.getByRole('button',{name:'Acknowledge and recheck'});
+  await accept.check();await dialog.getByRole('button',{name:'Cancel'}).click();
+  await open.click();await expect(accept).not.toBeChecked();await expect(review).toBeDisabled();
+  await accept.check();here.revision++;
+  await expect(accept).not.toBeChecked();await expect(review).toBeDisabled();expect(calls).toEqual([]);
+  await accept.check();await review.click();
+  await expect(dialog).toContainText('Manual input review recorded.');
+  await expect(dialog.getByRole('alert')).toContainText('cannot verify');
+  await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
+  expect(calls).toEqual(['review']);
+  idle=true;await dialog.getByRole('button',{name:'Recheck',exact:true}).click();
+  await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toBeEnabled();
+  expect(calls).toEqual(['review','preview']);
+});
+
+test('repair a missing launcher, inspect drift and reconcile an interrupted upgrade', async ({page, request}) => {
+  const rows: CliInstallation[] = await (await request.get('/api/v1/cli-installations', {headers})).json();
+  const row = rows.find(r => r.cli === 'claude')!;
+  const missing = '/old/bin/claude', repaired = '/new/bin/claude', id = crypto.randomUUID();
+  const preview = await post(request, 'cli-installations/claude/upgrades/preview', {});
+  const operation: CliUpgrade = {preview: {...preview, requestId:id}, status:'uncertain', pid:null, processStart:null,
+    startedAt:new Date().toISOString(), endedAt:null, exitCode:null, signal:null, outputTail:'', after:null, message:'Host restarted during upgrade.'};
+  Object.assign(row, {default:{...row.default,path:missing}, resolved:null, problem:'Configured launcher is missing.', latest:operation});
+  const discovery = await (await request.get('/api/v1/workspaces', {headers})).json() as WorkspaceDiscovery;
+  const project = discovery.projects!.find(p => p.worktrees.some(w => w.path === '/demo/project'))!;
+  const tree = project.worktrees.find(w => w.path === '/demo/project')!;
+  row.drift = [{id:'background', name:'Background assistant', recorded:missing, next:null, busy:false, destination:{surface:'background-settings'}},
+    {id:'launch', name:'claude-main', recorded:missing, next:null, busy:true, destination:{surface:'launch', projectId:project.id, worktreeId:tree.id, launchId:'launch', repository:tree.path}}];
+  const effects: string[] = [];
+  await page.route('**/api/v1/cli-installations', route => route.fulfill({json:rows}));
+  await page.route('**/api/v1/cli-installations/claude', async route => {
+    expect(route.request().method()).toBe('PATCH');
+    expect(route.request().postDataJSON()).toEqual({executable:repaired, expectedRevision:row.default.revision});
+    effects.push('repair');
+    row.default = {...row.default,path:repaired,revision:row.default.revision+1};
+    row.resolved = repaired; for (const use of row.drift) use.next = repaired; row.problem = null;
+    await route.fulfill({json:row.default});
+  });
+  await page.route('**/api/v1/cli-installations/claude/upgrades/'+id, async route => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({json:{operation,groupAlive:false,matchingProcess:null,target:repaired,digest:'inspection'}});
+    }
+    expect(route.request().postDataJSON()).toEqual({digest:'inspection',confirm:true});
+    effects.push('release'); operation.status='reconciled'; operation.message='Owner verified settlement.';
+    await route.fulfill({json:operation});
+  });
+  await unlock(page); await openAgents(page,'CLI installations');
+  const tab = page.getByRole('tablist',{name:'CLI tools'}).getByRole('tab',{name:'Claude Code'});
+  await expect(tab).toHaveAccessibleName(/needs attention/); await tab.click();
+  const card = page.getByRole('region',{name:'Claude Code',exact:true});
+  await expect(card).toContainText('Configured launcher is missing.');
+  // Sessions are grouped by project, each row naming its branch; sessions without a launch in a project follow.
+  await expect(card.locator('.cli-project h4')).toHaveText([new RegExp('^'+project.name), /^Other sessions/]);
+  const launched = card.getByRole('region',{name:project.name,exact:true}), others = card.getByRole('region',{name:'Other sessions',exact:true});
+  await expect(launched.getByRole('listitem')).toContainText(['claude-main']);
+  if (tree.branch) await expect(launched.locator('.branch-chip')).toHaveText(tree.branch);
+  await expect(launched.getByText('Busy',{exact:true})).toBeVisible();
+  await launched.locator('summary').click();
+  await expect(launched.getByRole('listitem')).toHaveCount(0);
+  await expect(others.getByRole('definition')).toHaveText([missing,'unavailable']);
+  await launched.locator('summary').click();
+  await expect(launched.getByRole('listitem')).toBeVisible();
+  await card.getByRole('button',{name:'Edit path'}).click();
+  await card.getByLabel('Default launcher path').fill(repaired);
+  await card.getByRole('button',{name:'Save path'}).click();
+  await expect(others.getByRole('definition')).toHaveText([missing,repaired]);
+  await others.getByRole('button',{name:'Open Background assistant'}).click();
+  await openAgents(page,'CLI installations');
+  await expect(tab).toHaveAttribute('aria-selected','true'); // The chosen tool's tab is remembered across navigation.
+  await card.getByText('Update status',{exact:true}).click();
+  await card.getByRole('button',{name:'Inspect upgrade'}).click();
+  await expect(card).toContainText('Updater group · gone');
+  expect(effects).toEqual(['repair']);
+  await card.getByRole('button',{name:/I verified settlement/}).click();
+  await expect(card).toContainText('Upgrade reconciled');
+  expect(effects).toEqual(['repair','release']);
 });
 
 test('a run paused on unknown background work becomes one Attention item; Mark seen and Open change no run', async ({ page, request }) => {
@@ -89,21 +415,23 @@ function fixtureItem(more: Partial<AttentionItem>): AttentionItem {
     revision: 1, sourceVersion: 1, status: 'open', openedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), resolvedAt: null, resolution: null,
     seenRevision: null, stale: false, ...more };
 }
-test('launch and Helper items open their own surfaces; Show all pages through every open item', async ({ page, request }) => {
+test('launch, Helper and upgrade items open their own surfaces; Show all pages through every open item', async ({ page, request }) => {
   // Browser-only fixture of the attention feed; the server's derivation and paging have node coverage.
   const discovery = await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   const project = discovery.projects!.find((p) => p.worktrees.some((w) => w.path === '/demo/project'))!, tree = project.worktrees.find((w) => w.path === '/demo/project')!;
   const launch = fixtureItem({ destination: { surface: 'launch', projectId: project.id, worktreeId: tree.id, repository: tree.path, launchId: 'l' } });
   const helper = fixtureItem({ key: 'helper:h', title: 'Helper start needs inspection', facets: ['start_uncertain'], subject: { type: 'helper', instanceId: 'h', sessionName: 'altcli-global-h', profileLabel: 'Helper' },
     destination: { surface: 'helper-session', instanceId: 'h' } });
-  const extra = Array.from({ length: 22 }, (_, i) => fixtureItem({ title: `Launch needs inspection · fixture-${i}` }));
-  const feed: AttentionFeed = { open: 24, unseen: 24, items: [launch, helper, ...extra.slice(0, 18)], recent: [], truncated: true, revision: 'r1', observedAt: new Date().toISOString() };
+  const upgrade = fixtureItem({ key: 'upgrade:u', kind: 'upgrade', title: 'Antigravity CLI upgrade needs inspection', facets: ['upgrade_uncertain'], subject: { type: 'upgrade', operationId: 'u', cli: 'agy' },
+    destination: { surface: 'cli-installations', cli: 'agy' } });
+  const extra = Array.from({ length: 21 }, (_, i) => fixtureItem({ title: `Launch needs inspection · fixture-${i}` }));
+  const feed: AttentionFeed = { open: 24, unseen: 24, items: [launch, helper, upgrade, ...extra.slice(0, 17)], recent: [], truncated: true, revision: 'r1', observedAt: new Date().toISOString() };
   await page.route('**/api/v1/state', async (route) => { const response = await route.fetch(); await route.fulfill({ response, json: { ...(await response.json()), attention: feed } }); });
   const pages: string[] = [];
   await page.route((url) => url.pathname === '/api/v1/attention' && url.searchParams.has('status'), async (route) => {
     const url = new URL(route.request().url()); pages.push(url.search);
-    await route.fulfill({ json: url.searchParams.get('cursor') ? { items: extra.slice(10), next: null, revision: 'r1', observedAt: feed.observedAt }
-      : { items: [launch, helper, ...extra.slice(0, 10)], next: 'cursor-2', revision: 'r1', observedAt: feed.observedAt } });
+    await route.fulfill({ json: url.searchParams.get('cursor') ? { items: extra.slice(9), next: null, revision: 'r1', observedAt: feed.observedAt }
+      : { items: [launch, helper, upgrade, ...extra.slice(0, 9)], next: 'cursor-2', revision: 'r1', observedAt: feed.observedAt } });
   });
   await unlock(page); const sent = effects(page);
   await openAgents(page, 'Background assistant', 'Attention');
@@ -121,6 +449,10 @@ test('launch and Helper items open their own surfaces; Show all pages through ev
   const revealed = page.locator(`[id="worktree-${tree.id}"]`);
   await expect(revealed.locator('details')).toHaveAttribute('open', '');
   await expect(revealed.getByRole('tab', { name: 'Agents', exact: true })).toHaveAttribute('aria-selected', 'true');
+  // An upgrade item opens CLI installations on that tool's tab.
+  await openAgents(page, 'Background assistant', 'Attention');
+  await list.getByRole('listitem').filter({ hasText: 'Antigravity CLI upgrade needs inspection' }).getByRole('button', { name: 'Open CLI installations', exact: true }).click();
+  await expect(page.getByRole('tablist', { name: 'CLI tools' }).getByRole('tab', { name: 'Antigravity CLI' })).toHaveAttribute('aria-selected', 'true');
   expect(sent).toEqual([]);
 });
 test('Show all follows the feed: another browser\'s Mark seen, a new revision, a change while paging, and resolution', async ({ page }) => {

@@ -2,11 +2,11 @@ import { expect, test, type Page, type APIRequestContext } from '@playwright/tes
 import type { WorkspaceDiscovery, WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
 import type { DirectoryListing, FinishPreview, ProjectWorktree, TaskFinish, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreePreview } from '../src/contracts/projects';
-import { openThemePicker, observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
+import { chooseWorktree, openThemePicker, observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
 
 const token = 'a'.repeat(64); // test fixture only
 const headers = { Authorization: `Bearer ${token}` };
-async function fixture(page: Page, request: APIRequestContext, inputEnabled = true, supplied?:WorkspaceDiscovery, overrides?: Partial<Pick<WorkflowState, 'mode' | 'recoveries'>>) {
+async function fixture(page: Page, request: APIRequestContext, inputEnabled = true, supplied?:WorkspaceDiscovery, overrides?: Partial<Pick<WorkflowState, 'mode' | 'recoveries' | 'manualSessions'>>) {
   const inventory = supplied ?? await (await request.get('/api/v1/workspaces', { headers })).json() as WorkspaceDiscovery;
   inventory.projects = inventory.projects!.filter((p) => p.name === 'project');
   inventory.workspaces = inventory.workspaces.filter((w) => w.worktree.root === '/demo/project');
@@ -1230,7 +1230,7 @@ test('an unavailable terminal opens cleanup and recreation for only its recorded
     return r.fulfill({json:{items:[],blockers:['Fixture ends at preview.']}});
   });
   await page.goto('/');await page.getByLabel('Host access token').fill(token);await page.getByRole('button',{name:'Open console'}).click();
-  await selectAgent(page,session.label);await showSurface(page,'Terminal');
+  await chooseWorktree(page,tree.path);await selectAgent(page,session.label);await showSurface(page,'Terminal');
   const pane=page.getByRole('article',{name:session.label+' pane',exact:true});
   await expect(pane).toContainText(snapshot.error!);
   await pane.getByRole('button',{name:'Close or recreate tmux session…'}).click();
@@ -1287,6 +1287,123 @@ test('an exited pane row deletes or prepares recreation under the displayed tmux
   await recreation.getByRole('button',{name:'Remove and continue to recreation'}).click();
   const form=page.getByRole('region',{name:'Launch agents in '+tree.path,exact:true});
   await expect(form.getByRole('button',{name:`Recreate ${name}`,exact:true})).toBeEnabled();
+});
+
+test('Agents lets the user review input for Relaunch and requires another review if more input arrives during stop',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),now=new Date().toISOString(),sessionName='held-agent';
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/codex',sessionName,profile:{adapterHint:'codex',label:'CX',args:[]},status:'running',phase:'observed',identity:null,message:'Running.'};
+  const record={agentId:id,launchId:id,label:sessionName,sessionName,nameSource:'verified-live',nameAt:now,history:[],pendingLaunchId:null,
+    worktreeId:worktree.id,intent:'running',status:'reused',code:'live',detail:'Running.'};
+  const writer={connectionId:'c1',clientInstanceId:'other',generation:'g',revision:2,live:true,target:{launchId:id},identity:null,
+    sessionId:null,inputMayHaveOccurred:true,bytes:5};
+  const manual:ManualSession={...writer,id:crypto.randomUUID(),revision:4,bootId:'boot',scope:worktree.identity,reconciliationRequired:true,
+    recoveryRequired:false,reason:'Typing',createdAt:now,updatedAt:now,targets:[writer.target],runs:[],panes:[],writers:[writer]};
+  const calls:string[]=[];
+  await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item]}]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[record]}));
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[]}));
+  await page.route('**/api/v1/launches/'+id+'/relaunch',route=>route.fulfill({status:409,json:{error:{code:'MANUAL_INPUT_HELD',message:'Duplicate warning'}}}));
+  await page.route('**/api/v1/terminals/stop',route=>{
+    calls.push('stop');
+    expect(route.request().postDataJSON()).toMatchObject({manualSessionId:manual.id,expectedBootId:'boot',expectedRevision:4,
+      writers:[{connectionId:'c1',generation:'g',revision:2}]});
+    // One more keystroke before stopping advances the record twice.
+    Object.assign(manual,{live:false,revision:6,bytes:6,writers:[{...writer,live:false,revision:4,bytes:6}]});
+    return route.fulfill({json:manual});
+  });
+  await page.route('**/api/v1/terminals/reconcile',route=>{calls.push('reconcile');return route.abort();});
+  await page.route('**/api/v1/launches/preview',route=>{calls.push('preview');return route.abort();});
+  await fixture(page,request,true,inventory,{manualSessions:[manual]});
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  await page.getByRole('group',{name:'Launch held-agent',exact:true}).getByRole('button',{name:'Relaunch…'}).click();
+  const dialog=page.getByRole('dialog',{name:'Relaunch held-agent'}),accept=dialog.getByRole('checkbox');
+  await expect(dialog).toContainText('still enabled for '+worktree.path);
+  await expect(dialog).toContainText('another browser or tab');
+  await accept.check();await expect(dialog.getByRole('alert')).toHaveCount(0);expect(calls).toEqual([]);
+  await dialog.getByRole('button',{name:'Acknowledge and recheck'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('Manual input changed');
+  await expect(dialog).toContainText('6 bytes');
+  await expect(accept).not.toBeChecked();await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
+  expect(calls).toEqual(['stop']);
+});
+
+test('Relaunch records the input review when only saves without input advanced the record during stop',async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),now=new Date().toISOString(),sessionName='held-agent';
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/codex',sessionName,profile:{adapterHint:'codex',label:'CX',args:[]},status:'running',phase:'observed',identity:null,message:'Running.'};
+  const record={agentId:id,launchId:id,label:sessionName,sessionName,nameSource:'verified-live',nameAt:now,history:[],pendingLaunchId:null,
+    worktreeId:worktree.id,intent:'running',status:'reused',code:'live',detail:'Running.'};
+  const writer={connectionId:'c1',clientInstanceId:'other',generation:'g',revision:2,live:true,target:{launchId:id},identity:null,
+    sessionId:null,inputMayHaveOccurred:true,bytes:5};
+  const manual:ManualSession={...writer,id:crypto.randomUUID(),revision:4,bootId:'boot',scope:worktree.identity,reconciliationRequired:true,
+    recoveryRequired:false,reason:'Typing',createdAt:now,updatedAt:now,targets:[writer.target],runs:[],panes:[],writers:[writer]};
+  const calls:string[]=[];
+  await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item]}]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[record]}));
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[]}));
+  await page.route('**/api/v1/launches/'+id+'/relaunch',route=>{
+    calls.push('options');
+    return route.fulfill({status:409,json:{error:calls.includes('reconcile')
+      ? {code:'UNKNOWN_ACTIVITY',message:'Cannot verify that Codex is idle.'} : {code:'MANUAL_INPUT_HELD',message:'Duplicate warning'}}});
+  });
+  // The stopped writer's earlier generation update and its release both advance the record. No input arrived.
+  const stopped={...manual,live:false,revision:6,writers:[{...writer,live:false,revision:4}]};
+  await page.route('**/api/v1/terminals/stop',route=>{calls.push('stop');return route.fulfill({json:stopped});});
+  await page.route('**/api/v1/terminals/reconcile',route=>{
+    calls.push('reconcile');
+    expect(route.request().postDataJSON()).toMatchObject({manualSessionId:manual.id,expectedRevision:6,confirmInspected:true});
+    return route.fulfill({json:{...stopped,revision:7,reconciliationRequired:false}});
+  });
+  await fixture(page,request,true,inventory,{manualSessions:[manual]});
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  await page.getByRole('group',{name:'Launch held-agent',exact:true}).getByRole('button',{name:'Relaunch…'}).click();
+  const dialog=page.getByRole('dialog',{name:'Relaunch held-agent'});
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:'Acknowledge and recheck'}).click();
+  await expect(dialog).toContainText('Manual input review recorded.');
+  await expect(dialog.getByRole('alert')).toHaveText('Cannot verify that Codex is idle.');
+  expect(calls).toEqual(['options','stop','reconcile','options']);
+});
+
+for (const pruned of [false,true]) test(`Relaunch requires another review when another tab joined, typed and released before the stop${pruned?' and its writer was pruned':''}`,async({page,request})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!,worktree=project.worktrees[0]!;
+  const id=crypto.randomUUID(),now=new Date().toISOString(),sessionName='held-agent';
+  const item={id,projectId:project.id,worktreeId:worktree.id,worktree:worktree.identity,head:worktree.head,branch:worktree.branch,
+    executable:'/fixture/codex',sessionName,profile:{adapterHint:'codex',label:'CX',args:[]},status:'running',phase:'observed',identity:null,message:'Running.'};
+  const record={agentId:id,launchId:id,label:sessionName,sessionName,nameSource:'verified-live',nameAt:now,history:[],pendingLaunchId:null,
+    worktreeId:worktree.id,intent:'running',status:'reused',code:'live',detail:'Running.'};
+  const writer={connectionId:'c1',clientInstanceId:'other',generation:'g',revision:2,live:true,target:{launchId:id},identity:null,
+    sessionId:null,inputMayHaveOccurred:true,bytes:5};
+  const manual:ManualSession={...writer,id:crypto.randomUUID(),revision:4,bootId:'boot',scope:worktree.identity,reconciliationRequired:true,
+    recoveryRequired:false,reason:'Typing',createdAt:now,updatedAt:now,targets:[writer.target],runs:[],panes:[],writers:[writer]};
+  const calls:string[]=[];
+  await page.route('**/api/v1/launches',route=>route.fulfill({json:[{requestId:crypto.randomUUID(),items:[item]}]}));
+  await page.route('**/api/v1/recovery/run',route=>route.fulfill({json:[record]}));
+  await page.route('**/api/v1/launches/missing',route=>route.fulfill({json:[]}));
+  await page.route('**/api/v1/launches/'+id+'/relaunch',route=>{calls.push('options');
+    return route.fulfill({status:409,json:{error:{code:'MANUAL_INPUT_HELD',message:'Duplicate warning'}}});});
+  // Tab B joined this period, sent one byte and released before writer c1's stop arrived. c1's own counts are unchanged.
+  const joined={...writer,connectionId:'c2',clientInstanceId:'tab-b',generation:'h',revision:3,live:false,bytes:1};
+  const stopped={...manual,live:false,revision:9,bytes:6,writers:[{...writer,live:false,revision:3},...(pruned?[]:[joined])]};
+  await page.route('**/api/v1/terminals/stop',route=>{calls.push('stop');return route.fulfill({json:stopped});});
+  await page.route('**/api/v1/terminals/reconcile',route=>{calls.push('reconcile');return route.abort();});
+  await page.route('**/api/v1/launches/preview',route=>{calls.push('preview');return route.abort();});
+  await fixture(page,request,true,inventory,{manualSessions:[manual]});
+  await expandAgents(page,worktree.path.split('/').pop()!);
+  await page.getByRole('group',{name:'Launch held-agent',exact:true}).getByRole('button',{name:'Relaunch…'}).click();
+  const dialog=page.getByRole('dialog',{name:'Relaunch held-agent'});
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:'Acknowledge and recheck'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('Manual input changed');
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked();
+  await expect(dialog).not.toContainText('Manual input review recorded.');
+  expect(calls).toEqual(['options','stop']);
 });
 
 test('agent recovery appears in the worktree Agents tab and stays off Console',async({page,request})=>{

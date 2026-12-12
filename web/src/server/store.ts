@@ -58,6 +58,9 @@ export class Store {
         CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS checkpoint_decisions (id TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cli_defaults (cli TEXT PRIMARY KEY, path TEXT, revision INTEGER NOT NULL, updatedAt TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cli_upgrades (id TEXT PRIMARY KEY, cli TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS active_cli_upgrade ON cli_upgrades((1)) WHERE status IN ('applying','uncertain');
         CREATE TABLE IF NOT EXISTS host_preferences (id INTEGER PRIMARY KEY CHECK(id=1), auto_recovery INTEGER NOT NULL, stage_relay INTEGER NOT NULL);
         -- Additive: defaults for a project's next runs; older binaries ignore it, so the schema version is unchanged.
         CREATE TABLE IF NOT EXISTS collaboration_preferences (project_id TEXT PRIMARY KEY, value TEXT NOT NULL);

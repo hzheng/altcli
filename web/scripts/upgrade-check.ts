@@ -8,6 +8,7 @@ const directory = process.argv[2] ?? resolve(process.env.ALTCLI_DATA_DIR ?? join
 const path = join(directory, 'altcli.sqlite3');
 if (!existsSync(path)) { console.log(`No store at ${path}. A new store starts at schema ${STORE_SCHEMA}.`); process.exit(0); }
 const report = inspectUpgrade(path);
+for (const b of report.blockers.filter(b => b.kind === 'cli-upgrade')) console.log(`Unsettled CLI upgrade ${b.id}: ${b.detail}. Inspect it in Agents → CLI installations.`);
 if (report.version >= STORE_SCHEMA) { console.log(`${path} is already at schema ${report.version}.`); process.exit(0); }
 if (report.version >= REGISTRY_SCHEMA) {
   console.log(`${path}: schema ${report.version} upgrades to ${STORE_SCHEMA} without requiring settled work, keeping a private backup of the old schema. `

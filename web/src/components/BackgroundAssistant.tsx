@@ -1,4 +1,5 @@
 'use client';
+import { ExecutableSourceLabel } from './ExecutableSourceLabel';
 import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useRef, useState } from 'react';
 import type { BackgroundPreview, BackgroundView } from '../contracts/background';
@@ -78,7 +79,7 @@ export function BackgroundAssistant({ token, section, feed, stale, onOpen, onCha
         {!view?.profiles.length && <p>Create a named Background profile in Profiles first.</p>}
         {preview && <div className="notice">
           <h3>Enable {preview.profile.label}</h3><p>{preview.disclosure}</p>
-          <p className="mono">{preview.executable} {preview.args.join(' ')}</p><p className="fine">{preview.providerVersion} · {preview.sessionName}</p>
+          <p className="mono">{preview.executable} {preview.args.join(' ')}</p>{preview.executableSource && <ExecutableSourceLabel source={preview.executableSource}/>}<p className="fine">{preview.providerVersion} · {preview.sessionName}</p>
           <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I confirm this profile, provider usage, scoped data sharing and the limits below.</label>
           <CommandButton type="button" disabled={busy || !confirmed} onClick={() => act({ action: 'enable', id: preview.id, digest: preview.digest, requestId, confirm: true }).then(ok => { if (ok) setPreview(null); })}>Enable Background</CommandButton>
         </div>}
