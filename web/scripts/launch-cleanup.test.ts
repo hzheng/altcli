@@ -206,6 +206,14 @@ test('verified cleanup removes a saved console agent without resetting surviving
   assert.deepEqual({ sessions: store.sessions(), groups: store.groups() }, saved);
   assert.ok(read().closed); assert.deepEqual(killed, ['$9']);
 });
+test('a cleaned-up agent keeps its registration as history but no longer holds its name', async () => {
+  const { plane, session, survivor } = consoleFixture();
+  const rename = () => plane.rename(survivor.id, { label: session.label, expectedLabel: survivor.label, expectedRegistrationId: survivor.registrationId });
+  await assert.rejects(rename(), /already uses this name/);
+  await service.confirmCleanup(item.id, await confirm());
+  assert.equal((await rename()).label, session.label);
+  assert.equal(store.sessions().find(s => s.id === session.id)?.label, session.label);
+});
 test('uncertain cleanup keeps the saved console agent until inspection verifies absence, including a respawned pane', async () => {
   const { plane, session } = consoleFixture();
   store.saveSession({ ...session, identity: { ...session.identity, panePid: '999' } });

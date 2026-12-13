@@ -4,6 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LaunchBatch, LaunchInstance } from '../src/contracts/launches.ts';
+import type { WorktreeRenameConfirm } from '../src/contracts/projects.ts';
+import { MockAdapter } from '../src/server/adapters/mock.ts';
+import { ControlPlane } from '../src/server/control-plane.ts';
+import { Controller } from '../src/server/controller.ts';
 import { Store } from '../src/server/store.ts';
 import { InputAuthority } from '../src/server/input-authority.ts';
 import { ProjectCatalog } from '../src/server/projects.ts';
@@ -132,6 +136,24 @@ test('main recovery is explicit, retires only the missing records, and duplicate
   assert.ok(a.items.every(i=>i.id!==i.recreates!.launchId&&i.status==='running'));
   assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
   await assert.rejects(service.preview(input()),/not verified missing/);
+});
+test('a branch rename cannot take a label inherited by a replacement before registration',async()=>{
+  const plane=new ControlPlane(new Controller(service.config,store,new MockAdapter()));
+  const source=original.items[0]!,other=original.items[1]!,from=other.sessionName,to='CX-next';
+  const {sessions}=await plane.state();
+  const retired=sessions.find(s=>s.identity.paneId===source.identity!.paneId)!;
+  const survivor=sessions.find(s=>s.identity.paneId===other.identity!.paneId)!;
+  await plane.rename(retired.id,{label:to,expectedLabel:retired.label,expectedRegistrationId:retired.registrationId});
+  store.saveSession(survivor);
+  const replacement=(await confirm(await service.preview({projectId:source.projectId,recreateLaunchIds:[source.id]}))).items[0]!;
+  assert.equal((await plane.state()).sessions.find(s=>s.identity.paneId===replacement.identity!.paneId)?.label,to);
+  assert.ok(!store.sessions().some(s=>s.identity.paneId===replacement.identity!.paneId));
+  const renames=await plane.launches.plannedRenames(other.worktreeId,'next');
+  await plane['followBranchRename']({worktreeId:other.worktreeId,worktree:other.worktree,branch:'main',newBranch:'next'} as WorktreeRenameConfirm,renames);
+  assert.equal(read().items[1]!.sessionName,to);
+  const after=(await plane.state()).sessions;
+  assert.equal(after.find(s=>s.id===survivor.id)?.label,from);
+  assert.equal(after.find(s=>s.identity.paneId===replacement.identity!.paneId)?.label,to);
 });
 for(const evidence of [false,null])test(`present or unknown sessions cannot be recreated (${evidence})`,async()=>{
   absent=evidence;await assert.rejects(service.preview(input()),/not verified missing/);

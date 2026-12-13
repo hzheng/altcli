@@ -33,7 +33,7 @@ import { assertPlanArtifacts, assertPlanBaseline, capturePlanResult, planRoot } 
 import { ProjectCatalog, type SessionRenames } from './projects.ts';
 import { installedInside } from './cli-install.ts';
 import { AgentActivityTracker } from './agent-activity.ts';
-import { agentRecords } from './agent-records.ts';
+import { agentFor, agentRecords } from './agent-records.ts';
 import type { WorktreeCreateInput, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeIntegrateRequest, WorktreeIntegrationInput, WorktreeIntegrationRelease, WorktreePreviewInput, WorktreeRemovalInput, WorktreeRemoveInput, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeUpdateInput, WorktreeUpdateRequest } from '../contracts/projects.ts';
 import type { Checkpoint, CheckpointInput, InteractionInput, InteractionRecord } from '../contracts/interactions.ts';
 import type { RelayRun } from '../contracts/workflow.ts';
@@ -750,7 +750,7 @@ export class ControlPlane {
     this.store.db.transaction(() => {
       this.launches.followBranch(input.worktreeId,input.branch,input.newBranch);
       for (const r of renamed) for (const session of this.store.sessions()) {
-        if (isDeepStrictEqual(session.identity, r.identity) && session.label === r.from && !this.store.sessions().some((other) => other.label === r.to && !earlierServer(other.identity, session.identity))) this.store.saveSession({ ...session, label: r.to });
+        if (isDeepStrictEqual(session.identity, r.identity) && session.label === r.from && !this.nameHeldByOther(session, r.to)) this.store.saveSession({ ...session, label: r.to });
       }
       for (const group of this.store.groups()) if (group.repository === input.worktree.root && group.name === last(input.branch)) { this.store.removeGroup(group.id); this.store.saveGroup({ ...group, name: last(input.newBranch) }); }
     }).immediate();
@@ -785,8 +785,7 @@ export class ControlPlane {
   exportHistory(repository?: string) { return { ...this.workflow.exportHistory(repository), interactions: this.interactions.records(repository) }; }
   /** Closed launches retain registrations for history, but cannot remain console or discovery targets.
    * A respawn can change panePid; closing the original server's pane retires every CLI it hosted. */
-  private withoutClosedLaunches(sessions: ManagedSession[]): ManagedSession[] {
-    const items = this.launches.batches().flatMap(batch => batch.items);
+  private withoutClosedLaunches(sessions: ManagedSession[], items = this.launches.batches().flatMap(batch => batch.items)): ManagedSession[] {
     // A relaunch retires the old process registration while keeping the very same tmux pane.
     const replaced = new Set(items.filter(i=>i.relaunch && i.identity).map(i=>i.recreates?.launchId));
     const closed = items.flatMap(item => {
@@ -797,6 +796,17 @@ export class ControlPlane {
     return sessions.filter(session => !closed.some(({identity,processOnly}) => (!processOnly || identity.panePid===session.identity.panePid) && identity.socketPath === session.identity.socketPath &&
       identity.serverPid === session.identity.serverPid && identity.serverStarted === session.identity.serverStarted &&
       identity.paneId === session.identity.paneId));
+  }
+  private nameHeldByOther(session: SessionRegistration, label: string): boolean {
+    const items = this.launches.batches().flatMap(batch => batch.items);
+    const saved = this.withoutClosedLaunches(this.store.sessions() as ManagedSession[], items);
+    if (saved.some(other => other.id !== session.id && other.label === label && !earlierServer(other.identity, session.identity))) return true;
+    // A replacement inherits its predecessor's label before its first edit or Start saves a registration.
+    return items.some(item => {
+      if (!item.recreates || item.closed || !item.identity || earlierServer(item.identity, session.identity) || isDeepStrictEqual(item.identity, session.identity)) return false;
+      const record = agentFor(this.store.db, item);
+      return record?.launchId === item.id && record.label === label && !saved.some(s => isDeepStrictEqual(s.identity, item.identity));
+    });
   }
   private workspaceSessions(discovery: WorkspaceDiscovery, includeExternal = false): ManagedSession[] {
     const sessions = new Map((this.store.sessions() as ManagedSession[]).map((session) => [session.id, session]));
@@ -882,7 +892,7 @@ export class ControlPlane {
     const holds = (other: SessionRegistration) => other.id !== id && other.label === input.label && !earlierServer(other.identity, session.identity);
     if (sessions.some(holds)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
     await this.validateMembers([session], session.cwd, true);
-    if (this.store.sessions().some(holds)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
+    if (this.nameHeldByOther(session, input.label)) throw new AppError('LABEL_EXISTS', 'Another agent already uses this name.', 409);
     this.bindMembers([session]);
     const current = this.store.sessions().find((candidate) => candidate.id === id)!;
     if (current.label !== input.expectedLabel) throw new AppError('TARGET_CHANGED', 'This name changed. Refresh before renaming it.', 409);

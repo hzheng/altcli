@@ -721,11 +721,17 @@ test('a pre-upgrade staging run still refuses native input and names its checkou
 test('after a verified branch rename, default agent names and a group named after the old branch follow; a chosen name stays', async () => {
   const codex = store.sessions().find((s) => s.id === 'codex') as ManagedSession, claude = store.sessions().find((s) => s.id === 'claude') as ManagedSession;
   store.saveSession({ ...codex, label: 'CX-feature-ui1' }); store.saveSession({ ...claude, label: 'My Claude' });
+  // A cleaned-up agent keeps its registration as history, but its name no longer blocks a live agent from following.
+  const retired = { ...codex, id: 'retired', label: 'CX-feature-ui2', registrationId: randomUUID(), identity: { ...codex.identity, paneId: '%90' } };
+  store.saveSession(retired); const at = '2026-12-12T00:00:00.000Z';
+  store.db.prepare('INSERT INTO launches(id,value) VALUES(?,?)').run('closed', JSON.stringify({ requestId: 'closed', previewDigest: 'x', createdAt: at,
+    items: [{ id: 'closed-item', identity: retired.identity, closed: { cleanupId: 'cleanup', at } }] }));
   store.saveGroup({ ...group, id: 'ui1', name: 'ui1' });
   plane.launches.renameSessions = async () => ({ renamed: [{ from: 'CX-feature-ui1', to: 'CX-feature-ui2', identity: codex.identity }, { from: 'CC-feature-ui1', to: 'CC-feature-ui2', identity: claude.identity }],
     failed: ['CC-feature-ui1-2 (it is now named manual)'] });
   const message: string = await plane['followBranchRename']({ worktreeId: 'w', worktree: { root }, branch: 'feature/ui1', newBranch: 'feature/ui2' } as WorktreeRenameConfirm, []);
   assert.equal(store.sessions().find((s) => s.id === 'codex')!.label, 'CX-feature-ui2'); assert.equal(store.sessions().find((s) => s.id === 'claude')!.label, 'My Claude');
+  assert.equal(store.sessions().find((s) => s.id === 'retired')!.label, 'CX-feature-ui2');
   assert.equal(store.groups().find((g) => g.id === 'ui1')!.name, 'ui2'); assert.equal(store.groups().find((g) => g.id === group.id)!.name, 'Implementation');
   assert.equal(message, ' Renamed tmux sessions CX-feature-ui1 → CX-feature-ui2, CC-feature-ui1 → CC-feature-ui2; agent names that matched followed. Not renamed: CC-feature-ui1-2 (it is now named manual). Nothing was retried.');
 });
