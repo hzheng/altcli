@@ -1,263 +1,29 @@
 # AltCLI roadmap
 
-**Collaboration (December 13, 2026).** [D58–D60](Architecture_Decision.md#shared-control-and-discussion)
-define the [next four collaboration increments](#shared-control-and-discussion).
-The design is accepted and implementation is pending. Start by sharing the
-original request with reviewers, then consolidate Control, allow Stage after
-planning and add Discuss.
-
-**Agent conversation recovery (December 8, 2026).** Schema 25 records logical agents,
-running intent and historical provider IDs. Projects offers confirmed exact-ID resume
-and fresh recreation. At startup, automatic recovery uses the last reliably saved ID for a confirmed missing agent. A missing or conflicting selection needs inspection.
-Schema 26 persists the host’s **Automatic agent recovery** and **Stage relay availability**
-preferences. Recovery of a conversation never resumes a paused workflow.
-See [ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md#december-7-amendment--startup-recovery).
-
-**Registered repositories and task workspaces (October 1, 2026).** [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md)
-replaces discovery-based enrollment: records decide membership and inspection decides condition. Its registry,
-settled-store upgrade gate and schema-20 migration are implemented locally; the remaining increments are listed
-[below](#registered-repositories-and-task-workspaces). The current console still discovers
-projects and lists Git worktrees. External tmux agents require explicit addition before use.
-Registry-only admission and the dedicated endpoint remain pending.
-
-**Implementation update: September 24, 2026.** Native terminals and explicit agent
-launching are implemented; setup enables their host flags (absent means off); see the
-[milestone status](#native-terminals-and-agent-launch) below. Image attachments,
-deferred on September 24, were reopened on September 29 and are implemented locally
-(see below). Installed-host and physical device acceptance remain open.
-
-**Stage relay and worktree reuse.** Verify both workflows with installed agents.
-Implement moving a linked task worktree to a new directory and verify the move. [ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md#reusable-task-worktrees-update-rename-and-move)
-
-**Image attachments (September 29, 2026).** M4A and M4B are implemented locally from an endorsed
-two-planner Plan (ADR-0020 amendment, D53). In a Terminal-mode card, a pasted or picked PNG or JPEG
-uploads to private storage under the data directory. An explicit **Insert** types its single-quoted
-absolute path through that connection's ordered input lane as one bracketed paste, never Enter, after
-the server rechecks the writer's pane and session, the registered Claude Code or Codex CLI and its
-directory, and the image, and records its use. Plain Send, new committed work and a Plan's shared brief
-carry immutable image descriptors to the agent, its reviewers, every planner and the approved
-implementation; plain Send's prompt names an input manifest rather than an image path. Stage relay,
-snapshot Commit, review context, relay notes, active-run guidance and Request changes stay text-only.
-Images that may have been used never expire; unused uploads are reclaimed after 24 hours, and a full
-quota refuses new uploads because this increment has no in-app release. A disposable-checkout probe on
-this host observed Claude Code 2.1.285 and Codex 0.159.0 turn the inserted reference into an image and
-describe it, and read a manifest's image. Physical-device, deployed-host and end-to-end relay/Plan runs
-with installed agents reading images remain open.
-
-The completion follow-up removes `stop_hook_active` from background-task
-classification and retains exact Claude turn bindings until acknowledged clear
-completion. Ordered Stop observations preserve deduplication and reject stale
-evidence. Implementation runs paused at this gate show the observed publication,
-bounded task/cron counts and task types. **Recheck and relay** explicitly revalidates
-current completion, participants, publication and checkout before applying the
-frozen policy once. It does not recover explicit pauses, restart, uncertain delivery
-or manual-input holds. Installed-hook acceptance remains open.
-
-The input-preflight follow-up retains ownership when unrelated native work starts
-after completion has paused an input hold, before a checkpoint can be captured.
-Rejecting that pending input cannot release the checkout or dispatch a peer;
-settled waiting checkpoints keep their explicit restore path.
-
-The local commit path now implements
-the entry-layer group migration, Steps 1–2, and settled-boundary role/policy changes
-from Step 3. Recovery pauses without replay and uses explicit takeover; automated
-workflow restart reconciliation remains deferred. Launch agents from a profile or confirm
-**Add agent…** for an external CLI before choosing group membership and display names. Workspace cards open the
-console directly. Project navigation now uses shared Git metadata and lists all
-linked worktrees, including empty checkouts. Explicit task-worktree creation has
-preview/consent, durable setup ownership and read-only uncertain-result inspection;
-no environments or agents are moved. Unowned panes moved by the user are rediscovered
-in their verified current worktree. Projects now previews and confirms non-force
-removal of clean unused linked worktrees after ancestry or exact squash integration;
-branches/history remain and uncertain results retain their owner. Each worktree root has one group, with all eligible managed agents selected
-by default, including 3+; execution still requires one or two. The same group spans both phases.
-The local Plan increment implements the sequential one/two-member path
-of Steps 4–6: N-shaped assignments, captured results, exact-version endorsements,
-human checkpoint/overrides, and one transition into Commit on a confirmed task
-branch. Native adapter plan-mode integration, in-flight guidance queues,
-membership/retry reconciliation, larger enabled rosters, concurrent drafting
-and Step 8 remain future work.
-Executed checks are in the commit messages;
-installed-agent host acceptance is not claimed. The older milestones below
-describe the `46f228b` staging baseline. Task phases Plan/Implementation are distinct
-from those older milestone headings.
-
-Source implementation and acceptance are recorded separately.
-The [September 30 app-wide assistance and completion track](#proposed-app-wide-assistance-and-completion-work)
-records the implemented Helper reads, Attention inbox, bounded Background investigations
-and authorized actions, together with remaining rollout and acceptance work.
-Current architecture: [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md).
-Historical pre-hardening roadmap: [snapshot](docs/history/2026-09-16-pre-hardening/ROADMAP.md).
-
-## Phase 1: Manual web console
-
-Implemented source: TypeScript frontend/backend in one Next.js workspace; direct
-tmux capture and guarded input; explicit pane registration and instance generation;
-canonical worktree grouping; named pair selection; authenticated API; SQLite delivery
-records; explicit readiness; uncertainty without replay. No root package.json.
-
-Acceptance remaining: re-run real installed Codex and Claude sessions after hook
-updates, including permission dialogs, CLI exits, partial input, Unicode, and
-same-worktree discipline. Do not equate mock tests with that acceptance.
-
-## Phase 2: Private iPhone access
-
-Implemented source: responsive console and server-owned workflow state. A page can
-reconnect and inspect current runs without reconstructing ownership in the browser.
-
-Remaining: production HTTPS Tailscale Serve configuration, narrow tailnet policy,
-physical Safari/iPhone disconnect/reconnect and simultaneous desktop access; token
-lifecycle and host availability review. Native iOS remains reserved under ios/.
-
-## Phase 3: Deterministic review coordination
-
-Implemented source in the hardening PR: persisted runs and executions; explicit
-immutable participants; unique command and source-turn correlation; idempotent event
-receipts; one atomic next-turn plan and dispatcher claim; persistent turn budget;
-execution ownership separate from transport; pause and human takeover; restart
-pauses without replay. Browser views never implement the scheduler.
-
-Current Stop payload replaces lagging transcript fallback. Missing/active background
-state pauses; legacy follow-up events cannot advance anything. Codex notify carries no
-quiescence evidence, so the server supplies differential process evidence for Codex
-turns (processes newly associated with the pane that survive completion). With the
-run's continuation policy enabled, an actionable strong objection becomes a bounded
-instruction to the author and changed corrective work returns to review.
-
-Remaining acceptance: installed-version hook fixtures and supervised mixed-agent
-relay, complete fault-injection sequence, non-browser lifecycle intake, restart and
-two-device verification. Remaining features: Git fingerprints for review outcomes
-(the worktree digest currently gates only Send & relay handoffs), handoff scope
-validation, final task-level review/test automation, and deliberate resume
-semantics. Do not make these automatic by trusting outcome prose alone.
-
-## Optional later branches
-
-The xterm.js/node-pty terminal is implemented under ADR-0020; its host release
-gates are listed below. Third AI supervisor only after deterministic ownership and reliable
-lifecycle evidence; advisory first, bounded actions, no unrestricted terminal tool.
-The [separate app-wide assistants](docs/adr/ADR-0022-app-wide-ai-instances.md)
-have their own implemented roles and acceptance track. A third reviewer remains deferred.
-Native Swift/iOS consumes the host API later; it does not execute local coding CLIs.
-
-## Release gate
-
-All regression/build/browser checks green; host acceptance documented against an
-exact commit and CLI versions; backups and installer recovery verified; remaining
-limitations visible in README and SECURITY. Keep a runtime-feature PR draft until that evidence
-supports its intended use. No timetable or autonomous milestone is implied.
-
----
-
-## Migration and implementation sequence
-
-This section owns D27 and D28 in the [decision ledger](Architecture_Decision.md#decision-ledger). It retains the source protocol ordering: commit relay before Plan, and sequential planning before concurrent drafting. V4 adds a workspace/group entry-layer increment and narrow branch-consent setup; these do not require a new orchestrator or auto-worktree manager. Initial phase execution supports solo or two members; group selection and the assignment model remain N-shaped. Larger planning groups and concurrent drafting have separate release gates. No implementation or CI status is claimed. The reference baseline is pinned in [Product purpose, retained architecture, and comparison with the reference implementation](docs/SOURCES.md#product-purpose-retained-architecture-and-comparison-with-the-reference-implementation); re-pin before compatibility work against a later revision.
-
-### Mapping from the reference run model
-
-| Reference-baseline concept described by the source | Proposed evolution |
-| --- | --- |
-| Earlier `RelayRun`, participants, explicit two-member association, `autoContinue`, budget, pause, run status | Evolve to workspace-bound group snapshots with member arrays, solo semantics, task phase, planning epoch/step, roster revision, and phase-specific roles. Do not equate available workspace inventory with the group, or a planning group with the implementation selection. |
-| One `currentCommandId` | Retain for sequential code/refinement turns. Introduce an N-shaped draft-assignment map with concurrency=1 first; later permit multiple active members rather than overwriting one ID. |
-| Canonical local-index workspace lock | Retain as local competing-run exclusion. Within the run grant disjoint draft paths. Future remote task/publication ownership is not an absolute-path comparison. |
-| Command marker, prompt echo, source-turn correlation, instance/session binding, deduplication, dispatcher claim | Retain invariants. Native fields and evidence extraction are runtime-specific, including Gemini; do not copy one vendor's schema into every adapter. |
-| Claude Stop-payload background evidence and Codex differential process evidence, both present at `46f228b` ([Product purpose, retained architecture, and comparison with the reference implementation](docs/SOURCES.md#product-purpose-retained-architecture-and-comparison-with-the-reference-implementation)) | Retain as the lifecycle evidence for those adapters; unknown remains unknown. Host acceptance of the observational Codex evidence for unattended use is still open. |
-| `RELAY-OUTCOME` final line | Preserve for the frozen legacy mode. New Plan uses correlated structured results or the proposed `PLAN-OUTCOME` convention; commit relay uses the committed entry. |
-| Four legacy outcome values | Legacy only. New review decisions are accept/object plus observed changes; planning work completion is not an acceptance of implementation. |
-| Read-only worktree digest | Reuse inspection concepts for Plan baseline checks and code leftovers. Parallel validation needs active-output exceptions and explicit attribution limits. |
-| `relay`/`instruction` plus initial-handoff intent | Phase-qualified assignments; shared user intentions and mode-aware labels remain. |
-| Actionable-objection correction path, present at `46f228b` | Preserve the legacy contract; automatic peer correction remains a recommendation for the new path ([Peer relay behavior](docs/adr/ADR-0015-collaboration-policies-and-solo.md#peer-relay-behavior)). |
-| Restart pauses and never blindly replays | Extend recovery to N assignments, frozen snapshots, endorsements, and unique phase transitions. |
-| No controller Git mutation | Confirmed new-branch checkout and separately confirmed task-worktree creation are narrow setup exceptions. Publication stays read-only; agent/helper commits, environment setup, agent placement and cleanup stay separate. |
-
-### Entry-layer increment: workspace discovery, groups, and consent
-
-Replace per-pane/named-association onboarding with read-only tmux workspace discovery and a group picker. The primitives exist at `46f228b`: the adapter lists every pane on the configured socket with `list-panes -a` (detached sessions included) and reports each pane's command and cwd; `resolveWorktree` returns the canonical root, git directory, and index for a cwd; and the process policy identifies known Codex and Claude commands, refuses a denylist of shells and generic interpreters, and otherwise reports `other`. The increment adds adapter-backed eligibility checks for `other` processes, grouping by canonical cwd, checked-out branch inspection, and the picker itself. Use canonical cwd for cards, canonical worktree/index for locks, and stable instance IDs for membership. Show all candidate agents without permitting unknown processes or unsupported cardinalities to run. All eligible agents are initially selected; every session has a checkbox and inline Name field. Larger selections are saved, while Start explicitly enforces the current one/two-member execution limit. Cards open Console directly without persisting defaults.
-
-Preserve historical data and live-run identities through a versioned migration from any earlier pair-based storage/API. The current target UI, new schema, and documentation use `Group`/`groupId` (working names). Exact table/endpoint names and temporary backward-compatible aliases are implementation choices. Do not rewrite the meaning of historical events, collapse real members, or modify vendor prompt/turn correlation merely because its English term is also "pairing." Removing the setup wizard does not remove exact registration or lifecycle binding. Legacy behavior can be reached through a compatibility mapping rather than being silently generalized to solo.
-
-Add branch status display and explicit primary-branch/detached handling. Implement the new-branch operation under [ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md)'s narrow authority: one consent and one settled transition, no force/reset or auto-provisioning. Missing directories or mismatched agents yield Recheck diagnostics.
-
-**Exit:** workspace cards reflect eligible panes and actual cwd/branch; selection defaults work for 0/1/2/3+; selected groups freeze at Start; different directories sharing an index cannot start conflicting runs; no Git write occurs on discovery or opening. Environment setup and agent placement remain the user's responsibility. This increment can precede or accompany Step 1 without adding new behavior to the legacy staging protocol.
-
-### Project-centered entry and explicit task-worktree creation
-
-Group local repositories by canonical Git common directory, not origin. Enumerate
-each project's worktrees independently of branch and live panes, then expose the
-same-cwd task groups underneath. Keep historical worktree-root fields, group IDs,
-run snapshots and index locks unchanged. Persist projects only at explicit edits,
-Start or creation; read-only discovery caches unused projects for the process.
-
-Offer preview/confirmation of a new task branch and worktree under
-`~/.altcli/<repo-name>/<branch-name>`, using a verified committed baseline.
-Do not switch the source or copy dirty/ignored files. Serialize creation through
-durable project setup ownership without replacing per-index task ownership.
-Restart and uncertain results retain setup ownership; explicit inspection verifies
-success or absence, never retries or deletes partial results.
-
-**Exit:** linked worktrees form one project while separate same-origin clones do
-not; empty worktrees survive restart after creation/use; branch changes do not
-change worktree identity; dirty source changes survive creation untouched; stale
-consent, conflicts, symlinks, duplicate/concurrent requests and partial results are
-tested. Browser tests cover navigation and confirmed setup. No agent launch,
-environment bootstrap, cleanup, larger-group execution or real-agent acceptance
-is implied.
-
-### Step 1: local commit relay
-
-Specify the result schema and journal (app data; a tracked log path is an explicit preference since September 20, 2026), captured unfinished input for initial work and clean entry for reviews/later turns, exact parent and review ranges, at most one direct handoff commit, permitted diff, leftovers, and publication. Use the user-prepared workspace and recorded implementation branch with existing tmux agents. Implement plain solo work and two-member peer relay, normal manual waiting, bounded continuation, and unique result consumption. Solo never schedules a duplicate instance as its peer. Write a separate commit-relay skill; do not modify the legacy staging contract.
-
-**Exit:** proposals and report-only reviews behave correctly; wrong parents, hidden intermediate commits, leftovers, contradictory structured results, and duplicates are handled explicitly. No user work is adopted automatically; routine manual progression needs no takeover.
-
-### Step 2: fixed worker/reviewer implementation
-
-Use `work`, `review`, and `review_and_improve` with persistent roles in a two-member implementation group and mode-aware UI. A one-member group remains solo; reject identical worker/reviewer IDs. Planning membership is not required yet.
-
-**Exit:** the reviewer cannot publish project edits; actionable findings return to the worker; revised work returns to the reviewer; optional advice and no-op work do not create unbounded loops. Evaluate deprecation-removal criteria only after installed-host acceptance, not just source changes.
-
-### Step 3: policy changes and implementation recovery
-
-Apply role, policy, and gate changes at safe boundaries, preserve budgets/findings, and test multiple browsers, ambiguous delivery, published artifacts, and restart.
-
-**Exit:** no display-driven routing, no replay of uncertain commands, and persistent policy after reconnect/restart.
-
-### Step 4: N-capable phase, assignment, and adapter model
-
-Represent Plan/Implementation, group snapshots, an N-shaped required planning roster/assignment map, epoch and brief versions, safe paths, capabilities, and a separate one- or two-member implementation selection. Start with executable N=1 or N=2 and draft concurrency=1, not hard-coded vendor/participant fields. Define provider-specific result/lifecycle normalization and output capture, with Gemini retained as an ordinary eligible-adapter target rather than a supervisor.
-
-**Exit:** the registry/model can represent three or more available instances without a new mode, while initial run validation still rejects selected groups above the release cap. Duplicate aliases are rejected; ignore/capability checks and solo semantics work; Plan grants no code/staging/branch permission. Provider data is not fabricated.
-
-### Step 5: sequential planning for the enabled group sizes
-
-Dispatch the roster sequentially while withholding peers' results; validate every assigned draft and the complete-roster barrier. Synthesize once, then refine with one writer across a deterministic roster order. Track current-version endorsements from all required members.
-
-**Exit:** test solo and N=2 end to end, plus model-level N=3/N>3 barrier/endorsement fixtures without claiming larger UI groups are enabled. Duplicate/failed/partial results do not fill other slots; stale acceptance does not count; text changes invalidate applicable approvals. Solo becomes plan-ready, not independently agreed. Guidance stays correlated and boundary-queued.
-
-### Step 6: human checkpoint, branch gate, and implementation group
-
-Implement independent approval/automation settings, exact-version approval, overrides, final-plan retention, and one durable transition into a validated solo or two-member implementation group. Keep branch consent separate; a missing branch choice waits explicitly. Apply confirmed creation only after planners settle and validate it before code dispatch.
-
-**Exit:** supported solo/two-member groups honor all four approval/automation combinations and branch consent, without stale/double dispatch. A future larger planning group can be mapped in tests to one/two implementation members; extras remain unscheduled and settled. Direct implementation invents no plan record and no branch is changed under active agents.
-
-### Step 7: controlled enablement of 3+ planning and concurrent drafts
-
-Enable execution for 3+ selected planning members only after the N-shaped state model, required-roster barrier, same-version endorsements, group UI, and recovery pass acceptance. Test N=3 and N>3, including a verified Gemini-capable runtime. This is separate from enabling more concurrent executions. Raise draft concurrency only after per-assignment ownership, lifecycle handling, and aggregate validation pass. Deliveries may remain serialized while distinct draft executions overlap; project/Git writers remain sequential. N-agent implementation is not enabled by either switch.
-
-**Correct Step 5's sequential validation for concurrent execution:** active owners can change their own files; frozen/unassigned paths and project content remain protected. Do not keep the "every nonassigned draft unchanged" assertion across overlapping executions.
-
-Exercise the chosen Gemini runtime's real plan-output permissions, event correlation, native approval behavior, cancellation, and activity evidence alongside the other supported CLIs. Where automatic-ready evidence is absent, keep the adapter's limitation explicit rather than changing missing evidence to clear.
-
-**Exit:** all required finalized results open the barrier once; legitimate peer draft writes do not cause false positives; canceled or late attempts cannot count for replacements; synthesis starts only after all required outputs and activity are settled. Validate one real mixed-provider task with three planners before claiming multi-agent host acceptance.
-
-### Step 8: remote publication, optional PR, and remote workers
-
-Publish/fetch exact code handoffs through a designated remote; optionally link one PR per task; handle divergence and ambiguous publication. Then add host-aware dispatch, local execution grants, adapter eligibility, environment setup, and transfer of frozen plans.
-
-**Exit:** no worker consumes an unpublished commit, no comparison of unrelated absolute index paths, and no PR requirement for transport. Multi-host planning additionally needs explicit N-draft transfer/barrier semantics; ignored files never become a remote protocol by assumption.
-
-Native iOS, optional terminal graphics output, **AI supervision**, generalized workflow construction, advisor/quorum planning policies, N-agent implementation, and parallel alternative implementations remain later choices. A third or fourth ordinary planner is explicitly in scope and is not part of that supervisor deferral. The proposed app-wide assistance track below neither replaces the controller nor changes those execution limits.
+**December 13, 2026 · Redesign agent collaboration.** Give each selected agent the original
+request on its first turn. Start with review handoffs, then bring Control into one pane per
+worktree, support Stage after planning and add independent discussion.
+
+| Priority | Next work | Success for the owner |
+| --- | --- | --- |
+| 1 | [Relay redesign, shared Control and discussion (D58–D60)](#shared-control-and-discussion) | Enter one request, compare independent answers or send work for review against the same request. Choose an eligible relay after planning. |
+| 2 | [Peer relay and restart recovery](#peer-relay-and-restart-recovery) | The next authorized peer gets the right turn once. A brief interruption preserves the work already done. |
+| 3 | [Background and Attention, W0–W4](#proposed-app-wide-assistance-and-completion-work) | Leave the browser, get a useful notice, make one decision and see the outcome on the issue. |
+| Separate migration | [Managed workspaces, I2–I7](#registered-repositories-and-task-workspaces) | Register a repository, create a task, launch its agents and finish it without enrolling unrelated sessions. |
+
+The relay redesign comes first because it defines what recovery can resume. After a restart,
+AltCLI needs to know who acts next, which request and change they review, and which decisions
+still belong to the owner.
+
+W0–W4 can proceed without changing workspace membership or granting Background new operations.
+For current behavior see [Setup](docs/SETUP.md), [Workflows](docs/WORKFLOWS.md) and the
+[decision ledger](Architecture_Decision.md).
 
 ## Shared Control and discussion
+
+**Accepted December 13, 2026 · Implementation pending.** [D58–D60](Architecture_Decision.md#shared-control-and-discussion)
+define four collaboration increments. The current console still has per-agent Implementation
+controls and a separate Plan form. Plan currently leads to Commit on a confirmed task branch.
 
 The [shared Control pane](docs/WORKFLOWS.md#shared-control-for-the-next-console)
 will offer **Discuss**, **Plan → Implement** and **Implement**. The
@@ -273,8 +39,8 @@ first assigned turn, alongside the incoming change when reviewing. Keep the
 reviewer's instructions and any relay note separate from the brief. [ADR-0014](docs/adr/ADR-0014-commit-relay-and-deprecation.md#shared-intent-on-implementation-turns)
 
 **Verify** that both relays deliver the full request on the review turn, even
-when the patch omits a requirement. Unchanged work triggers no review. Check existing-change
-reviews, snapshots and objection corrections. Preserve the Stage baseline and
+when the patch omits a requirement. Unchanged work triggers no review. Check
+existing-change reviews, snapshots and objection corrections. Preserve the Stage baseline and
 staging rules, exact Commit range and turn budget. Reject unsupported inputs
 before dispatch without truncating text or dropping attachments. Stage stays text-only.
 
@@ -295,8 +61,9 @@ and reviews of existing changes.
 
 Extend Step 6 so the user confirms the handoff up front or at the checkpoint.
 Automatic entry requires advance confirmation. Bind the first actor and handoff
-to the frozen plan and brief. Stage requires two eligible peers and the confirmed
-branch and HEAD. Commit requires a task branch. Keep plan approval, branch
+to the frozen plan and brief. Stage requires two eligible peers, an enabled host
+setting and the confirmed branch and HEAD. Commit requires a task branch and
+supports solo, Peer relay and Worker + reviewer. Keep plan approval, branch
 consent and automatic continuation independent. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope)
 
 **Verify** that both handoffs carry the approved brief and frozen plan under
@@ -308,6 +75,7 @@ another handoff.
 ### 4. Collect independent answers with Discuss
 
 Assign each selected agent the same brief under one worktree reservation.
+Track each answer against its own agent, command, source turn and brief.
 Withhold peer answers and grant no project or Git writes. Stop after the
 answers settle. Let the user select attributed answers, edit the next prompt
 and explicitly start a discussion, plan or implementation. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) · [ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)
@@ -325,136 +93,353 @@ completions, restart and unknown activity without replay. Keep code edits sequen
 
 The [open decisions](docs/OPEN-DECISIONS.md#open-choices-and-intentionally-deferred-work)
 include delivery of long briefs and frozen plans to Stage, answer format and
-retention, and provider support for concurrency. For UI changes run
-`./scripts/check.sh` and `./scripts/check.sh --e2e`. Record mock, installed-agent
-and physical-device results separately.
+retention, and provider support for concurrency. Apply the [release checks](#release-gate)
+to each increment and record mock, installed-agent and physical-device results separately.
 
-## Registered repositories and task workspaces
+## Peer relay and restart recovery
 
-Scope follows [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md) and its endorsed plan.
-The increments are dependency order, not a commit count; each records what actually ran in its commit message.
+After an owner answers an agent or the backend restarts, AltCLI should usually continue
+without another click. When a decision matters, show what happened and offer one way to
+continue the same run. Reserve **Take control** for ending it.
 
-| Increment | Source status | Exit evidence still required |
-| --- | --- | --- |
-| I0: accepted boundary | ADR-0024, D54 and amendment notes in ADR-0004/0012/0013/0014/0020/0021/0022 | Operating guides change as each behavior lands; no guide claims an unlanded behavior |
-| I1: registry and gate | Implemented locally October 1: schema 20; refusal before any write while work is unresolved, with a private backup of the old schema and read-only `npm --prefix web run upgrade:check`; repositories pending until `POST /api/v1/projects/settings` confirms base, integration branch and default agents; task workspaces recorded by verified creation and maintained by verified rename, update, removal and discard; launches record their role and workspace; backfill only from proven records | Upgrade of a settled copy of a real schema-19 store; UI for settings arrives with I6 |
-| I2: inventory and admission | Not implemented | Unrelated panes cause no Git inspection; direct API requests cannot enroll or start outside recorded workspaces; stopped and missing workspaces persist; history and recovery stay readable |
-| I3: boundary observation | Not implemented | Default-server and previous-server occupants remain visible to removal, squash, checkpoint and Finish checks; pane IDs never collide across servers |
-| I4: dedicated endpoint | Not implemented; lands only with or after I3 | Private-socket fixtures for first launch, hooks, environment, renames, restart, foreign sessions, old endpoints and quoted attach commands |
-| I5: Create & launch | Not implemented | Fault injection at each durable stage: no gap, duplicate launch, retry, rollback or loss of successful siblings |
-| I6: UI and integration selection | Not implemented | Desktop and phone flows; a non-main integration branch across creation, squash, reuse and removal |
-| I7: full gate and settled deployment | Not implemented | `./scripts/check.sh --e2e`, disposable installed-provider acceptance, documented migration and rollback |
+### When a clarification interrupts planning
 
-## Native terminals and agent launch
+A two-agent Plan can have both drafts finalized, automatic continuation enabled and the first
+planner queued for synthesis. If manual input overlaps completion, the controller can still end
+up paused with a faulted keyboard hold and no usable checkpoint. **Take control** stops the run
+and releases ownership. The owner loses the queued handoff even though the drafts survive.
 
-Scope follows [ADR-0020](docs/adr/ADR-0020-native-terminals.md) and
-[ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md). Milestone labels
-below correspond to the enhanced terminal/launch plan. The owner deferred image
-attachments on September 24 and reopened them on September 29 (M4A/M4B below); they
-do not gate the remaining terminal and launch acceptance.
+Today, `WorkflowStore.recover()` pauses owned runs, `InteractionStore.recover()` invalidates live
+checkpoints and `InputAuthority` marks outstanding keyboard periods for inspection. Automatic
+agent recovery can reopen a conversation, but it leaves the workflow paused. **Recheck and relay**
+covers a narrow Implementation completion case. **Review input and continue** needs a valid checkpoint.
 
-| Milestone | Source status | Remaining acceptance |
-| --- | --- | --- |
-| M0: transport and host | One Next/ControlPlane owner, authenticated WebSocket, PTY/tmux attachment and isolated probes implemented. | Run the native CI matrix on the supported Linux/macOS hosts. |
-| M1: observation and layout | In-place terminals and labelled snapshot fallback implemented. Terminal / Display is each connection's only typing control; exceptional badges show disconnect, replaced CLI or held/unresolved input. The status line reports the actual destination and window size. Each Implementation pane’s toolbar switches that agent between Terminal and Control. Plan retains its optional side placement and phone drawer. Parallel shows separate per-agent composers/drafts and holds selection; Focus shows one and follows a working agent. Parallel / Focus sits beside the phase switch. Pane headings select the recipient in Parallel and offer an agent picker in Focus. Agents (N), beside Run settings, opens group membership and per-agent evidence. Worktree details, Agents, Run settings, Run details and Control access share one panel. Recovery and takeover remain reachable from the checkout row. | Physical-device rendering and accessibility acceptance. |
-| M2: native input | Direct input with concurrent writers, literal keys/Unicode, touch modifiers, guarded text paste, in-page expansion, bounded resize and optional screen-reader mode implemented. Late input responses cannot affect a replacement keyboard generation; leaving the surface drops unsent queued text. Input goes only to the original pane, so tmux bindings and navigation stay with desktop clients (writers and observers never follow; a moved client or target loss closes), and control-pane drafts including the Plan brief stay editable under a keyboard hold. | Installed CLI menus/questions and physical Safari/IME. |
-| M3: holds and recovery | Durable scoped manual barriers (global fallback), original checkpoints, batch stop, disconnect and explicit human reconciliation implemented. | Supervised installed-provider completion/restoration and host restart demonstration. |
-| M4: profiles and launch | Repository-directory entry, versioned literal argv profiles, batch launch, partial-result inspection and a separate launch action after verified worktree creation implemented. | Real installed CLI startup, readiness and workflow demonstration in a disposable checkout. |
-| M4A/M4B: image attachments | M4A: terminal paste/picker, private bounded uploads and an explicit Insert of the verified reference without Enter. M4B: images on plain Send, new committed work and a Plan brief, frozen, pinned and carried to every recipient. | A probe observed native insertion and manifest reads with Claude Code 2.1.285 and Codex 0.159.0. Physical Safari/iPhone clipboard and picker, the deployed origin, and end-to-end relay/Plan runs with installed agents remain. |
-| M5: remote/mobile/security | Automated browser, ownership and private-tmux checks exist; exact observed results are in their commit messages. | Actual private HTTPS/WSS proxy, physical iPhone, network switching, two-device input and installed-host fault acceptance. |
-| M6: docs and guarded release | Maintained protocol, setup, acceptance checklist and host flags are present; setup writes both as true by the owner's September 24 decision. | Settled host rollout, upgrade/rollback and deployed acceptance. |
+**Proposed change.** Recover the original run and decide the next action from recorded facts.
+Start with Plan handoffs between agents, then apply the same rules to committed work and review.
+Record the changes to [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
+[ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) and
+[ADR-0020](docs/adr/ADR-0020-native-terminals.md) with the implementation.
 
-The September 24 follow-up adds the missing visible focus escape, optional
-screen-reader output, text-paste action and warning, expansion, resize admission limits and
-generation-safe browser input handling. Snapshot timestamps appear only with
-snapshot output. Three launched instances still do not enable three-agent
-workflow execution.
+Follow the [saved collaboration choices](#shared-control-and-discussion). After Plan,
+restore the confirmed Stage or Commit handoff. If the owner has yet to choose, wait.
+The staging contract stays intact. Automatic recovery of a Stage turn still requires
+equivalent evidence and a separate decision on manual input. Discuss ends with independent
+answers. Recovery must never turn those answers into a new request.
 
-The September 25 usability follow-up replaces per-card keyboard buttons with one shared
-Keyboard selector, turns terminal tools and connection states into icons with hover/focus/tap
-help, removes the visible focus-escape button (keeping Ctrl+Shift+Esc and its on-focus hint),
-names launched sessions `<profile>-<branch>`, adds read-only directory browsing for project
-entry, splits Settings into Console preferences and Host configuration, and adds **Finish
-branch** ([ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md#confirmed-closing-of-launched-sessions)):
-confirmed closing of app-launched sessions before the existing removal or discard. Physical
-device, installed-CLI and deployed-host acceptance of these remain separate.
+### Decide automatically whenever the evidence permits
 
-The earlier September 29 direct-input proposal removed Claim/Take keyboard and the selector. One
-backend admitted independent writers on first human input, retaining the original server-wide
-barrier. Schema 18, boot/version gates, bounded first-intent queues and exact batch stop/checked
-handoff preserved recovery. Resource and native/browser evidence accompanied the change; deployed
-restart and physical-device acceptance remain separate.
-The later September 29 follow-up supersedes its first-input entry field and queue
-with the Terminal / Display toggle and no pre-grant queue. Recovery periods may
-admit new writers while keeping their automation barrier. Current acknowledged
-browser actions can stop listed remote writers and record human inspection;
-checkpoint continuation remains a separate checked action. The
-[protocol](docs/TERMINAL-PROTOCOL.md) describes the current contract.
+| What AltCLI can establish | What the owner experiences |
+| --- | --- |
+| No input was admitted, or the host refused it before writing. All applicable writers have stopped, queues drained and no uncertainty remains. | Clear only that input hold automatically. Recheck any affected run without asking for an inspection note. |
+| An answer was delivered through the interaction bound to the current agent and turn. That same turn finished with a valid result and clear activity. | Keep the answer and result. Once all checks pass, follow the saved relay policy without a click. |
+| An agent is still working, a Stop hook is exiting, input is draining or a required observation is pending. | Show what is pending and who goes next. Recheck on fresh evidence. Keep unrelated worktrees moving. |
+| The next turn is authorized and demonstrably unsent, with the original participants, checkout and results verified. | Dispatch it once, even after a backend restart. A terminal result with no remaining decision closes normally. |
+| The owner selected manual continuation, paused the run, reached the turn limit, or owes a Plan, relay, branch or objection decision. | Restore that exact choice or wait. Preserve the original pause reason. Never turn a restart into consent. |
+| Free-form typing may have changed the task, or continuing would stop a live keyboard. All other checks can be satisfied. | Offer one targeted confirmation showing the affected writers, consequences and proposed recipient. Preserve the run. |
+| Delivery may already have happened, an input write has an unknown outcome, a participant changed, artifacts conflict or a writer cannot be accounted for. | Retain ownership. Explain the specific uncertainty and offer inspection or a safe recheck. Never resend the command or silently replace the participant. |
 
-**Worktree-scoped manual input (implemented locally October 1, 2026).** The
-[ADR-0020 amendment](docs/adr/ADR-0020-native-terminals.md#october-1-amendment-worktree-scoped-manual-input)
-(D55) scopes periods, holds and gates to the target agent's worktree and sends workspace input
-only to its pane. Schema 21 preserves every pre-change period as global. Local regression coverage
-includes the behaviors below; installed-provider, deployed-host and physical-device acceptance remain open:
+**Example confirmation**
 
-- Input to one worktree's agent while another worktree's run completes: that run continues
-  automatically; runs in the typed worktree hold as today.
-- Writers in two worktrees form two periods; reconciling one leaves the other held.
-- A target without a verified worktree holds all worktrees; reconciling either a server-wide or
-  worktree-scoped period preserves the other's holds.
-- A prefix key, command-prompt binding or client switch from a browser writer never reaches another
-  session; a display client moved by tmux closes its writer without replay.
-- Keys, IME, emoji, mouse reports, text paste and image Insert behave as before with no stray escape
-  bytes, bracketed-paste markers only where the program enabled them, and leaving copy mode still works.
-- Squash, update, rebase, reset, rename, removal, discard, launch and Finish branch wait only on the
-  scopes they act on; a squash waits on both checkouts.
-- An unreconciled pre-change period stays server-wide across the upgrade until reconciled, and a
-  writer in any worktree joins it instead of starting an overlapping period.
-- Overlapping runs, multiple clients, disconnect and restart per scope.
+> **Continue planning with Claude?** Both drafts are saved. Manual input was recorded in this
+> checkout. Continuing will stop the listed keyboards, verify the drafts and send Claude the
+> synthesis assignment. No implementation will start from this confirmation.
+>
+> **Continue with Claude** · **Keep paused** · **Inspect details**
 
-Local validation used the workflow, Vitest, type-check and build components of
-`./scripts/check.sh --e2e`, Playwright's mock desktop/phone viewports, and
-`npm --prefix web run test:native` against disposable tmux sockets and Git repositories.
-The handoff commit records exact results and component reruns. The build retains its existing
-dynamic-filesystem tracing warnings. Activation requires a settled backend restart;
-installed-provider and physical-device demonstrations remain pending.
+Show one confirmation dialog in the active Console and keep the decision in Attention for
+someone returning on a phone. Name the worktree, affected keyboards, last verified result and
+next action. Offer **Take control** separately and say that it ends the run. Bind confirmation
+to the displayed revisions. If new input arrives, stop the handoff and show what changed.
+Dismissing the prompt keeps the run paused. One inspection should cover both the keyboard
+hold and the queued handoff.
 
-Use [TESTING](docs/TESTING.md#terminal-and-launch-release-checklist) for the
-remaining demonstrations; commit messages record the commands that
-actually ran. Setup writes `ALTCLI_ENABLE_TERMINAL` and `ALTCLI_ENABLE_AGENT_LAUNCH`
-as true; set them false on a deployment you have not accepted. Adopt backend changes only when no delivery is active;
-disabling either flag preserves unresolved ownership. Larger-group and
-remote-worker scope remains as described in Steps 7–8.
+### Delivery sequence
+
+1. **Keep the reason and the next step.** Persist the actual cause of each hold separately from
+   pause intent and turn completion. A later result must not overwrite an earlier blocker with a
+   generic reconciliation message. Retain the original checkpoint evidence, authorized next
+   action, command and input revisions, frozen group and policy, turn budget and result identity.
+   Preserve the shared brief and each assignment's role and review target. Never infer the
+   recipient from terminal focus.
+   Track keyboard acquisition, admitted input, confirmed writes, pre-write refusals and uncertain
+   writes separately. Store sequence numbers and counts without recording keystrokes. A byte
+   count alone cannot identify a reply or prove that a prompt was submitted.
+2. **Handle input without losing the handoff.** Keep concurrent writers and per-index holds,
+   with the global fallback for unknown scope. Prefer an answer bound to the agent's current
+   question. Check all overlapping writers, their generations and final admitted sequences.
+   Wait for active input to drain. Stop another client's live writer only with explicit consent.
+   If synthesis is due and the ordinary checkpoint is missing, verify every required draft
+   against its captured identity, hash, exact completion and original baseline. Never
+   create a fresh checkpoint that erases intervening changes. Where the only open question is
+   the owner's intent after typing, the confirmation above authorizes just that next step.
+   Missing or conflicting execution evidence still requires inspection.
+3. **Recover automatically on startup.** Have the server inspect every durable owner before
+   dispatch, including those beyond recent history. Revalidate each worktree independently
+   so one blocked run cannot stall the others. Restore waiting decisions, distinguish
+   never-claimed turns from possibly sent turns, and observe a surviving worker in place.
+   For a delivered turn, wait for its own correlated completion. For a validated result,
+   recheck its saved successor. An in-progress dispatch at shutdown requires a delivery
+   receipt or inspection. Never recreate the assignment from its prompt or transcript.
+   Invalidate old browser writer grants and refresh live evidence.
+   Settle unused keyboard periods automatically when the durable record proves no input
+   was admitted and no writer or pending send survives. Cover idle checkouts with no active run
+   as well as those with a queued handoff. A disconnect, elapsed time or restart alone proves nothing.
+   Reopening a saved conversation under [ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md)
+   gives it a new instance. It cannot inherit a frozen execution. Preserve stopped intent and
+   keep setup, launch and Background effects under their own recovery rules.
+4. **Use one server decision for startup, live events and confirmation.** In `ControlPlane`,
+   recheck the exact workspace/index, branch, HEAD, worktree fingerprint, agent registration,
+   tmux and CLI generation, prompt echo, command/session/source-turn IDs and provider-specific
+   background evidence. Verify Plan roster, epoch, brief, revisions and hashes or the committed
+   publication and journal as applicable. Before entering Implementation, recheck the first actor
+   and confirmed handoff against the exact plan, brief and checkout. Keep plan approval, relay
+   choice and branch consent independent. Never infer a missing choice from the checkout's default.
+   A restored display status, a file on disk or a model's judgment cannot advance a run.
+   Recheck on relevant events and use bounded read-only checks for transient waits. Surface a
+   persistent blocker in Attention without polling the provider continuously. An unchanged
+   wait should never produce repeated prompts, notices or model jobs.
+5. **Advance once.** In one `WorkflowStore` transaction compare the original owner, command,
+   policy, budget, input, checkpoint and activity revisions. Record the decision and its evidence,
+   consume the result once and create at most one successor, or reuse an already planned one.
+   Recheck at the normal dispatcher claim. Ignore duplicate or stale events. A competing writer
+   or changed revision invalidates the attempt. Never replay an uncertain delivery, bypass approval,
+   or schedule from a browser effect. Background may explain the decision. Recovery works
+   with Background disabled and every browser closed.
+
+### Recovery acceptance
+
+- Reproduce the two-draft case with a clarification during the last turn. Verify **one synthesis,
+  zero repeated drafts**, unchanged hashes and one budget charge. A verified reply needs no
+  prompt. Ambiguous manual intent needs one confirmation. Changed evidence cancels it.
+- Restart before claim, during delivery, while a worker runs, after completion, after saving a
+  successor and at a human checkpoint. Repeat the restart. Each safe automatic case proceeds
+  without manual reconciliation. Every ambiguous send has zero repeat deliveries. Include an
+  idle checkout with a stale keyboard grant and a waiting run with no pending delivery.
+- Exercise an unused keyboard, refused input, partial paste, multiple writers, disconnect,
+  unknown scope, a different worktree, overlapping groups, a moved pane, replaced CLI,
+  changed HEAD, new background process, missing lifecycle fields and explicit Pause.
+  Confirm no cross-worktree release or silent takeover.
+- Race duplicate and out-of-order hooks, concurrent confirmations, a late native turn, history
+  truncation and restart. Verify the same run ID, endorsements, policy and remaining budget.
+  Check Plan, committed peer relay, fixed roles and the existing Stage relay restrictions.
+  Test a restart while the owner is choosing a relay and after the choice is recorded.
+  Neither case may substitute another relay or start implementation twice.
+  Count automatic continuations, prompts and takeovers by reason so needless prompts are visible.
 
 ## Proposed app-wide assistance and completion work
 
-Helper provides the A1 app-wide reads. The October 2 decisions added the Attention
-inbox, opt-in Claude investigations, owner-confirmed or delegated actions, and their
-Log. The table tracks what has shipped locally and what still needs exit evidence.
-[Background assistant](docs/BACKGROUND-ASSISTANT.md) · [Design source](docs/SOURCES.md#september-30-next-step-design-source)
-Existing Steps 1–8 and terminal M0–M6 keep their identities and acceptance gates.
+The current [Helper](docs/GLOBAL-AI.md) provides owner-operated reads. [Background](docs/BACKGROUND-ASSISTANT.md)
+can investigate eligible Attention items and propose actions under separate app, host-command and
+risk permissions. Keep the owner's standing permissions and exact one-use grants. Deterministic
+Attention, recovery and notices must work even when no model is available.
 
-| Track | Increment and source status | Remaining exit evidence |
-| --- | --- | --- |
-| B0: baseline reliability | Fixture Git identity/isolation landed in `435c231`; per-instance native PID files in `d104e5a`. WebSocket KB generation/diagnostics and tmux paste compatibility are also present. Background stabilization adds deferred startup holds, known pre-launch failures, idle poll gating and evidence-based app outcomes | Retain production checks and record exact local/native/probe outcomes in the handoff. Archived CI failure attribution and an exact published green run remain separate evidence; no historical run is declared repaired from local checks alone |
-| B1: startup access | Scoped browser input to an exact launch before supported-agent discovery | Original launch identity and reservation retained; unrelated automation blocked; login/trust/startup remain truthful, with no fake readiness or duplicate launch |
-| B2: independent completion | Image drop, validation decision and used-reference management; optional environment profiles and Create & launch; later app-wide image scope | Each delivered item has explicit consent/scope and failure behavior; active/uncertain images are not evicted, secrets stay out of argv, partial operation successes remain; undelivered items stay visibly deferred |
-| A1: Global AI reads | Implemented: separate user-operated Codex or Claude Code instance with build-packed documentation, capabilities and host-wide read tools ([guide](docs/GLOBAL-AI.md)) | Installed-provider evidence for grounded answers, host-wide state, startup/login/quota and recovery; physical-device acceptance remains separate |
-| A2: background reads | Separate opt-in instance with bounded, identified event jobs. Implemented locally: read principals with a job scope, output schemas on every read tool, and the strict assessment validator. Implemented locally: the recorded Background instance, runner, enablement, admission limits and lifecycle controls. The Claude Code 2.1.288 probe passed with synthetic evidence (Plan P4) | Useful triggers deduplicate; no jobs per unchanged poll; status, pause and exact restart recovery work without interrupting Global AI |
-| A3: notifications | Deterministic in-app delivery, optionally enriched by model judgment. Implemented locally: durable attention items for blocked runs, Plan checkpoints and uncertain launches, the heading count, the Attention list and per-revision Mark seen. Current AI explanations are implemented; toasts, OS push and external destinations are not | Important baseline alerts work without AI; duplicates and uncertain delivery use receipts; external destinations require separate configuration |
-| A4: delegated effects | Implemented locally under the owner’s October 2 clarification: ask-first app/host actions, explicit standing permissions including separate risk delegation, exact consent, receipts and SQLite Log (schema 24). Synthetic installed-Claude action probe passed | Current authority admits one eligible effect; stale/revoked/uncertain cases stay unresolved; readiness and risk decisions need their own explicit permission; no fabricated human inspection, self-enabling policy or manual-barrier bypass |
-| R: rollout | Installed-host/provider and physical-device acceptance, joining existing M5/M6 | Record actual versions, auth/model/tool modes, private HTTPS/WSS, iPhone/IME and recovery demonstrations; enable deliberately, and disabling assistance preserves deterministic recovery and workspace agents |
+The five increments below carry forward the December 12 choices. Land them in order.
+Update [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md),
+[ADR-0023](docs/adr/ADR-0023-app-tools-and-delegated-authority.md) and the relevant guides with
+each behavior. The numeric limits explicitly marked proposed still need validation.
 
-A1 acceptance can proceed alongside B0; cosmetic work and image drop need not
-gate it. A1's installed-provider, startup, login and quota exit evidence is not yet
-recorded. Its app-instance startup path does not complete B1's separate project-launch
-work. A4 release requires
-trustworthy authority/recovery tests and verified provider integration. Neither
-native iOS, terminal graphics, a new model account nor generalized N-agent
-implementation is a prerequisite. No AI replaces the deterministic controller.
+### W0 · Qualify a Claude Code release locally
 
-Architecture is proposed in [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md)
-and [ADR-0023](docs/adr/ADR-0023-app-tools-and-delegated-authority.md).
-[Open choices](docs/OPEN-DECISIONS.md#proposed-app-wide-assistance-and-completion-choices)
-retain unresolved mechanisms; [planned checks](docs/TESTING.md#proposed-app-wide-assistance-and-completion-checks)
-are requirements, not executed results.
+The current Background adapter accepts only releases listed in `web/scripts/background-native.mjs`.
+An upgrade can leave a working CLI ineligible. Offer **Qualify this release for Background** in
+CLI installations and from the version diagnostic. Keep the built-in list and let an owner
+qualify an additional exact executable on this host.
+
+- Preview the canonical path, version, SHA-256 and two synthetic probes. Explain that they
+  consume the configured login's provider allowance.
+  Require owner confirmation. Run `web/scripts/background-native-probe.ts` and
+  `web/scripts/background-action-probe.ts` in sequence against that absolute executable in a
+  private temporary environment. Preserve manual probe defaults, bounded output and deadlines.
+  Verify scoped reads, structured evidence and an action that waits for confirmation and runs once.
+- Serialize probes against one another and upgrades of that executable. Recheck identity before
+  recording both successes. Store probe results, model when known and time in SQLite. Show the
+  source of qualification. A failure or timeout records an attempt only. Never retry automatically.
+  Keep qualification and revocation owner-only, outside Background and Helper authority.
+- Test a listed release, an unknown release, a passing fixture, a changed byte, a moved executable,
+  deletion of local approval and a concurrent upgrade. A local record requires matching path,
+  bytes and version on future validation. Avoid executable probes on idle polls. Keep a failed
+  attempt visible in CLI installations. Record real-provider acceptance separately.
+
+### W1 · Give Background one status item
+
+Derive one `background:status` Attention item from stored settings, attempts, actions and admission
+records. Show repeated-failure pause, invalid startup, inspection required, uncertain actions and
+an exhausted hourly start allowance. Link to the exact recovery surface.
+
+- Raise the limit alert only when the rolling cap of ten starts per hour is the sole blocker for
+  an eligible issue. Clear it when capacity returns or the queue empties. The 30-second spacing,
+  deferred startup, deliberate Pause and Disable alone stay quiet.
+- Fingerprint typed reasons and relevant IDs. Mark changes in the originating transaction and
+  repair on the regular sweep, including time-based resolution. Test advancing the clock, repeated
+  sweeps, three failures, Resume and inspection. No duplicate alerts or self-investigation.
+
+### W2 · Review and follow actions on the issue
+
+Show recorded facts first, then the current explanation, proposals, expiry, decisions and results.
+Join the newest four actions per open item by item ID, revision and source version in the Background
+view. Include settled actions and keep outstanding approvals and inspections reachable through
+**Open in Log**, even after the issue resolves. Refresh action state independently so a proposal
+cannot invalidate its parent or start another investigation.
+
+Reuse the same action card and exact preview, **Approve and run**, **Deny action** and **Record
+inspection** controls in Attention and Log. Link to the task. Revalidate the digest, item, policy,
+authority and expiry on the server. Show `accepted` as a request receipt. Show an operation outcome
+only from its own authoritative record. Preserve known pre-effect refusals and audited read results.
+A consumed grant and an HTTP error alone cannot establish that a write had no effect.
+
+Add an owner-only **Proposal expiry** preference with a 30-minute default. The proposed range is
+5 minutes to 24 hours. Keep it separate from enablement and permission revisions. Change only
+future proposals, report the value through `get_action_permissions` and show the actual expiry.
+Test stale tabs, a source changing and changing back, simultaneous approvals, revoked permission,
+pagination, lost replies, restart and one execution across both views.
+
+### W3 · Surface uncertain setup work
+
+Create one item per operation for uncertain worktree creation, integration, update, rename,
+removal or discard, and for Finish in `attention`, `uncertain` or `git_uncertain`. Open the
+matching Projects recovery control by project and operation ID. An applying operation alone
+creates no alert. Test each transition and its restart behavior. Unreadable records stay open
+and stale. Opening an item performs no action.
+
+Keep setup, Background status and CLI upgrade items outside automatic investigation. For W1
+and W3 update Attention sources, destinations, the Console, Helper's enforced output schemas
+and OpenAPI together. Verify Helper can read the new items and Background never claims them.
+
+### W4 · Send one ntfy-compatible notice
+
+Offer one opt-in HTTPS destination with server, topic, optional access token, Console origin
+and **Send test notice**. Keep details off by default. Store the token as a host secret. Exclude
+it from API responses, logs, outbox records and the knowledge base.
+
+- Enqueue in the same transaction as a new open item, a material change to its primary reason
+  or title, or a proposal waiting for the owner. Deduplicate by item ID and revision or pending
+  action ID. No notice on resolution, repeated observation or explanation changes alone.
+- Publish bounded JSON from the host to the confirmed destination. Send a minimal deterministic
+  title, a link to `?attention=<itemId>` and applicable expiry. Exclude model text and credentials.
+  Include project details only by opt-in. Verify the issue is still current. Never redirect an old
+  notice to a newly configured destination. A link focuses the exact item or its resolution
+  after sign-in and never marks it seen, approves or resumes work.
+- Persist a claim before sending. Record success with the message ID, a known failure for
+  pre-send errors or a 4xx rejection, and uncertainty for 5xx, timeout or disconnect after a
+  possible send. Treat an interrupted claim as uncertain on restart. **No automatic retries**,
+  including known failures. Show recent outcomes in Settings.
+  A proposed cap of 20 notices per hour coalesces overflow into one later summary.
+- Use a local fake receiver to test one request per key, recurrence, a changed destination,
+  non-ASCII text, rate limiting, redaction, rejection, timeout, disconnect, server error and
+  restart. Test phone navigation to open and resolved items with AI disabled.
+
+**End-to-end exit.** In a disposable task, follow a real blocker through assessment, pending
+proposal, phone notice, one approval and a verified outcome in Attention and Log. Repeat with
+saved permission, refusal and uncertainty. Defer the operation catalog (W5), audit export (W6),
+assessment replay corpus, additional channels and providers. A later operation catalog can
+start with ordinary profile launches, linking the action ID to the original request and preview
+digest at reservation so a receipt can be followed through to its outcome.
+
+## Registered repositories and task workspaces
+
+[ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md) defines the target.
+I0 and I1 established the decision, registry, pre-registry upgrade gate, repository settings,
+verified workspace lifetimes and launch links. Today Projects still discovers checkouts and
+supports explicit external-agent adoption. I2–I7 form a separate migration, in this order.
+
+### I2 · Use recorded membership everywhere
+
+1. **Protect existing stores.** The original full settlement check covers pre-schema-20 upgrades.
+   Add a distinct transition for enforcement on newer stores, including schema 27. Share the
+   read-only preflight with `npm --prefix web run upgrade:check`. List unresolved owners,
+   deliveries, input, setup, Finish, launch, replacement, CLI upgrade, Helper and Background
+   operations before changing anything. Keep refused stores intact for the previous version.
+   Back up settled stores privately. Preserve history, stopped intent and unresolved records.
+   Never use automatic recovery to clear an upgrade blocker.
+2. **Separate membership from condition.** Build normal inventory from confirmed repositories,
+   recorded workspaces, logical agents and launch generations. Verify canonical common Git
+   directory, workspace creation ID, root, Git directory, index and expected task branch.
+   A recreated path is a new lifetime. Show empty, missing, mismatched and pending workspaces.
+   Keep retired history readable. Avoid Git inspection of unrelated pane directories.
+3. **Resolve external-agent compatibility explicitly.** An adopted CLI can already have a launch
+   row and workspace ID. Check its provenance through replacements. The proposed migration
+   follows ADR-0024's app-launch rule for task membership. Preserve prior records, conversation
+   history, inspection and release without closing foreign sessions. Explain lost eligibility
+   and the new launch path in the preview. Reconcile December's ADR-0021 adoption and relaunch
+   rules with ADR-0024 before cutover. Keep directory terminals separate from task membership.
+4. **Enforce at the service boundary.** Use one current check across groups, Send, Discuss, Plan,
+   Implementation, committed review, Stage relay, launches, recovery, edits, terminal access,
+   image insertion and lifecycle events. Cover compatibility routes, direct API requests,
+   Helper reads and delegated app requests. Revalidate live identity at claim and delivery.
+   Retain exact-owner recovery access. Under this target the base is for inspection and new task
+   setup. In-place branch creation leaves the normal flow. Two recorded peers can still choose
+   Stage relay on a task branch with its existing branch and HEAD checks.
+5. **Include registration with enforcement.** Expose `POST /api/v1/projects/settings` in Projects
+   for pending and new repositories. Confirm the base, selected local integration branch and
+   default profiles with a revision check. Preserve separate Create and Launch until I5. Never
+   fall back silently to another branch or promote an ambiguous workspace. This moves the
+   registration surface forward from ADR-0024's I6 so that enforcement never strands a pending
+   repository. Amend the ADR's increment table when I2 lands.
+
+Test same-origin clones, independent linked indexes, conflicting groups, path reuse, revoked
+or replaced agents and simultaneous clients. Prove that a foreign pane cannot join through a
+direct request or become a participant after restart. Keep history and inspection available.
+
+### I3 through I7
+
+| Order | Deliverable and exit check |
+| --- | --- |
+| I3 · Outside writers | Inspect the app, user-default and affected previous tmux endpoints at removal, discard, squash, checkpoint and Finish boundaries. Distinguish absent from unreadable. Test identical pane numbers on separate servers, extra windows and subdirectory occupants. Keep the existing warned confirmation for Update, Rebase, Reset and Rename. |
+| I4 · Dedicated endpoint | After I3, persist `<data directory>/tmux.sock` or a validated absolute override. Gate endpoint changes on settlement. Use one resolver for transport, launch, hooks, terminals, cleanup, recovery, Helper and Background. Test private parents, safe startup environment, first launch, quoted attach, rename, old sockets, restart and no fallback. |
+| I5 · Create & launch | One confirmed preview binds repository revision, exact ref and commit, path, branch, profiles, arguments, executables and names. Verify creation before launching. Transfer ownership without a gap and record each outcome. Zero agents means Create only. Inject crashes and duplicates at every step. Preserve successful siblings without retry or rollback. |
+| I6 · Finish the owner flow | Use the selected integration branch throughout creation, squash, reuse, Finish and removal. Test a base on a topic branch, `release` checked out elsewhere and an unrelated `main`. A moved or missing ref requires a fresh preview. Verify registration through history on desktop and phone. |
+| I7 · Deploy | Demonstrate the full lifecycle with installed agents, migration of a settled copy, refusal of a blocked copy, restart and restoration of a compatible private backup and binary. |
+
+## Migration and implementation sequence
+
+The collaboration sequence preserves [D27 and D28](Architecture_Decision.md). Commit relay precedes
+Plan, and sequential planning precedes concurrent drafting. [Workflows](docs/WORKFLOWS.md) owns
+the current contracts. The [historical roadmap](docs/history/2026-09-16-pre-hardening/ROADMAP.md)
+preserves the earlier console milestones.
+
+| Steps | Current position and remaining work |
+| --- | --- |
+| 1–2 · Local commit relay and fixed roles | Solo, peer and worker/reviewer flows are implemented locally. Retain journal validation, explicit review ranges and the existing Stage relay skill. Commit relay is the task-branch default. Stage relay is optional there and the default on `main` or the recorded default today. |
+| 3 · Policy and recovery | Settled policy changes exist. [Peer relay and restart recovery](#peer-relay-and-restart-recovery) follows the [collaboration redesign](#shared-control-and-discussion). Preserve exact participants, deliberate pauses and takeover semantics. |
+| 4–6 · Assignments, Plan and approval | One or two members draft sequentially. Solo produces a recommendation. With two planners, withhold drafts until both settle, synthesize once and require endorsement of the same revision. Keep one frozen transition, currently into Commit. [D60](#3-allow-stage-after-planning) adds explicit relay choice alongside independent plan approval and branch consent. Native plan mode, queued guidance and membership changes remain open. |
+| 7 · Larger groups and concurrency | Later, validate larger rosters, adapter evidence, permissions, replacement and recovery before enabling three or more planners. Concurrent drafts need independent output ownership and protection of finalized artifacts. Keep implementation limited to one or two members. |
+| 8 · Remote work | Later, require exact published commits, divergence handling, host-specific grants and frozen plan transfer. Remote workers and optional PRs remain deferred. |
+
+## Native terminals and agent launch
+
+The local implementation includes concurrent keyboard input scoped to a worktree, pane-directed delivery,
+image attachments, profile launches, agent recovery, explicit adoptions, CLI defaults and
+confirmed upgrades and relaunch. Keep [terminal behavior](docs/TERMINAL-PROTOCOL.md) and
+[installed-host acceptance](docs/TESTING.md#terminal-and-launch-release-checklist) distinct.
+
+| Track | Remaining work |
+| --- | --- |
+| M0–M3 · Transport, display, input and recovery | Verify Linux and macOS native transport, desktop and phone writers, keyboard and paste isolation, accessibility, disconnect and the recovery cases above. |
+| M4, M4A and M4B · Launch and images | Exercise installed CLI login, trust, readiness, exact conversation recovery, image insertion and end-to-end Plan/relay attachments in a disposable checkout. |
+| M5–M6 · Remote access and release | Verify private HTTPS/WSS, physical Safari input and IME, suspension, network changes, simultaneous desktop access, host restart and rollback. |
+| B0–B2 · Reliability and launch follow-ups | Keep B0 fixes under regression tests. B1 proposes access to the exact reserved startup pane while preserving its holds. B2 retains image drop and reference management, optional environment profiles and broader image scope. Create & launch belongs to I5. |
+| A1–A4 · Assistance | A1 Helper reads, A2 bounded investigations, A3 in-app Attention and A4 authorized effects exist locally. W0–W4 extend these. Verify actual provider capabilities and decision quality separately. |
+
+Linked-task directory move under [ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md)
+remains unimplemented. Native iOS, a third supervisor and generalized multi-agent implementation
+remain deferred.
+
+## Release gate
+
+Use [Testing](docs/TESTING.md) for detailed scenarios. The October Git fixture, WebSocket
+knowledge-base preparation, tmux byte handling, deferred Background startup, idle polling and
+grant-based receipt fixes are present in source. Keep them covered on fresh checkouts. Historical
+CI counts cannot establish the status of a new revision.
+
+- Keep `web/src/contracts/`, `shared/openapi.yaml`, mock fixtures and the applicable ADRs and
+  guides synchronized as each change lands. Update [open decisions](docs/OPEN-DECISIONS.md)
+  when choices are settled. Run the relevant web checks with `npm --prefix web run` and
+  `test:workflow`, `test:global-ai` or `typecheck`. Exercise affected desktop and phone views.
+- Run `./scripts/check.sh` and `./scripts/check.sh --e2e` for UI changes. On Linux and macOS
+  run `npm --prefix web run test:native`, `npm --prefix web run probe:terminal:ws`,
+  `npm --prefix web run build` and `node web/scripts/terminal-websocket-probe.mjs --production`
+  in order. Check typed bytes, mouse reports, synchronized panes and bracketed paste.
+- **R · Host rollout.** Record the exact revision, OS, tmux, CLI, model and hook versions,
+  checks run and omissions. Separate mocks, disposable native fixtures, installed-provider
+  runs and physical-device results. Verify backups and installer recovery. Restart the development
+  backend only when deliveries have settled. Keep limitations visible in the setup and security guides.
