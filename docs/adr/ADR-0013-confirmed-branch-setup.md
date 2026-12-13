@@ -582,7 +582,7 @@ the accepted Move design retains its occupancy checks.
 
 ### Branch consent and Plan approval are separate gates
 
-Plan may run on a clean named branch or clean detached baseline because its turns make no Git changes. A new-branch choice can be collected beforehand and applied after the planning actions settle. If the user has already explicitly chosen to stay on main, no extra automatic branch operation is needed. The final transition verifies that this choice still matches the workspace.
+Plan may run on a clean named branch or clean detached baseline because its turns make no Git changes. A new-branch choice can be collected beforehand and applied after the planning actions settle. The current Commit transition requires a task branch. Under the [December 13 Plan decision](ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) an eligible Stage transition will bind the existing branch and HEAD without branch setup. This grants no permission to commit on an integration branch.
 
 ```text
 Plan result ready or direct Implementation requested

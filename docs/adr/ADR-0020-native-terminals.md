@@ -1,5 +1,11 @@
 # ADR-0020: Native terminal transport and shared keyboard authority
 
+> **December 13, 2026 · Accepted design (D58).** [One worktree Control pane](ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree)
+> will replace the per-pane composers and separate Plan controls below. Watching
+> another terminal, including automatic Focus changes, keeps the same task draft,
+> recipients and first actor. Native keyboards remain bound to their own panes.
+> Keep the existing manual-input barriers and prompt replacement confirmations.
+
 > October 1, 2026: [ADR-0024](ADR-0024-registered-repositories-and-managed-workspaces.md) moves app terminals to a dedicated tmux endpoint and adds a copyable attach command, in later increments; concurrent writers and the manual barrier are unchanged, and navigating never enrolls a destination.
 
 > October 1, 2026 amendment, **implemented locally**: manual-input periods, holds and gates become scoped to the target agent's worktree, and workspace writers send input only to their own pane ([below](#october-1-amendment-worktree-scoped-manual-input), D55). The [protocol](../TERMINAL-PROTOCOL.md) describes the current runtime; earlier global-barrier and navigation text below is superseded.

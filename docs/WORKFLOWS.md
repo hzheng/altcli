@@ -5,6 +5,7 @@ The workflows below cover the current local console and the accepted design for
 later increments. Today Plan and Implementation use one or two agents in the
 same checkout. Larger planning rosters, parallel drafts, native CLI plan-mode
 permissions and remote publication remain roadmap work. [Implementation sequence](../ROADMAP.md#migration-and-implementation-sequence)
+The [next console design](#shared-control-for-the-next-console) is recorded separately from today's controls.
 
 ## Executive decision
 
@@ -61,6 +62,56 @@ The current implementation stores Plan drafts and the handoff journal in AltCLI�
 data directory. A tracked relay log is optional. Stage relay retains the original
 staging rules. The decision history and the implemented handoff contracts are
 documented separately. [Design history](DESIGN-MIGRATION.md) · [Handoff skills](SKILLS.md)
+
+## Shared Control for the next console
+
+**Accepted December 13, 2026 · Not yet available.** Today each Implementation
+pane has its own Control tab and Plan has a separate composer. The next console
+will put one Control pane alongside the worktree's terminals. The user enters
+the request once. All checked agents share it by default, even when only one
+acts first.
+
+| | Discuss | Plan → Implement | Implement |
+| --- | --- | --- | --- |
+| First turn | Each agent answers independently | Each agent writes a separate draft outside the checkout | One agent starts work |
+| Can first turns overlap? | Yes, when supported | Yes, when supported | No |
+| What follows? | Read the answers and decide what to keep | Refine one plan, reach agreement and apply the approval setting | Review incoming changes against the request |
+| When can project edits begin? | Never | After the authorized transition | On the first work turn |
+| First implementer and eligible relay | Hidden | Under **After planning** | Shown for this run |
+| Example primary action | **Ask both** | **Start planning** | **Start with Codex** |
+
+Show only relevant controls. Two peers can choose who implements first and
+select **Stage** or **Commit** where eligible. **Worker + reviewer** fixes
+the first actor and uses Commit. Solo shows one agent without peer controls.
+For **Plan → Implement**, make the handoff explicit before coding and show
+**Require my approval before implementation** separately.
+
+Keep collaboration policy, automatic continuation and the turn limit in
+**Run settings**. Keep standalone **Send**, snapshots and **Review existing
+changes** available as secondary actions with explicit targets.
+
+For example, a two-peer task on a task branch could look like this.
+
+```text
+Control     [✓] Codex   [✓] Claude                       Run settings
+            Discuss       Plan → Implement       [Implement]
+
+Request     [Keep unsent drafts when switching worktrees.           ]
+First agent [Codex ▾]              Relay [Commit ▾]
+
+Codex works first. If Codex commits changes, Claude reviews them
+against your request.
+                                                 [Start with Codex]
+```
+
+The summary names who acts now, who acts later and what they receive.
+Inspecting a terminal never changes that choice. Changes to the request,
+recipients or action require a fresh readiness check.
+
+After **Discuss**, the user can continue discussing, plan or implement.
+They select answers to carry over, review the editable prompt with those
+answers attributed to their authors, then start the new request. Selecting
+an answer sends nothing. [Decision and implementation outline](../Architecture_Decision.md#shared-control-and-discussion)
 
 ## Separate workspaces, groups, phases, policies, and handoffs
 

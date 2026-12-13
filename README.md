@@ -5,6 +5,36 @@ Choose a Git worktree, watch or type into its terminals, and send an instruction
 agent or ask two agents to review each other's work. A controller on the host coordinates
 each handoff and keeps the run going when you close the browser.
 
+## Collaboration and review
+
+The [shared Control pane](docs/WORKFLOWS.md#shared-control-for-the-next-console)
+is coming soon. You’ll write one request for the selected agents in a worktree
+and choose how they work together. Each agent gets your request on its first
+turn. A reviewer sees it alongside the change, so it can spot missing
+requirements as well as bugs.
+
+| | Discuss | Plan → Implement | Implement |
+| --- | --- | --- | --- |
+| Best for | Comparing ideas | Agreeing on an approach before coding | A well-defined task |
+| Who starts? | Each agent answers independently | Each agent drafts a plan outside the checkout | One agent starts work |
+| Can agents start together? | Yes, when supported | Yes, for independent drafts when supported | No, agents take turns |
+| What follows? | You choose which answers to reuse and preview the next prompt | Agents review and refine one shared plan | The next agent reviews the changes against your request |
+| When can project files change? | Never | After agents agree on the plan and you approve it if required | On the first work turn |
+
+### Who edits and who reviews?
+
+With **Peer relay**, you choose who starts. Both agents take turns reviewing
+and improving the work. With **Worker + reviewer**, one agent edits the project
+and the other reports findings for the worker to address.
+
+With two agents, you’ll confirm the relay before coding. The shared Control
+pane will let eligible peers choose **Stage** or **Commit** after planning.
+
+| Relay | What the reviewer checks | How work moves forward |
+| --- | --- | --- |
+| **Stage** · Two peers | Uncommitted changes in the shared checkout | The reviewer stages accepted work and leaves their own improvements unstaged for the next review. You make the final commit. |
+| **Commit** · Peers or worker + reviewer | A specific commit or range on a task branch | Each turn that changes project files produces a new commit for review. |
+
 ## Start
 
 Use Node 24, Git 2.40 or newer, and tmux on the host where you run the coding CLIs.
@@ -54,17 +84,18 @@ so you can watch one agent while preparing a request for another.
 
 **Stage relay** is the default on `main` and the locally recorded default branch.
 On a task branch, two peers can switch from **Commit relay** to **Stage relay** for
-one run. The Stage reviewer stages accepted incoming work and leaves their own edits
-unstaged for the next review. You make the final commit. A change to the bound branch
-or HEAD pauses the run. **Run settings** controls automatic continuation and the turn
+one run. Changing the branch or HEAD pauses a Stage run.
+**Run settings** controls automatic continuation and the turn
 limit. [Stage relay](docs/SETUP.md#stage-relay) · [Committed work and review](docs/SETUP.md#2--implementation)
 
 To **plan first**, select **Plan** in a clean checkout. Enter the shared brief,
 check **Ready for planning** and choose **Start Plan**. One or two agents draft
 sequentially, then refine a shared plan stored outside the checkout. By default,
-you approve the final version before Implementation. Branch consent is a separate
-choice. A Plan brief, standalone instruction or new committed-work instruction
-can include PNG or JPEG attachments. [Planning workflow](docs/SETUP.md#1--plan)
+you approve the final version before Implementation. The current console uses
+**Commit** on a task branch after planning. Solo runs have no review handoff.
+Branch consent is separate. A Plan brief, standalone instruction or new
+committed-work instruction can include PNG or JPEG attachments.
+[Planning workflow](docs/SETUP.md#1--plan)
 
 ## Terminals, attention and recovery
 

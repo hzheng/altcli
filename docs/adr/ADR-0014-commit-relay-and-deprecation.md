@@ -8,6 +8,37 @@ Status: Accepted design direction; implementation and host acceptance pending.
 Items explicitly labeled working specification, recommendation, or open choice retain that status.
 This documentation-only change does not enable the described features.
 
+### Shared intent on implementation turns
+
+**December 13, 2026 · Accepted design (D58, D60). Implementation pending.**
+The [shared Control pane](ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree)
+supersedes the per-agent composer layout below. Commit already supplies the
+task separately from the turn instruction and optional reviewer note. Today
+an automatic Stage review receives the relay command without the original task.
+
+For new work with either relay, the first agent acts on the brief. When there
+is a qualifying change, give the reviewer that same brief and the incoming
+change together. Ask them to check for omitted requirements as well as defects. After
+[Plan](ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope),
+use the approved brief and frozen plan. A reviewer note supplements the brief.
+The assigned role still determines who may edit.
+
+- **Stage** carries the brief as review context under the existing `relay:`
+  convention. Context cannot override the skill's baseline or staging rules.
+  Stage only accepted incoming work and leave improvements unstaged. Preserve
+  the branch/HEAD binding, worktree-change check, `RELAY-OUTCOME` line,
+  objection path and separate final commit.
+- **Commit** retains the exact assigned range and journal. Existing-change
+  reviews use the supplied review context. A snapshot stays snapshot-only.
+
+This extends the earlier Commit-only Plan exit to eligible two-peer Stage runs.
+It narrows one clause of the *No new capabilities* row: an eligible two-peer
+Plan exit may enter Stage. The rest of that row and *Frozen behavior* still
+apply. Plan → Commit stays refused on `main` and other integration branches.
+Keep one handoff type throughout implementation. Validate that every intended
+recipient can receive the complete inputs before starting. Stage remains
+text-only. Never truncate the brief, drop attachments or change relay silently.
+
 ### Task-branch Stage relay (December 5, 2026)
 
 Implementation defaults to **Commit relay** on a task branch. Two peers sharing a

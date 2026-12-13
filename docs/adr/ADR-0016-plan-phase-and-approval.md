@@ -8,6 +8,9 @@ This documentation-only change does not enable the described features.
 
 Relationship: The implementation-only task model; this is additive and does not rewrite the legacy skill.
 
+> **December 13, 2026 · Accepted design (D60).** [Plan → Implement](#implementation-policy-and-scope)
+> will offer Stage and Commit wherever eligible. The current transition uses Commit.
+
 ## Local implementation update — September 19, 2026
 
 Source now supports one/two required planners with concurrency one, N-shaped
@@ -237,7 +240,9 @@ Unchecking approval is advance authorization for the normal transition, not perm
 
 #### Human control at the checkpoint
 
-The user sees the unified plan, the selected group's initial draft(s), per-member endorsement or solo-ready status, blockers, assumptions, known limitations, and the implementation group and branch choice, with three actions:
+The checkpoint shows the unified plan, initial drafts, endorsements or solo-ready
+status, blockers, assumptions and known limitations. Show the implementation
+group, first actor, handoff and branch alongside the decision.
 
 ```text
 Approve & implement
@@ -260,6 +265,7 @@ Planning epoch and required roster revision
 Per-participant endorsements and unresolved findings
 Authorization: human approval OR previously selected automatic policy
 Policy revision, implementation group/roles, and adapter eligibility
+Selected implementation handoff and first actor
 Bound workspace/instance identities, selected branch, and branch-consent record when needed
 Transition identity and timestamp
 ```
@@ -270,7 +276,23 @@ These are working data concepts. A path or a hash alone is insufficient once wor
 
 The current UI uses the workspace's sole selected group in both phases: one member means solo work; two distinct members use Peer relay or Worker + reviewer with explicit roles/first actor. A separate implementation subset remains a later larger-roster capability, not a second workspace group today. For example, future Codex + Claude + Gemini planning could be followed by Codex/Claude implementation while Gemini remains unscheduled and settled. All selected implementation members must already operate in the same canonical workspace; the app neither relocates nor restarts them. A planner without verified implementation capability does not acquire edit authority merely by endorsing a plan.
 
-Resolve the branch choice independently. Existing suitable branches are reused; main/the primary branch requires explicit continuation or confirmation of a new task branch; detached HEAD needs a named branch before commit-based implementation. The app may collect this choice in advance but performs any create-and-switch only after all affected activity settles and the exact baseline/consent still matches. Waiving plan approval does not waive branch consent. Unresolved branch setup leads to a visible setup-wait state, not a failed plan or an automatic branch change. Full rules are in [ADR-0013](ADR-0013-confirmed-branch-setup.md).
+**December 13 amendment.** Make the implementation handoff explicit before coding.
+The user can confirm it up front or at the checkpoint. An automatic transition
+requires advance confirmation. A displayed default alone supplies no authorization. Plan still
+requires a clean baseline and uses only its assigned documents.
+
+| After planning | Eligibility at the transition |
+| --- | --- |
+| **Stage relay** | Two peers, Stage enabled and an eligible checkout with the confirmed branch and HEAD. Use the existing worktree and index. No branch switch or handoff commit. |
+| **Commit** | A confirmed task branch for solo work, Peer relay or Worker + reviewer. Any required branch setup has its own [consent](ADR-0013-confirmed-branch-setup.md#branch-consent-and-plan-approval-are-separate-gates). |
+
+After planning settles, recheck the first actor, permissions, inputs and
+checkout against the [direct handoff rules](ADR-0014-commit-relay-and-deprecation.md#task-branch-stage-relay-december-5-2026).
+Wait for any missing consent. If the choice is stale or unavailable, explain
+the blocker and stop before dispatch. Never fall back to the other relay.
+Waiving plan approval leaves branch consent and handoff confirmation intact.
+Bind the choice to the exact transition so two clients cannot start different
+handoffs from the same plan.
 
 The implementation prompt names the frozen plan, task requirements, current code baseline, selected role, and allowed scope. Plan acceptance is not code acceptance; implementation review and final task-level checks still apply. A material departure from the approved approach should be surfaced. Returning to Plan is an explicit phase boundary after implementation writers are settled, and returning from dirty in-progress code needs its own reconciliation policy, not automatic cleanup.
 

@@ -40,6 +40,28 @@ Workspace inventory, role assignment, artifact publication, and execution eviden
 
 ## Decision
 
+### Independent discussion answers
+
+**December 13, 2026 · Accepted design (D59). Implementation pending.** [Discuss](ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers)
+uses one worktree reservation with one answer assignment per checked member.
+Give each the same brief and withhold the other new answers. Distinct instances
+may answer at the same time when the controller can track and settle each
+assignment independently. Only separate answer outputs may overlap. Project
+writes stay out of Discuss and implementation writers remain sequential.
+
+Record both the worktree digest and the checked-out branch or detached state
+at Start. Switching branches at the same commit can leave the digest unchanged.
+Recheck both before each dispatch and at each settlement. If either changes or
+cannot be verified, pause and retain ownership. When answers overlap, the
+order in which agents finish cannot identify who made a change.
+
+Capture each answer against its author, command, source turn, instance and
+brief. Apply the existing lifecycle and activity checks per assignment. Show
+partial results and blockers separately. A duplicate cannot fill a missing
+slot. Unknown activity retains ownership, including across restart, without
+redispatch. Once settled, stop without scheduling synthesis or a successor.
+Only an explicit new start can use selected answers as context.
+
 ### Server-owned orchestration and invariants
 
 Scheduling remains in the Node controller and durable store, never React effects. Workspace discovery provides inventory; Start binds a group snapshot. The same engine supports a solo or multi-agent planning roster, one shared-plan writer, and an implementation group of one or two members under explicit phase policies. N-shaped planning is retained even while the selectable member count is capped at two.

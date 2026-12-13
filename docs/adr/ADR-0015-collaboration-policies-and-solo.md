@@ -21,6 +21,43 @@ deferred. Installed-host acceptance remains pending.
 
 Relationship: The participant/action scope of ADR-0011 when the new policies are implemented.
 
+## Shared Control for a worktree
+
+**December 13, 2026 · Accepted design (D58–D59). Implementation pending.** The current
+console ties Implementation controls to individual panes and gives Plan a
+separate composer. That makes the user choose a terminal to describe a task
+the whole group should understand. A reviewer who only sees a diff can miss
+requirements the author left out.
+
+Give each worktree **one Control pane and one task brief**. Default to all
+checked group members. Start binds the exact group and brief. Each participant
+receives the same user request on their first assigned turn, alongside their
+own action, permissions and any incoming work. Sharing the brief schedules no
+extra turn. Terminal focus controls observation and native input stays with
+its pane. See the [control choices](../WORKFLOWS.md#shared-control-for-the-next-console).
+
+The user chooses **Discuss**, **Plan → Implement** or **Implement**. Plan and
+Implementation retain distinct permissions and approval rules. Documents are
+the planning handoff. Run settings still govern Peer relay, Worker + reviewer,
+automatic continuation and the turn limit. The first implementer choice applies
+only to peers. A fixed worker goes first, and solo has one actor.
+
+### Discuss and reuse answers
+
+Discuss ends with one independent answer per selected agent. It grants no
+project or Git writes and requires no synthesis, endorsements or coding
+decision. The controller can [run answers concurrently](ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)
+within verified limits. Workspace admission and group limits still apply,
+including [managed workspace admission](ADR-0024-registered-repositories-and-managed-workspaces.md#product-boundary)
+when enabled.
+
+To continue the discussion, plan or implement, the user chooses which answers
+to include. Show those answers with their authors as reference material in
+an editable prompt. The user reviews it before explicitly starting the next
+request. AltCLI forwards only the chosen answers. Existing CLI conversations
+may retain their own context. Selecting answers neither starts a run nor
+counts toward agreement or approval.
+
 ## Context
 
 One controller should support peers who improve, a fixed worker/reviewer group, and useful solo work without representing one instance as two peers.

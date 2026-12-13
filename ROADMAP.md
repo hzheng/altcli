@@ -1,5 +1,11 @@
 # AltCLI roadmap
 
+**Collaboration (December 13, 2026).** [D58–D60](Architecture_Decision.md#shared-control-and-discussion)
+define the [next four collaboration increments](#shared-control-and-discussion).
+The design is accepted and implementation is pending. Start by sharing the
+original request with reviewers, then consolidate Control, allow Stage after
+planning and add Discuss.
+
 **Agent conversation recovery (December 8, 2026).** Schema 25 records logical agents,
 running intent and historical provider IDs. Projects offers confirmed exact-ID resume
 and fresh recreation. At startup, automatic recovery uses the last reliably saved ID for a confirmed missing agent. A missing or conflicting selection needs inspection.
@@ -67,9 +73,10 @@ branches/history remain and uncertain results retain their owner. Each worktree 
 by default, including 3+; execution still requires one or two. The same group spans both phases.
 The local Plan increment implements the sequential one/two-member path
 of Steps 4–6: N-shaped assignments, captured results, exact-version endorsements,
-human checkpoint/overrides, and one branch-gated transition. Native adapter
-plan-mode integration, in-flight guidance queues, membership/retry reconciliation,
-larger enabled rosters, concurrent drafting and Step 8 remain future work.
+human checkpoint/overrides, and one transition into Commit on a confirmed task
+branch. Native adapter plan-mode integration, in-flight guidance queues,
+membership/retry reconciliation, larger enabled rosters, concurrent drafting
+and Step 8 remain future work.
 Executed checks are in the commit messages;
 installed-agent host acceptance is not claimed. The older milestones below
 describe the `46f228b` staging baseline. Task phases Plan/Implementation are distinct
@@ -249,6 +256,78 @@ Publish/fetch exact code handoffs through a designated remote; optionally link o
 **Exit:** no worker consumes an unpublished commit, no comparison of unrelated absolute index paths, and no PR requirement for transport. Multi-host planning additionally needs explicit N-draft transfer/barrier semantics; ignored files never become a remote protocol by assumption.
 
 Native iOS, optional terminal graphics output, **AI supervision**, generalized workflow construction, advisor/quorum planning policies, N-agent implementation, and parallel alternative implementations remain later choices. A third or fourth ordinary planner is explicitly in scope and is not part of that supervisor deferral. The proposed app-wide assistance track below neither replaces the controller nor changes those execution limits.
+
+## Shared Control and discussion
+
+The [shared Control pane](docs/WORKFLOWS.md#shared-control-for-the-next-console)
+will offer **Discuss**, **Plan → Implement** and **Implement**. The
+[recommended sequence](Architecture_Decision.md#recommended-implementation-order)
+uses the existing workspace admission rules and one- or two-agent groups.
+Step 7 still governs larger planning groups and concurrent drafts.
+
+### 1. Give reviewers the original request
+
+Commit already carries the task for new work. Extend automatic Stage reviews
+to include the same brief as review context. Each agent receives it on its
+first assigned turn, alongside the incoming change when reviewing. Keep the
+reviewer's instructions and any relay note separate from the brief. [ADR-0014](docs/adr/ADR-0014-commit-relay-and-deprecation.md#shared-intent-on-implementation-turns)
+
+**Verify** that both relays deliver the full request on the review turn, even
+when the patch omits a requirement. Unchanged work triggers no review. Check existing-change
+reviews, snapshots and objection corrections. Preserve the Stage baseline and
+staging rules, exact Commit range and turn budget. Reject unsupported inputs
+before dispatch without truncating text or dropping attachments. Stage stays text-only.
+
+### 2. Consolidate Control by worktree
+
+Replace per-agent composers and the separate Plan form with one request for
+all checked agents by default. Show who acts first and who reviews. Let the
+user pick the first implementer for **Peer relay**, show the assigned worker
+for **Worker + reviewer** and hide peer controls for solo. Keep native input
+bound to its terminal. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree) · [ADR-0020](docs/adr/ADR-0020-native-terminals.md)
+
+**Verify** on desktop and phone that switching terminal focus preserves the
+draft and recipients. Changing the request, recipients or action must clear
+readiness. Check keyboard holds, prompt replacement, standalone Send, snapshots
+and reviews of existing changes.
+
+### 3. Allow Stage after planning
+
+Extend Step 6 so the user confirms the handoff up front or at the checkpoint.
+Automatic entry requires advance confirmation. Bind the first actor and handoff
+to the frozen plan and brief. Stage requires two eligible peers and the confirmed
+branch and HEAD. Commit requires a task branch. Keep plan approval, branch
+consent and automatic continuation independent. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope)
+
+**Verify** that both handoffs carry the approved brief and frozen plan under
+all four approval and automation combinations.
+Test missing consent, changed HEAD, disabled Stage, incompatible inputs and
+competing approvals from two clients. Start at most once and never substitute
+another handoff.
+
+### 4. Collect independent answers with Discuss
+
+Assign each selected agent the same brief under one worktree reservation.
+Withhold peer answers and grant no project or Git writes. Stop after the
+answers settle. Let the user select attributed answers, edit the next prompt
+and explicitly start a discussion, plan or implementation. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) · [ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)
+
+Record the worktree digest and branch or detached state at Start. Recheck both
+before each dispatch and at each settlement. Pause and retain ownership on a
+mismatch or unreadable state.
+
+**Verify** that selecting one of two answers sends nothing until Start and
+only that answer appears in the new request. Test a branch switch at the same commit.
+Before enabling concurrent answers, test overlapping, duplicate and missing
+completions, restart and unknown activity without replay. Keep code edits sequential.
+
+### Open questions and validation
+
+The [open decisions](docs/OPEN-DECISIONS.md#open-choices-and-intentionally-deferred-work)
+include delivery of long briefs and frozen plans to Stage, answer format and
+retention, and provider support for concurrency. For UI changes run
+`./scripts/check.sh` and `./scripts/check.sh --e2e`. Record mock, installed-agent
+and physical-device results separately.
 
 ## Registered repositories and task workspaces
 
