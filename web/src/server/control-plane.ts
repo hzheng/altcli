@@ -791,7 +791,7 @@ export class ControlPlane {
     const closed = items.flatMap(item => {
       const identity = item.identity ?? item.placeholder;
       const processOnly = replaced.has(item.id);
-      return (item.closed || processOnly) && !item.adopted && identity ? [{identity,processOnly}] : [];
+      return (processOnly || (item.closed && !item.adopted)) && identity ? [{identity,processOnly}] : [];
     });
     return sessions.filter(session => !closed.some(({identity,processOnly}) => (!processOnly || identity.panePid===session.identity.panePid) && identity.socketPath === session.identity.socketPath &&
       identity.serverPid === session.identity.serverPid && identity.serverStarted === session.identity.serverStarted &&
@@ -1540,8 +1540,9 @@ export class ControlPlane {
   }
   private async recordObservedEvent(input: HookEvent): Promise<HookReceipt> {
     const panes = [...this.store.sessions() as ManagedSession[], ...this.discovered.values()].filter((s) => s.identity.socketPath === input.socketPath && s.identity.paneId === input.paneId);
-    // A restarted tmux server reuses pane numbers; a retired launch's registration must not observe its successor.
-    const observed = panes.find((s) => s.identity.serverPid === input.identity?.serverPid && s.identity.serverStarted === input.identity?.serverStarted) ?? panes[0];
+    // Both a server restart and an in-place relaunch can leave a historical registration for this pane.
+    const observed = panes.find(s => isDeepStrictEqual(s.identity, input.identity)) ??
+      panes.find(s => s.identity.serverPid === input.identity?.serverPid && s.identity.serverStarted === input.identity?.serverStarted) ?? panes[0];
     const key = observed?.worktree?.indexPath ?? null;
     const native = this.scopedNative.get(key) ?? { revision: 0, active: 0 }; this.scopedNative.set(key, native);
     native.revision++; native.active++;

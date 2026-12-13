@@ -35,8 +35,10 @@ export class Controller {
     }
   }
   async state(sessions = this.store.sessions()): Promise<ConsoleState> {
-    const [snapshots, panes] = await Promise.all([Promise.all(sessions.map((s) => this.snapshot(s))), this.panes(this.store.sessions())]);
     const registered = new Set(sessions.map((s) => s.id));
+    // The picker shows saved registrations only, excluding retired processes kept for history.
+    const saved = this.store.sessions().filter(s => registered.has(s.id));
+    const [snapshots, panes] = await Promise.all([Promise.all(sessions.map((s) => this.snapshot(s))), this.panes(saved)]);
     return { mode: this.config.mode, inputEnabled: this.config.inputEnabled, sessions, pairs: this.store.pairs(), ...panes, snapshots,
       commands: this.store.recent(), reservations: this.store.reservations(),
       turns: this.store.latestTurns().filter((t) => t.agentId === null || registered.has(t.agentId)), serverTime: new Date().toISOString() };

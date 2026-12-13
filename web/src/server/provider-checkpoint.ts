@@ -115,8 +115,7 @@ export async function foregroundCheckpoint(item:LaunchInstance,record:AgentRecor
     const row=claudeRegistry(item,item.worktree.root,record.environment,foreground);
     return row?.version===claudeReleaseVersion(item.executable)?row:null;
   }
-  const relaunch=!!item.relaunch&&record.pendingLaunchId===item.id;
-  if(!qualifiesForResume(item.executable,'codex',relaunch)||!record.environment?.HOME)return null;
+  if(!qualifiesForResume(item.executable,'codex')||!record.environment?.HOME)return null;
   const id=await codexConversation(foreground.pid,record.environment.CODEX_HOME??join(record.environment.HOME,'.codex'),item.worktree.root,record.conversationId,'confirmation');
   return typeof id==='string'&&(await launchProcess(item))?.start===foreground.start?{id,pid:foreground.pid,start:foreground.start}:null;
 }

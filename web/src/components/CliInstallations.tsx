@@ -94,7 +94,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
     const next = await api<UpgradePreview>(token,`cli-installations/${cli}/upgrades/preview`,{method:'POST'});
     if (dialog.current?.open) setPreview(next);
   });
-  const p = upgrading && preview?.cli===upgrading ? preview : null, upgradeRow = rows.find(r=>r.cli===upgrading);
+  const p = upgrading && preview?.cli===upgrading ? preview : null;
   // A session can be retired while an older installation list or upgrade preview is still on screen.
   const retired = new Set(recoveries.filter(r => r.intent==='stopped' && !r.pendingLaunchId).map(r=>r.launchId));
   const visible = (use:CliUse) => use.busy || use.destination?.surface!=='launch' || !retired.has(use.destination.launchId);
@@ -129,7 +129,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
           {row.resolved && <><dt>Resolved executable</dt><dd><code>{row.resolved}</code>{row.version && <span className="badge">{row.version}</span>}</dd></>}
         </dl>
         {row.problem && <p role="status" className="cli-problem">{row.problem}</p>}
-        {row.qualified.resume && <p className="fine">Automatic recovery requires {row.qualified.resume}.</p>}
+        {cli==='codex' && <p className="fine">Automatic recovery requires the original executable and matching profile arguments, including <code>--no-daemon</code>.</p>}
         {row.qualified.background && <p className="fine">Background supports {row.qualified.background.join(' or ')}.</p>}
         {edit?.cli===cli ? <div className="cli-edit"><label>Default launcher path<input value={edit.path} onChange={e=>setEdit({...edit,path:e.target.value})}/></label>
           <div className="row-tools"><button type="button" className="primary" disabled={!enabled||busy||!edit.path} onClick={()=>save(cli,edit.path,edit.revision)}>Save path</button>
@@ -172,7 +172,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
           <ul className="cli-notes"><li>Running sessions keep their original executable.</li>
             {p.layout==='homebrew-cask' && <li>Homebrew may remove the previous version directory.{p.cli==='codex' && ' If Codex loses its recorded component, delivery requires a relaunch.'}</li>}
             {p.cli==='claude' && <li>If the executable or qualified version changes, stop Background and preview it again before its next job.</li>}
-            {upgradeRow?.qualified.resume && <li>Automatic recovery requires version {upgradeRow.qualified.resume}.</li>}</ul>
+            {p.cli==='codex' && <li>Review the profile and resume command in Relaunch after upgrading.</li>}</ul>
           <div><h3 className="cli-section-title">Affected sessions known to AltCLI <span className="cli-count">{affected.length}</span></h3>
             {affected.length ? <Sessions uses={affected} projects={projects}/> : <p className="fine">None</p>}</div>
           {p.blockers.map((b,i)=><p role="status" className="cli-problem" key={i}>{b}</p>)}

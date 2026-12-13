@@ -52,8 +52,10 @@ test('only an unlinked Homebrew upgrade image with the original PID and birth st
   assert.ok(!sameAdoptedProgram(item,program));
 });
 
-for(const provider of ['codex','claude'] as const)test(`unlinked adopted ${provider} uses the installation default and exact ID only on explicit relaunch`,async()=>{
+for(const provider of ['codex','claude'] as const)test(`unlinked adopted ${provider} without a matching profile uses the installation default only on explicit relaunch`,async()=>{
   const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const saved=service.profiles()[0]!;
+  await service.profile({expectedRevision:saved.revision,label:saved.label,executable:saved.executable,args:saved.args,adapterHint:saved.adapterHint,enabled:false},saved.id);
   change(i=>{
     i.adopted={cliPid:'91',start:'original'};
     i.profile={...i.profile,id:i.id,adapterHint:provider,enabled:false,executable:'/old/'+provider,args:[]};
@@ -80,6 +82,63 @@ for(const provider of ['codex','claude'] as const)test(`unlinked adopted ${provi
   assert.equal(replacement.adopted,undefined);
   assert.deepEqual(service.currentProfile(replacement),replacement.profile);
   assert.equal(service.profiles().length,1);
+});
+
+const codexArgs=['--sandbox','danger-full-access','--ask-for-approval','never','--no-daemon'];
+async function unlinkedCodex(previousDefault=false) {
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  change(i=>{
+    if(previousDefault)i.relaunch={paneId:i.identity!.paneId,guard:'previous',installedDefault:true};
+    else i.adopted={cliPid:'91',start:'original'};
+    i.profile={...i.profile,id:i.id,revision:previousDefault?0:1,enabled:previousDefault,args:previousDefault?['--no-daemon']:[]};
+  });
+  const source=read().items[0]!,record=agentFor(store.db,source)!,id=crypto.randomUUID();
+  record.history=[{id,at:source.updatedAt}];saveAgent(store.db,record);
+  live.add(source.sessionName);absent=false;service.relaunchActivity=()=>1;
+  const body={projectId:source.projectId,recreateLaunchIds:[source.id],relaunch:true,resume:true,conversationIds:{[source.id]:id}};
+  return {source,id,body};
+}
+for(const previousDefault of [false,true])test(`confirmed Codex relaunch links the matching saved profile and preserves argv (previous default: ${previousDefault})`,async()=>{
+  const {source,id,body}=await unlinkedCodex(previousDefault);
+  const base=service.profiles()[0]!;
+  const fields={label:'CX',executable:'codex',args:codexArgs,adapterHint:'codex',enabled:true};
+  const profile=await service.profile({...fields,expectedRevision:base.revision},base.id);
+  await service.profile({...fields,label:'Other executable',executable:'/different/bin/codex'});
+  await service.profile({...fields,label:'Wrong arguments',args:['--no-daemon','resume','--last']});
+  await service.profile({...fields,label:'Shared server',args:[]});
+  await service.profile({...fields,label:'Disabled',enabled:false});
+  await service.profile({...fields,label:'Helper',purpose:'helper',args:['--no-daemon']});
+  const choices=(await service.relaunchOptions(source.id)).profileChoices;
+  assert.deepEqual(choices,{profiles:[profile],preferredId:base.id});
+  const preview=await service.preview(body),item=preview.items[0]!;
+  assert.deepEqual(item.profile,profile);
+  assert.deepEqual(item.resume?.args,[...codexArgs,'resume',id]);
+  assert.equal(item.relaunch?.installedDefault,undefined);
+  assert.deepEqual(read().items[0]!.profile,source.profile);
+  const consent={requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true,relaunch:true};
+  const replacement=(await service.confirm(consent)).items[0]!;
+  assert.equal(service.batches().find(b=>b.requestId===preview.requestId)!.items[0]!.profile.id,base.id);
+  assert.deepEqual(service.currentProfile(replacement),profile);
+  assert.deepEqual((await service.confirm(consent)).items[0]!.resume?.args,[...codexArgs,'resume',id]);
+});
+test('multiple Codex profiles require a choice unless exactly one is a confirmed repository default',async()=>{
+  const {source,body}=await unlinkedCodex();
+  const fields={label:'Second',executable:'codex',args:codexArgs,adapterHint:'codex',enabled:true};
+  const second=(await service.profile(fields))!;
+  assert.equal((await service.relaunchOptions(source.id)).profileChoices?.preferredId,null);
+  await assert.rejects(service.preview(body),{code:'PROFILE_REQUIRED'});
+  await assert.rejects(service.preview({...body,profileId:crypto.randomUUID()}),{code:'PROFILE_CHANGED'});
+  const explicit=await service.preview({...body,profileId:second.id});
+  assert.deepEqual(explicit.items[0]!.profile,second);
+  await service.projects.configure({projectId:source.projectId,expectedRevision:1,basePath:source.worktree.root,
+    integrationBranch:'main',launchDefaults:[{profileId:second.id,count:1}]});
+  assert.equal((await service.relaunchOptions(source.id)).profileChoices?.preferredId,second.id);
+  const preview=await service.preview(body);
+  assert.deepEqual(preview.items[0]!.profile,second);
+  await service.profile({...fields,expectedRevision:second.revision,args:['--no-daemon']},second.id);
+  await assert.rejects(service.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true,relaunch:true}),{code:'LAUNCH_PREVIEW_CHANGED'});
+  assert.equal(service.batches().length,1);
+  assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
 });
 
 test('same-pane relaunch requires fresh idle evidence, a saved ID and separate consent',async()=>{
@@ -125,6 +184,60 @@ test('same-pane relaunch requires fresh idle evidence, a saved ID and separate c
   await service.observePending();
   assert.ok(read().items[0]!.closed);assert.equal(agentFor(store.db,replacement)!.conversationId,id);
   assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
+});
+
+for(const scenario of ['managed','adopted','repeated'])test(`plain Send binds a relaunched agent in its original pane (${scenario})`,async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  if(scenario==='adopted')change(i=>{i.adopted={cliPid:'91',start:'original'};});
+  const source=read().items[0]!,record=agentFor(store.db,source)!,id=crypto.randomUUID();
+  record.history=[{id,at:source.updatedAt}];saveAgent(store.db,record);
+  const adapter=new MockAdapter(),plane=new ControlPlane(new Controller(service.config,store,adapter));
+  adapter.foreground=async s=>s.identity.panePid;
+  const groupState=async()=>{
+    const {groups,sessions}=await plane.state(),group=groups.find(g=>g.repository===source.worktree.root)!;
+    const members=sessions.filter(s=>group.members.includes(s.id));
+    return {group,members,registrations:Object.fromEntries(members.map(s=>[s.id,s.registrationId]))};
+  };
+  const before=await groupState(),old=before.members.find(s=>s.identity.paneId===source.identity!.paneId)!;
+  const other=before.members.find(s=>s.id!==old.id)!;
+  await plane.selectGroup(before.group.id,{expectedRevision:before.group.revision,members:before.group.members,registrations:before.registrations});
+  live.add(source.sessionName);absent=false;
+  service=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    current:async i=>({id,pid:i.identity!.panePid,start:'Mon Dec  7 12:15:01 2026'}),
+  });
+  service.relaunchActivity=()=>1;
+  Object.defineProperty(service,'verify',{value:async()=>({dead:false})});
+  let current=source;
+  for(let n=0;n<(scenario==='repeated'?2:1);n++){
+    const preview=await service.preview({projectId:source.projectId,recreateLaunchIds:[current.id],relaunch:true,resume:true,conversationIds:{[current.id]:id}});
+    const batch=await service.confirm({requestId:preview.requestId,previewDigest:preview.digest,confirm:true,resume:true,relaunch:true});
+    current=batch.items[0]!;
+    assert.throws(()=>store.saveSession({...old,id:'pending',identity:current.identity!}),{code:'DUPLICATE_PANE'});
+    await service.observePending();
+  }
+  const identity=current.identity!;
+  assert.throws(()=>store.saveSession({...old,id:'other',identity:{...identity,panePid:'999'}}),{code:'DUPLICATE_PANE'});
+  const {group,members,registrations}=await groupState();
+  const peer=members.find(s=>s.id!==other.id);
+  assert.ok(peer);
+  assert.deepEqual(peer.identity,identity);
+  const recipient=scenario==='repeated'?peer:other;
+  const sent=await plane.submitStandalone({requestId:crypto.randomUUID(),agentId:recipient.id,groupId:group.id,
+    groupRevision:group.revision,registrations,policy:'peer',text:'Review the plan',confirmReady:true});
+  assert.equal(sent.status,'delivered');
+  assert.deepEqual([...adapter.output.keys()],[recipient.id]);
+  assert.deepEqual(store.sessions().find(s=>s.id===old.id),old);
+  assert.deepEqual(store.sessions().find(s=>s.id===peer.id),peer);
+  assert.equal((await plane.state()).panes.find(p=>p.identity.paneId===identity.paneId)?.registeredAs,peer.id);
+  assert.throws(()=>store.saveSession({...peer,id:'duplicate'}),{code:'DUPLICATE_PANE'});
+  if(recipient===peer){
+    const turn=plane.workflow.execution(sent.id)!;
+    const hook={source:'codex' as const,commandId:sent.id,prompt:turn.wireText,sessionId:id,sourceTurnId:crypto.randomUUID(),
+      identity,paneId:identity.paneId,socketPath:identity.socketPath,cliPid:identity.panePid,startedAt:new Date().toISOString()};
+    await plane.recordEvent({...hook,event:'turn_started'});
+    await plane.recordEvent({...hook,event:'turn_interrupted',settled:false,backgroundState:'unknown'});
+    assert.equal(plane.workflow.execution(sent.id)!.status,'interrupted');
+  }
 });
 
 test('main recovery is explicit, retires only the missing records, and duplicate confirmations cannot launch twice',async()=>{

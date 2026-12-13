@@ -52,6 +52,7 @@ test('host defaults and managed upgrade consent use the selected installation th
     defaults.save('claude',native,0);assert.deepEqual(service.preview('claude').argv,[native,'update']);
     const claude=service.list().find(row=>row.cli==='claude')!;
     assert.equal(claude.qualified.resume,null);
+    assert.equal(service.list().find(row=>row.cli==='codex')!.qualified.resume,null);
     assert.ok(claude.qualified.background?.length);
     assert.equal(existsSync(log),false);
     const initial=defaults.resolve('claude',{}).source;

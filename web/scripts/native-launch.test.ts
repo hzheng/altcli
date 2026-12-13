@@ -482,6 +482,7 @@ test('private tmux: a running agent keeps its process generation after an update
   } finally { await run(['kill-server']).catch(() => {}); await rm(directory, { recursive: true, force: true }); }
 });
 
+const savedCodexArgs=['--sandbox','danger-full-access','--ask-for-approval','never','--no-daemon'];
 test('private tmux: relaunch an adopted shell child after Homebrew renames and removes its Cask',async()=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'ac-upgrade-'))),repo=join(dir,'repo'),home=join(dir,'home');
   const old=join(dir,'Caskroom/codex/0.175.0'),binary=join(old,'bin/codex'),target=join(dir,'Caskroom/codex/0.177.3/bin/codex');
@@ -495,7 +496,7 @@ test('private tmux: relaunch an adopted shell child after Homebrew renames and r
     execFileSync('git',['-C',repo,'init','-q','-b','main']);
     execFileSync('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-q','--allow-empty','-m','fixture']);
     // Real foreground PIDs and writer descriptors. The fixture reports argv without simulating provider confirmation.
-    execFileSync('cc',['-x','c','-o',binary,'-'],{input:'#include <stdio.h>\n#include <unistd.h>\nint main(int n,char **a){if(n==4){printf("%s %s %s\\n",a[1],a[2],a[3]);fflush(stdout);sleep(300);}else getchar();return 0;}\n'});
+    execFileSync('cc',['-x','c','-o',binary,'-'],{input:'#include <stdio.h>\n#include <unistd.h>\nint main(int n,char **a){if(n>1){for(int i=1;i<n;i++)puts(a[i]);fflush(stdout);sleep(300);}else getchar();return 0;}\n'});
     await copyFile(binary,target);await copyFile(binary,target+'-code-mode-host');
     await writeFile(lock,'');await writeFile(rollout,JSON.stringify({type:'session_meta',payload:{id:thread,cwd:repo,source:'cli',originator:'codex-tui'}})+'\n');
     const project=await catalog.add({path:repo}),tree=(await catalog.discover([],[]))[0]!.worktrees[0]!;
@@ -507,7 +508,9 @@ test('private tmux: relaunch an adopted shell child after Homebrew renames and r
     for(let i=0;i<80 && (await listPanes(run))[0]?.command!=='codex';i++)await wait(25);
     const cliPid=(await foregroundPid(identity.panePid))!;
     const proposal=await service.previewPaneAdoption({projectId:project.id,worktreeId:tree.id,identity,cliPid});
+    assert.equal(proposal.recoveryProfile,null);
     const adopted=await service.confirmPaneAdoption({requestId:proposal.requestId,digest:proposal.digest,confirm:true});
+    const profile=await service.profile({label:'CX',executable:'codex',args:savedCodexArgs,adapterHint:'codex',enabled:true});
     await rename(old,old+'.upgrading');await rm(old+'.upgrading',{recursive:true});
     await service.runRecovery();
     assert.match(service.recoveryViews()[0]!.detail,/Homebrew/);
@@ -515,6 +518,8 @@ test('private tmux: relaunch an adopted shell child after Homebrew renames and r
     service.relaunchActivity=(_pane,_kind,_tree,pid)=>{assert.equal(pid,cliPid);return 1;};
     assert.equal((await service.relaunchOptions(adopted.id)).current,thread);
     const p=await service.preview({projectId:project.id,recreateLaunchIds:[adopted.id],relaunch:true,resume:true,conversationIds:{[adopted.id]:thread}});
+    assert.deepEqual(p.items[0]?.profile,profile);
+    assert.deepEqual(p.items[0]?.resume?.args,[...savedCodexArgs,'resume',thread]);
     assert.equal(p.items[0]?.relaunch?.exitShell,true);assert.equal(await foregroundPid(identity.panePid),cliPid);
     const result=await service.confirm({requestId:p.requestId,previewDigest:p.digest,confirm:true,resume:true,relaunch:true});
     const replacement=result.items[0]!;
@@ -522,7 +527,7 @@ test('private tmux: relaunch an adopted shell child after Homebrew renames and r
     assert.notEqual(replacement.identity?.panePid,identity.panePid);
     assert.equal((await run(['display-message','-p','-t',paneId,'#{@altcli_launch}'])).trim(),replacement.id);
     // Confirmation returns once the respawned process is observed, which can precede its first output.
-    const resumed=async()=>(await run(['capture-pane','-p','-t',paneId])).includes('--no-daemon resume '+thread);
+    const resumed=async()=>(await run(['capture-pane','-p','-t',paneId])).includes([...savedCodexArgs,'resume',thread].join('\n'));
     for(let i=0;i<80 && !await resumed();i++)await wait(25);
     assert.ok(await resumed());
     assert.equal(service.recoveryViews()[0]!.pendingLaunchId,replacement.id);
@@ -535,7 +540,7 @@ test('private tmux: relaunch an adopted shell child after Homebrew renames and r
 
 test('external pane adoption binds the selected foreground CLI and verifies its recovery recipe',async()=>{
   const dir=await realpath(await mkdtemp(join(tmpdir(),'ac-adopt-'))),repo=join(dir,'repo');
-  const binary=join(dir,'Caskroom/codex/0.174.0/bin/codex'),home=join(dir,'provider'),thread=randomUUID();
+  const binary=join(dir,'Caskroom/codex/0.177.3/bin/codex'),home=join(dir,'provider'),thread=randomUUID();
   const lock=join(home,'thread-writer-locks',thread+'.lock'),rollout=join(home,'sessions/2026/12/09','rollout-fixture-'+thread+'.jsonl');
   const priorHome=process.env.CODEX_HOME;process.env.CODEX_HOME=home;
   const config=loadConfig({ALTCLI_TOKEN:'a'.repeat(64),ALTCLI_ENABLE_AGENT_LAUNCH:'true',ALTCLI_DATA_DIR:join(dir,'data'),ALTCLI_TMUX_SOCKET:join(dir,'t.sock')});
@@ -549,7 +554,7 @@ test('external pane adoption binds the selected foreground CLI and verifies its 
     await writeFile(lock,'');await writeFile(rollout,JSON.stringify({type:'session_meta',payload:{id:thread,cwd:repo,source:'cli',originator:'codex-tui'}})+'\n');
     const project=await catalog.add({path:repo}),tree=(await catalog.discover([],[]))[0]!.worktrees[0]!;
     const launches=service();
-    await launches.profile({label:'CX',executable:binary,args:['--no-daemon'],adapterHint:'codex',purpose:'agent',enabled:true});
+    const profile=await launches.profile({label:'CX',executable:binary,args:savedCodexArgs,adapterHint:'codex',purpose:'agent',enabled:true});
     const paneId=(await run(['-f','/dev/null','new-session','-d','-P','-F','#{pane_id}','-s','external','-c',repo,'/bin/bash','--noprofile','--norc','-i'])).trim();
     const identity=(await listPanes(run))[0]!.identity;
     const target={projectId:project.id,worktreeId:tree.id,identity,cliPid:identity.panePid};
@@ -560,6 +565,7 @@ test('external pane adoption binds the selected foreground CLI and verifies its 
     target.cliPid=(await foregroundPid(identity.panePid))!;
     assert.notEqual(target.cliPid,identity.panePid,await run(['capture-pane','-p','-t',paneId]));
     const preview=await launches.previewPaneAdoption(target);
+    assert.deepEqual(preview.recoveryProfile,profile);
     assert.equal(preview.conversationId,thread);assert.equal(preview.recoveryReady,true);assert.equal(launches.batches().length,0);
     const confirm=()=>launches.confirmPaneAdoption({requestId:preview.requestId,digest:preview.digest,confirm:true});
     const sibling=(await run(['split-window','-d','-P','-F','#{pane_id}','-t',paneId,'-c',repo,'/bin/sleep','300'])).trim();
@@ -577,12 +583,17 @@ test('external pane adoption binds the selected foreground CLI and verifies its 
     restarted.stopManagingPane(adopted.id,{confirm:true});
     assert.equal(restarted.recoveryViews()[0]?.intent,'stopped');
     assert.equal((await listPanes(run))[0]?.command,'codex');
-    const fresh=await restarted.previewPaneAdoption(target);
+    await restarted.profile({label:'Another',executable:binary,args:['--no-daemon'],adapterHint:'codex',enabled:true});
+    const ambiguous=await restarted.previewPaneAdoption(target);
+    assert.equal(ambiguous.profileChoices?.preferredId,null);
+    await assert.rejects(restarted.confirmPaneAdoption({requestId:ambiguous.requestId,digest:ambiguous.digest,confirm:true}),{code:'PROFILE_REQUIRED'});
+    const fresh=await restarted.previewPaneAdoption({...target,profileId:profile!.id});
     await restarted.confirmPaneAdoption({requestId:fresh.requestId,digest:fresh.digest,confirm:true});
     await run(['kill-session','-t',adopted.sessionId!]);
     const afterLoss=service();await afterLoss.runRecovery();
     const replacement=afterLoss.batches().flatMap(b=>b.items).find(i=>i.recreates?.launchId===fresh.requestId);
     assert.equal(replacement?.sessionName,'external');assert.equal(replacement.resume?.conversationId,thread);
+    assert.deepEqual(replacement.resume?.args,[...savedCodexArgs,'resume',thread]);
     assert.equal(replacement.adopted,undefined);
   } finally {
     await run(['kill-server']).catch(()=>{});store.db.close();

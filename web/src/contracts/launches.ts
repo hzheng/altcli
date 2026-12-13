@@ -21,7 +21,10 @@ export interface LaunchItem {
   recreates?: { launchId: string; digest: string };
 }
 export interface LaunchPreview { requestId: string; digest: string; expiresAt: string; items: LaunchItem[]; blockers: string[] }
+/** Eligible saved profiles for this installation. An ambiguous match needs an owner selection. */
+export interface RecoveryProfileChoices { profiles: LaunchProfile[]; preferredId: string|null }
 export interface RelaunchOptions {
+  profileChoices?: RecoveryProfileChoices;
   current: string|null;
   conversations: { id: string; at: string }[];
 }
@@ -35,7 +38,7 @@ export interface DirectoryAgent {
 export interface PaneAdoptionPreview {
   requestId: string; projectId: string|null; worktreeId: string|null; identity: PaneIdentity; cliPid: string;
   sessionName: string; checkout: string; provider: 'codex'|'claude'; conversationId: string|null;
-  recoveryProfile: LaunchProfile|null; recoveryReady: boolean; digest: string;
+  recoveryProfile: LaunchProfile|null; profileChoices?: RecoveryProfileChoices; recoveryReady: boolean; digest: string;
 }
 export interface LaunchInstance extends LaunchItem {
   /** External pane explicitly enrolled by the owner. The shell PID can differ from its foreground CLI. */

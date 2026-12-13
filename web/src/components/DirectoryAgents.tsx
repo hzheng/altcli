@@ -46,22 +46,29 @@ function DirectoryRoster({ agents, manualSessions, token, enabled, disabled, ter
     {a.reason && <span className="directory-agent-reason muted" title={tilde(a.reason)}>{tilde(a.reason)}</span>}
   </>;
   const locked = busy || disabled;
+  const previewAgent = (a: DirectoryAgent | PaneAdoptionPreview, profileId?: string) => act(async () => {
+    setPreview(null);
+    const scope = a.projectId && a.worktreeId ? { projectId: a.projectId, worktreeId: a.worktreeId, profileId } : { directory: 'directory' in a ? a.directory : a.checkout };
+    setPreview(await api<PaneAdoptionPreview>(token, 'pane-adoptions/preview', { body: { ...scope, identity: a.identity, cliPid: a.cliPid } }));
+  });
   return <>
     {!!external.length && <section aria-label="External agents"><h3>External agents</h3>
       <ul className="directory-agent-list">{external.map(a =>
         <li key={a.identity.paneId} className="directory-agent-row">{label(a)}
           <CommandButton type="button" className="quiet" title={`Add ${a.location} to AltCLI`} disabled={locked || !enabled || !a.cliPid || !!a.reason}
-          onClick={() => act(async () => {
-            setPreview(null);
-            const scope = a.projectId && a.worktreeId ? { projectId: a.projectId, worktreeId: a.worktreeId } : { directory: a.directory };
-            setPreview(await api<PaneAdoptionPreview>(token, 'pane-adoptions/preview', { body: { ...scope, identity: a.identity, cliPid: a.cliPid } }));
-          })}>Add agent…</CommandButton></li>)}</ul>
+          onClick={() => previewAgent(a)}>Add agent…</CommandButton></li>)}</ul>
       {pending && <div className="confirm"><h3>Add {pending.sessionName} to AltCLI?</h3>
         <p>{pending.provider === 'codex' ? 'Codex' : 'Claude'} · {pending.identity.paneId} · PID {pending.cliPid} · <span className="mono">{tilde(pending.checkout)}</span></p>
         {pending.conversationId && <p>Conversation <code>{pending.conversationId}</code></p>}
+        {pending.profileChoices && <label>Launch profile<select disabled={locked} value={pending.recoveryProfile?.id ?? ''}
+          onChange={e => void previewAgent(pending, e.target.value)}>
+          <option value="" disabled>Choose a matching Codex profile</option>
+          {pending.profileChoices.profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+        </select></label>}
+        {pending.recoveryProfile && <p>Saved profile <strong>{pending.recoveryProfile.label}</strong> · <code>{JSON.stringify([pending.recoveryProfile.executable,...pending.recoveryProfile.args])}</code></p>}
         <p>{pending.projectId ? 'Confirm to add this agent to its checkout and record the repository.' : 'Confirm to manage the running agent in this directory.'}
           {' '}{pending.recoveryReady ? 'Recovery ready with ' + pending.recoveryProfile?.label + '.' : 'Management applies to this live instance. Automatic recovery is unavailable.'}</p>
-        <CommandButton type="button" activityLabel={`Adding ${pending.sessionName}`} disabled={locked || !enabled} onClick={() => act(async () => {
+        <CommandButton type="button" activityLabel={`Adding ${pending.sessionName}`} disabled={locked || !enabled || (!!pending.profileChoices && !pending.recoveryProfile)} onClick={() => act(async () => {
           await api(token, 'pane-adoptions', { body: { requestId: pending.requestId, digest: pending.digest, confirm: true } });
           setPreview(null); await onChanged('Added ' + pending.sessionName + ' to AltCLI.');
         })}>Add agent</CommandButton> <button type="button" disabled={busy} onClick={() => setPreview(null)}>Cancel</button>

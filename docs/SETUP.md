@@ -176,7 +176,11 @@ If the dialog lists manual terminal input, inspect the affected terminals first.
 
 If Relaunch shows two ports, use the port that receives the session’s activity. Existing CLI sessions keep their original hook port when you restart AltCLI. For example, if the session reports to 8787 and your development server uses 8788, wait for active work to finish, stop both web servers and run `scripts/run-server.sh -p 8787` from the desired checkout. Keep the tmux session running. For an external agent, check the hook settings it started with. The saved recovery profile cannot establish its original port.
 
-Review the command and tmux pane before confirming. AltCLI uses the linked profile. An adopted agent without a linked profile uses the **CLI installations** default with `--no-daemon resume <id>` for Codex or `--resume <id>` for Claude. AltCLI asks the CLI to exit and resumes that exact ID directly in the same pane. If the CLI runs under an interactive shell, the preview also asks to exit that shell. Unsent input and shell settings may be lost.
+Review the command and tmux pane before confirming. AltCLI keeps the linked profile and passes its saved arguments in order before the resume command. For example, a Codex profile with `--sandbox danger-full-access --ask-for-approval never --no-daemon` keeps all five arguments. Only choose a profile whose permissions you intend to grant.
+
+When adding an external Codex agent, AltCLI looks for enabled workspace profiles that resolve to the running executable and support exact-ID resume. For an unlinked agent, **Relaunch** looks for matches to the current **CLI installations** default. This also works after an earlier relaunch with standard flags. AltCLI preselects a sole match or the one matching profile in the repository’s confirmed launch defaults. If several match without a single default, choose one. Confirming the preview saves the link for the replacement agent.
+
+If no compatible profile matches, the preview shows the installation default with `--no-daemon resume <id>` for Codex or `--resume <id>` for unlinked Claude. Cancel and update the workspace profile if the arguments are wrong. AltCLI asks the CLI to exit and resumes that exact ID directly in the same pane. If the CLI runs under an interactive shell, the preview also asks to exit that shell. Unsent input and shell settings may be lost.
 
 After a Homebrew upgrade, the old Codex process can keep running even after its executable disappears. AltCLI checks the original process and live conversation before offering to replace it. If the pane, exit or resumed conversation cannot be verified, inspect **Agents** before continuing.
 
@@ -568,7 +572,9 @@ The version in Claude’s live session registry must match the resolved executab
 Use `claude` in a profile to follow the configured launcher. Automatic recovery
 still requires the original profile and executable. After either changes, preview
 the new selection with **Relaunch** or **Resume saved conversation**.
-Codex recovery requires 0.174.0. Owner-confirmed **Relaunch** also allows Codex 0.177.3.
+Codex adoption, recovery and relaunch recognize stable numeric releases in the
+Homebrew Cask and Codex application server release directories. Exact-ID resume
+requires a native executable, `--no-daemon` and supported profile arguments.
 
 AltCLI confirms a Claude resume from its callback and matching foreground registry.
 Codex sends no resume callback, so AltCLI confirms it from the selected thread that

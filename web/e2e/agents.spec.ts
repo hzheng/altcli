@@ -185,7 +185,10 @@ test('a Helper profile inherits the shared path and can pin its own launcher', a
   }
 });
 
-for(const adopted of [false,true])test(`Relaunch previews the ${adopted?'CLI default and parent shell exit':'linked profile'} and waits for confirmation`,async({page,request})=>{
+for(const scenario of ['linked profile','CLI default and parent shell exit','matching profile choice'])test(`Relaunch previews the ${scenario} and waits for confirmation`,async({page,request})=>{
+  const adopted=scenario!=='linked profile',relink=scenario==='matching profile choice';
+  const profileId=crypto.randomUUID(),args=['--sandbox','danger-full-access','--ask-for-approval','never','--no-daemon'];
+  const profileChoices=relink?{preferredId:null,profiles:[{id:crypto.randomUUID(),label:'Review'},{id:profileId,label:'CX'}]}:undefined;
   const rows:CliInstallation[]=await (await request.get('/api/v1/cli-installations',{headers})).json();
   const row=rows.find(r=>r.cli==='codex')!,launchId=crypto.randomUUID(),id=crypto.randomUUID(),next=crypto.randomUUID();
   const destination={surface:'launch' as const,projectId:'project',worktreeId:'worktree',repository:'/demo/project',launchId};
@@ -193,13 +196,13 @@ for(const adopted of [false,true])test(`Relaunch previews the ${adopted?'CLI def
   row.drift=[{id:launchId,name:'CX-same-pane',next:'/new/codex',recorded:'/old/codex',busy:false,relaunch:true,destination,
     ...(adopted?{installedDefault:true as const}:{})}];
   const item={id:next,sessionName:'CX-same-pane',worktree:{root:destination.repository},profile:{label:'CX'},executable:'/new/codex',
-    relaunch:{paneId:'%42',...(adopted?{installedDefault:true,exitShell:true}:{})},resume:{conversationId:id,args:['--no-daemon','resume',id]}};
+    relaunch:{paneId:'%42',...(adopted?{installedDefault:!relink,exitShell:true}:{})},resume:{conversationId:id,args:[...(relink?args:['--no-daemon']),'resume',id]}};
   const requestId=crypto.randomUUID(),calls:string[]=[];
   await page.route('**/api/v1/cli-installations',route=>route.fulfill({json:rows}));
-  await page.route('**/api/v1/launches/'+launchId+'/relaunch',route=>route.fulfill({json:{current:adopted?id:null,conversations:[{id,at:new Date().toISOString()}]}}));
+  await page.route('**/api/v1/launches/'+launchId+'/relaunch',route=>route.fulfill({json:{current:adopted?id:null,conversations:[{id,at:new Date().toISOString()}],profileChoices}}));
   await page.route('**/api/v1/launches/preview',route=>{
     calls.push('preview');
-    expect(route.request().postDataJSON()).toEqual({projectId:'project',recreateLaunchIds:[launchId],resume:true,relaunch:true,conversationIds:{[launchId]:id}});
+    expect(route.request().postDataJSON()).toEqual({projectId:'project',recreateLaunchIds:[launchId],resume:true,relaunch:true,conversationIds:{[launchId]:id},...(relink?{profileId}:{})});
     return route.fulfill({json:{requestId,digest:'reviewed',items:[item],blockers:[]}});
   });
   await page.route('**/api/v1/launches',route=>{
@@ -216,7 +219,15 @@ for(const adopted of [false,true])test(`Relaunch previews the ${adopted?'CLI def
   const select=dialog.getByRole('combobox',{name:'Saved conversation'});
   if(adopted){
     await expect(select).toHaveValue(id);
-    await expect(dialog).toContainText('installation default');
+    if(relink){
+      const profiles=dialog.getByRole('combobox',{name:'Launch profile'});
+      await expect(profiles).toHaveValue('');
+      await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
+      expect(calls).toEqual([]);
+      await profiles.selectOption(profileId);
+      await expect(dialog).toContainText('links the CX profile');
+      await expect(dialog.locator('pre')).toHaveText(JSON.stringify(['/new/codex',...args,'resume',id]));
+    }else await expect(dialog).toContainText('installation default');
     await expect(dialog).toContainText('parent shell');
   }else{
     await expect(select).toHaveValue('');expect(calls).toEqual([]);

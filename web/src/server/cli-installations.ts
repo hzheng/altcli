@@ -6,7 +6,6 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CLI_NAMES, type CliInstallation, type CliName, type CliUpgrade, type CliUse, type UpgradePreview } from '../contracts/cli-defaults.ts';
 import { AppError, messageOf } from '../core/errors.ts';
-import { CODEX_RESUME_VERSION } from '../core/policy.ts';
 import { terminalFields } from '../core/terminal-validation.ts';
 import { requestId } from '../core/validation.ts';
 import { VERIFIED_CLAUDE_VERSIONS } from '../../scripts/background-native.mjs';
@@ -155,7 +154,7 @@ export class CliInstallations {
         upgrade: {available:!!layout, reason:layout ? null : 'Update this installation manually, then Recheck.'},
         drift: uses.filter(u => u.tool === cli && u.destination && u.recorded !== u.next).map(({tool: _, ...use}) => use),
         currentSessions: uses.filter(u => u.tool === cli && u.relaunch && u.recorded === u.next).map(({tool: _, ...use}) => use),
-        qualified: {resume: cli === 'codex' ? CODEX_RESUME_VERSION : null, background: cli === 'claude' ? [...VERIFIED_CLAUDE_VERSIONS] : null},
+        qualified: {resume: null, background: cli === 'claude' ? [...VERIFIED_CLAUDE_VERSIONS] : null},
         latest: readOperation(this.defaults.db.prepare('SELECT value FROM cli_upgrades WHERE cli=? ORDER BY rowid DESC LIMIT 1').get(cli)) };
     });
   }

@@ -11,6 +11,7 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
 }) {
   const dialog=useRef<HTMLDialogElement>(null),tilde=useTildify(),mounted=useMounted();
   const [options,setOptions]=useState<RelaunchOptions|null>(null),[selection,setSelection]=useState('');
+  const [profileId,setProfileId]=useState('');
   const [preview,setPreview]=useState<LaunchPreview|null>(null),[progress,setProgress]=useState('');
   const [error,setError]=useState(''),[result,setResult]=useState(''),[waiting,setWaiting]=useState('');
   const [consent,setConsent]=useState(''),[accepted,setAccepted]=useState('');
@@ -24,12 +25,12 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
     setSeen(key);setConsent('');
     if(override){setPreview(null);setOptions(null);setAccepted('');}
   }
-  async function choose(id:string) {
-    setSelection(id);setPreview(null);setError('');
-    if(!id)return;
+  async function choose(choices:RelaunchOptions,id:string,profile:string) {
+    setSelection(id);setProfileId(profile);setPreview(null);setError('');
+    if(!id || (choices.profileChoices && !profile))return;
     setProgress('Checking the session and launch command…');
     try {
-      const body={projectId,recreateLaunchIds:[launchId],relaunch:true,resume:true,conversationIds:{[launchId]:id}};
+      const body={projectId,recreateLaunchIds:[launchId],relaunch:true,resume:true,conversationIds:{[launchId]:id},...(profile?{profileId:profile}:{})};
       const next=await api<LaunchPreview>(token,'launches/preview',{body});
       if(!pendingReview.current)setPreview(next);
     } catch(e){setError(e instanceof Error?e.message:'Could not preview the relaunch.');}
@@ -46,7 +47,7 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
       const choices=await api<RelaunchOptions>(token,`launches/${launchId}/relaunch`);
       if(!mounted.current || !dialog.current?.open || pendingReview.current)return;
       setOptions(choices);
-      if(choices.current)await choose(choices.current);
+      await choose(choices,choices.current??'',choices.profileChoices?.preferredId??'');
     } catch(e){
       // The scoped acknowledgement already explains this hold. Show any independent blocker alongside it.
       if(e instanceof HttpError && e.code==='MANUAL_INPUT_HELD' && pendingReview.current)return;
@@ -117,15 +118,21 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
       {accepted && !review && !result && <p className="fine">Manual input review recorded.</p>}
       {!review && !result && options && (options.conversations.length ? <>
         {!options.current && <p>AltCLI couldn’t verify the current conversation. Choose a saved conversation to resume.</p>}
-        <label>Saved conversation<select value={selection} disabled={busy} onChange={e=>void choose(e.target.value)}>
+        <label>Saved conversation<select value={selection} disabled={busy} onChange={e=>void choose(options,e.target.value,profileId)}>
           <option value="">Choose a conversation</option>
           {options.conversations.map(c=><option key={c.id} value={c.id}>{c.id===options.current?'Current · ':''}{new Date(c.at).toLocaleString()} · {c.id}</option>)}
         </select></label>
+        {options.profileChoices && <label>Launch profile<select value={profileId} disabled={busy} onChange={e=>void choose(options,selection,e.target.value)}>
+          <option value="">Choose a matching Codex profile</option>
+          {options.profileChoices.profiles.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+        </select></label>}
       </> : <p>No saved transcript could be verified for this agent. The current CLI will stay open.</p>)}
       {item?.relaunch && <><p>Exit the current CLI{item.relaunch.exitShell?' and its parent shell':''} in <strong>{item.sessionName}</strong> and resume in the same tmux pane <code>{item.relaunch.paneId}</code>. Unsent input may be lost.</p>
         {item.relaunch.installedDefault
           ? <p>No launch profile is linked. AltCLI will use the <strong>{item.profile.label}</strong> installation default with standard resume flags.</p>
-          : <p>AltCLI will use the current <strong>{item.profile.label}</strong> profile.</p>}
+          : options?.profileChoices
+            ? <p>Confirming links the <strong>{item.profile.label}</strong> profile to the replacement agent for future recovery and relaunch.</p>
+            : <p>AltCLI will use the current <strong>{item.profile.label}</strong> profile.</p>}
         {item.relaunch.exitShell && <p>AltCLI will start the replacement directly. Shell-only settings and jobs will not carry over.</p>}
         <p>{tilde(item.worktree.root)}</p>
         <pre className="cli-command">{JSON.stringify([item.executable,...item.resume!.args])}</pre>

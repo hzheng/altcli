@@ -62,14 +62,12 @@ export const GLOBAL_AI_CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"
 
 /** Claude's native launcher resolves to a versioned executable. Its live registry must report that release. */
 export const claudeReleaseVersion = (executable: string) => /\/claude\/versions\/(\d+\.\d+\.\d+)$/.exec(executable)?.[1] ?? null;
-export const CODEX_RESUME_VERSION = '0.174.0';
-const CODEX_RELAUNCH_VERSION = '0.177.3';
-export function qualifiesForResume(executable: string, adapterHint: string, relaunch=false): boolean {
+/** A stable release in a recognized native layout. Process, argv and conversation checks are separate. */
+export function qualifiesForResume(executable: string, adapterHint: string): boolean {
   if (adapterHint === "claude") return claudeReleaseVersion(executable) !== null;
-  if (adapterHint !== "codex") return false;
-  const versions = relaunch ? [CODEX_RESUME_VERSION, CODEX_RELAUNCH_VERSION] : [CODEX_RESUME_VERSION];
-  const release=/\/packages\/app-server-daemon\/releases\/([^/]+)-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl))\/bin\/codex$/.exec(executable)?.[1];
-  return versions.some(v=>executable.endsWith(`/Caskroom/codex/${v}/bin/codex`) || release===v);
+  if (adapterHint !== "codex" || !executable.startsWith("/")) return false;
+  return /\/Caskroom\/codex\/\d+\.\d+\.\d+\/bin\/codex$/.test(executable) ||
+    /\/packages\/app-server-daemon\/releases\/\d+\.\d+\.\d+-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:gnu|musl))\/bin\/codex$/.test(executable);
 }
 /** The exact-ID forms have one positional slot. Accept only options whose arity is known for the qualified CLI. */
 export function resumeArguments(profile: { executable:string; adapterHint:string; args:string[] }, id:string):string[]|null {

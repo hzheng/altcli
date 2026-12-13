@@ -12,7 +12,7 @@ import { accessSync, closeSync, constants, existsSync, openSync, readSync, realp
 import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { AgentRecovery, DeadSessionAction, FileReadDiagnostic, LaunchBatch, LaunchCleanupPreview, LaunchInstance, LaunchItem, LaunchPreview, LaunchProfile, PaneAdoptionPreview } from '../contracts/launches.ts';
+import type { AgentRecovery, DeadSessionAction, FileReadDiagnostic, LaunchBatch, LaunchCleanupPreview, LaunchInstance, LaunchItem, LaunchPreview, LaunchProfile, PaneAdoptionPreview, RecoveryProfileChoices } from '../contracts/launches.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
 import type { PaneIdentity, SessionRegistration, Snapshot } from '../contracts/api.ts';
 import { AppError, messageOf } from '../core/errors.ts';
@@ -176,7 +176,7 @@ export class LaunchService {
     if(purpose==='background') try{backgroundProfileArgs(result);}catch(e){throw new AppError('PROFILE_ARGS',messageOf(e));}
     this.store.db.prepare('INSERT INTO launch_profiles(id,value) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(result.id,JSON.stringify(result));return result;
   }
-  batches(): LaunchBatch[] {return (this.store.db.prepare('SELECT value FROM launches ORDER BY rowid').all() as {value:string}[]).map(r=>JSON.parse(r.value));}
+  batches(): LaunchBatch[] {return this.store.launchBatches();}
   assertDispatchComponents(recipient: SessionRegistration): void {
     if (this.config.mode === 'mock' || recipient.agentType !== 'codex') return;
     for (const batch of this.batches()) {
@@ -208,7 +208,27 @@ export class LaunchService {
       throw new AppError('ALREADY_MANAGED','AltCLI already has a management record for this pane.',409);
   }
 
-  private async inspectAdoption(id: string, projectId: string, worktreeId: string, identity: PaneIdentity, cliPid: string) {
+  /** Match only saved workspace argv that can resume one exact conversation on this executable. */
+  private recoveryProfiles(projectId:string,provider:'codex'|'claude',executable:string,id:string):RecoveryProfileChoices|undefined {
+    if(!this.directProvider(executable,{adapterHint:provider}))return;
+    const env=launchEnvironment();
+    const profiles=this.profiles().filter(p=>{
+      if(!p.enabled || p.purpose!=='agent' || p.adapterHint!==provider || !resumeArguments(p,id))return false;
+      try{return this.defaults.resolve(p.executable,env).realpath===executable;}catch{return false;}
+    });
+    if(!profiles.length || (provider==='claude' && profiles.length!==1))return;
+    if(profiles.length===1)return {profiles,preferredId:profiles[0]!.id};
+    const settings=this.store.projects().find(p=>p.id===projectId)?.settings;
+    const defaults=settings?.confirmation==='confirmed' ? settings.launchDefaults : [];
+    const preferred=profiles.filter(p=>defaults.some(d=>d.profileId===p.id));
+    return {profiles,preferredId:preferred.length===1?preferred[0]!.id:null};
+  }
+  private selectedProfile(choices:RecoveryProfileChoices|undefined,profileId?:string) {
+    const selected=choices?.profiles.find(p=>p.id===(profileId??choices.preferredId));
+    if(profileId && !selected)throw new AppError('PROFILE_CHANGED','The matching launch profiles changed. Choose a profile again.',409);
+    return selected;
+  }
+  private async inspectAdoption(id: string, projectId: string, worktreeId: string, identity: PaneIdentity, cliPid: string, profileId?:string) {
     const tree = await this.projects.launchWorktree(projectId,worktreeId);
     const worktree = tree.identity!;
     this.assertAdoptionAllowed(worktree,identity);
@@ -216,16 +236,10 @@ export class LaunchService {
     const host = await inspectExternalPane(terminalRunner(this.config),identity,cliPid,worktree.root);
     const { provider, program, sessionName, sessionId, windowId } = host;
     const environment = launchEnvironment();
-    const matching: LaunchProfile[] = [];
     const nameClaimed=agentRecords(this.store.db).some(r=>r.intent==='running' && r.sessionName===sessionName);
-    if (!nameClaimed && host.singlePane && isTmuxAgentName(sessionName) && this.directProvider(program.executable,{adapterHint:provider})) {
-      for (const profile of this.profiles().filter(p=>p.enabled && p.purpose==='agent' && p.adapterHint===provider && resumeArguments(p,id))) {
-        try { if (this.defaults.resolve(profile.executable,environment).realpath===program.executable) matching.push(profile); }
-        catch { /* An unavailable profile cannot recover this pane. */ }
-      }
-    }
-    // Recovery uses only one unambiguous, owner-configured recipe. No external arguments or environment are imported.
-    const recoveryProfile = matching.length===1 ? matching[0]! : null;
+    const choices=!nameClaimed && host.singlePane && isTmuxAgentName(sessionName)
+      ? this.recoveryProfiles(projectId,provider,program.executable,id) : undefined;
+    const recoveryProfile=this.selectedProfile(choices,profileId)??null;
     const profile = recoveryProfile ?? {id,revision:1,label:sessionName,adapterHint:provider,executable:program.executable,args:[],enabled:false,purpose:'agent' as const};
     const at = new Date().toISOString();
     const item: LaunchInstance = {id,agentId:id,generation:1,adopted:{cliPid,start:program.start},projectId,worktreeId,worktree,
@@ -238,8 +252,9 @@ export class LaunchService {
     const observed=await this.adoptedSelection(item,record,sessionName,host.singlePane);
     const { conversationId, canResumeLastConversation: recoveryReady }=observed;
     const preview: PaneAdoptionPreview = {requestId:id,projectId,worktreeId,identity,cliPid,sessionName,checkout:worktree.root,provider,
-      conversationId,recoveryProfile,recoveryReady,digest:digest([id,projectId,worktreeId,worktree,item.workspaceId,tree.branch,tree.head,
-        sessionId,windowId,sessionName,identity,program,record.serverStart,record.boot,item.environmentDigest,conversationId,recoveryReady,recoveryProfile])};
+      conversationId,recoveryProfile,recoveryReady,...(choices && choices.profiles.length>1?{profileChoices:choices}:{}),
+      digest:digest([id,projectId,worktreeId,worktree,item.workspaceId,tree.branch,tree.head,
+        sessionId,windowId,sessionName,identity,program,record.serverStart,record.boot,item.environmentDigest,conversationId,recoveryReady,recoveryProfile,choices])};
     return {preview,record:observed,item};
   }
 
@@ -269,13 +284,13 @@ export class LaunchService {
       throw new AppError('TARGET_CHANGED','The managed pane or foreground CLI changed. Recheck the directory.',409);
   }
   async previewPaneAdoption(value: unknown) {
-    const b=terminalFields(value,['projectId','worktreeId','directory','identity','cliPid']);
+    const b=terminalFields(value,['projectId','worktreeId','directory','identity','cliPid','profileId']);
     const fields=terminalFields(b.identity,['paneId','panePid','serverPid','serverStarted','socketPath']);
     const identity:PaneIdentity={paneId:terminalText(fields.paneId),panePid:terminalText(fields.panePid),serverPid:terminalText(fields.serverPid),
       serverStarted:terminalText(fields.serverStarted),socketPath:terminalText(fields.socketPath,4096)};
-    if(b.directory!==undefined && (b.projectId!==undefined || b.worktreeId!==undefined))throw new AppError('INVALID_SCOPE','Choose one pane directory or checkout.');
+    if(b.directory!==undefined && (b.projectId!==undefined || b.worktreeId!==undefined || b.profileId!==undefined))throw new AppError('INVALID_SCOPE','Choose one pane directory or checkout.');
     const {preview}=b.directory===undefined
-      ? await this.inspectAdoption(randomUUID(),terminalText(b.projectId),terminalText(b.worktreeId),identity,terminalText(b.cliPid))
+      ? await this.inspectAdoption(randomUUID(),terminalText(b.projectId),terminalText(b.worktreeId),identity,terminalText(b.cliPid),b.profileId===undefined?undefined:requestId(b.profileId))
       : await this.inspectDirectoryAdoption(randomUUID(),terminalText(b.directory,4096),identity,terminalText(b.cliPid));
     for(const [id,p] of this.adoptionPreviews)if(p.expires<=Date.now())this.adoptionPreviews.delete(id);
     if(this.adoptionPreviews.size>=64)throw new AppError('LAUNCH_PREVIEW_LIMIT','Too many open previews. Try again in two minutes.',409);
@@ -306,7 +321,8 @@ export class LaunchService {
         this.adoptionPreviews.delete(id);return directoryResult(record);
       }).immediate();
     }
-    const {preview,item,record}=await this.inspectAdoption(id,projectId,worktreeId,identity,cliPid);
+    if(saved.preview.profileChoices && !saved.preview.recoveryProfile)throw new AppError('PROFILE_REQUIRED','Choose a matching launch profile before adding this agent.',409);
+    const {preview,item,record}=await this.inspectAdoption(id,projectId,worktreeId,identity,cliPid,saved.preview.recoveryProfile?.id);
     if(preview.digest!==hash || saved.expires<=Date.now())throw new AppError('TARGET_CHANGED','The pane, conversation or recovery profile changed. Preview it again.',409);
     const currentTree=await this.projects.launchWorktree(projectId,worktreeId);
     const live=await inspectExternalPane(terminalRunner(this.config),identity,cliPid,item.worktree.root);
@@ -820,9 +836,9 @@ export class LaunchService {
     const record=item&&agentFor(this.store.db,item);
     return record?.launchId===item?.id?record?.label:null;
   }
-  private directProvider(executable:string,profile:Pick<LaunchProfile,'adapterHint'>,relaunch=false) {
+  private directProvider(executable:string,profile:Pick<LaunchProfile,'adapterHint'>) {
     if(this.config.mode==='mock')return true;
-    if(!qualifiesForResume(executable,profile.adapterHint,relaunch))return false;
+    if(!qualifiesForResume(executable,profile.adapterHint))return false;
     // A script at an installation path can reinterpret the UUID as prompt text.
     const fd=openSync(executable,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
     try{
@@ -947,6 +963,12 @@ export class LaunchService {
     return {id:item.profile.id,revision:0,label:provider==='codex'?'Codex':'Claude Code',executable:provider,
       adapterHint:provider,args:provider==='codex'?['--no-daemon']:[],purpose:'agent',enabled:true};
   }
+  /** A previous relaunch with the installation default can still be linked. Never replace a saved link. */
+  private relaunchProfiles(item:LaunchInstance) {
+    if(!usesInstalledDefault(item) || item.profile.adapterHint!=='codex')return;
+    const target=this.defaults.resolve('codex',launchEnvironment());
+    return this.recoveryProfiles(item.projectId,'codex',target.realpath,item.id);
+  }
   private relaunchReadiness(item:LaunchInstance,pending:string|null=null) {
     const record=agentFor(this.store.db,item);
     if(item.closed||item.cleanup||item.phase!=='observed'||item.status!=='running'||!item.identity||
@@ -980,10 +1002,11 @@ export class LaunchService {
     const env=launchEnvironment(),probe=this.evidence.saved??(this.config.mode==='mock'?undefined:savedTranscript);
     const conversations=record.history.filter(h=>!probe||probe(record.provider,h.id,env,item.worktree.root)===true);
     const live=await this.relaunchConversation(item,record);
-    return {conversations,current:conversations.some(h=>h.id===live)?live:null};
+    const profileChoices=this.relaunchProfiles(item);
+    return {conversations,current:conversations.some(h=>h.id===live)?live:null,...(profileChoices?{profileChoices}:{})};
   }
   /** Observe the original foreground process and bracket the inspection with the keyboard and native activity revisions. */
-  private async relaunchTarget(item:LaunchInstance,pending:string|null=null) {
+  private async relaunchTarget(item:LaunchInstance,choices:RecoveryProfileChoices|undefined,pending:string|null=null) {
     const before=this.relaunchReadiness(item,pending),{record,activity}=before,identity=item.identity!;
     const cliPid=item.adopted?.cliPid??identity.panePid,shellBacked=cliPid!==identity.panePid;
     let start=record.cliStart,shell:string|undefined;
@@ -1013,17 +1036,18 @@ export class LaunchService {
     if(!isDeepStrictEqual(before,this.relaunchReadiness(item,pending))||
        !isDeepStrictEqual(this.lookup(item.id).item,item))
       throw new AppError('RELAUNCH_CHANGED','The session changed during inspection. Preview again.',409);
-    return {paneId:identity.paneId,guard:digest({activity,start,current,shell}),
-      ...(shellBacked?{exitShell:true as const}:{}),...(usesInstalledDefault(item)?{installedDefault:true as const}:{})};
+    return {paneId:identity.paneId,guard:digest({activity,start,current,shell,choices}),
+      ...(shellBacked?{exitShell:true as const}:{}),...(usesInstalledDefault(item)&&!choices?{installedDefault:true as const}:{})};
   }
   private async checkRelaunch(original:LaunchInstance,item:LaunchItem,pending:string|null=null) {
-    if(!isDeepStrictEqual(item.relaunch,await this.relaunchTarget(original,pending)))
+    if(!isDeepStrictEqual(item.relaunch,await this.relaunchTarget(original,this.relaunchProfiles(original),pending)))
       throw new AppError('RELAUNCH_CHANGED','Activity or the running CLI changed. Preview again.',409);
     this.assertUpgradeAvailable(item);
     if(this.config.mode!=='mock')assertComponents(item,item.profile.label);
   }
   async preview(value:unknown,proofs?:Map<string,SavedSelection>):Promise<LaunchPreview> {
-    this.enabled();const b=terminalFields(value,['projectId','items','recreateLaunchIds','resume','conversationIds','relaunch']);const projectId=terminalText(b.projectId);
+    this.enabled();const b=terminalFields(value,['projectId','items','recreateLaunchIds','resume','conversationIds','relaunch','profileId']);const projectId=terminalText(b.projectId);
+    if(b.profileId!==undefined && !b.relaunch)throw new AppError('RELAUNCH_TARGET','Choose a profile only when relaunching an unlinked agent.');
     if(b.relaunch!==undefined && (b.relaunch!==true||b.resume!==true||proofs||!Array.isArray(b.recreateLaunchIds)||b.recreateLaunchIds.length!==1))
       throw new AppError('RELAUNCH_TARGET','Relaunch requires one running agent and an exact conversation.');
     if(b.resume!==undefined && (b.resume!==true||!Array.isArray(b.recreateLaunchIds)))throw new AppError('LAUNCH_RESUME','Resume requires a missing recorded launch.');
@@ -1053,7 +1077,10 @@ export class LaunchService {
     for(const [rowIndex,row] of rows.entries()){const i=terminalFields(row,['worktreeId','profileId','count']), count=terminalNumber(i.count,1,6);
       const tree=await this.projects.launchWorktree(projectId,terminalText(i.worktreeId));
       const original=originals[rowIndex];
-      const profile=b.relaunch&&original?this.currentProfile(original):this.profiles().find(p=>p.id===i.profileId);
+      const choices=b.relaunch&&original?this.relaunchProfiles(original):undefined;
+      const selectedProfile=this.selectedProfile(choices,b.profileId===undefined?undefined:requestId(b.profileId));
+      if(choices && !selectedProfile)throw new AppError('PROFILE_REQUIRED','Choose a matching Codex launch profile before relaunching.',409);
+      const profile=b.relaunch&&original?selectedProfile??this.currentProfile(original):this.profiles().find(p=>p.id===i.profileId);
       if(original&&!isDeepStrictEqual(original.worktree,tree.identity))throw new AppError('WORKTREE_CHANGED','The recorded checkout changed. Nothing will be recreated.',409);
       if(profile&&profile.purpose!=='agent')throw new AppError('PROFILE_PURPOSE',`A ${profile.purpose==='helper'?'Helper':'Background assistant'} profile cannot launch a worktree agent. Choose an agent profile.`,409);
       if(!profile?.enabled)throw new AppError('PROFILE_CHANGED','Choose an enabled profile.',409);
@@ -1071,12 +1098,12 @@ export class LaunchService {
       if(b.resume) {
         if(!record || typeof selected!=='string'|| !record.history.some(h=>h.id===selected))throw new AppError('LAUNCH_RESUME','Choose the exact historical conversation after inspecting its age and coverage.',409);
         const args=resumeArguments(profile,selected);
-        if(profile.adapterHint!==record.provider||!args || !this.directProvider(executable,profile,!!b.relaunch))throw new AppError('LAUNCH_RESUME','This executable or its arguments cannot be verified for exact-ID resume.',409);
+        if(profile.adapterHint!==record.provider||!args || !this.directProvider(executable,profile))throw new AppError('LAUNCH_RESUME','This executable or its arguments cannot be verified for exact-ID resume.',409);
         if(record.workspaceId!==this.workspaceFor(projectId,tree.id,tree.identity!)||record.branch!==tree.branch||record.commonDir!==project.commonDir)throw new AppError('WORKTREE_CHANGED','The recorded branch or checkout lifetime changed.',409);
         resume={conversationId:selected,args,environment};
       }
       const exactName=original ? removedName ?? record?.sessionName ?? original.sessionName : undefined;
-      const relaunch=b.relaunch?await this.relaunchTarget(original!):undefined;
+      const relaunch=b.relaunch?await this.relaunchTarget(original!,choices):undefined;
       if(exactName!==undefined && (!isTmuxAgentName(exactName)||taken.has(exactName)))blockers.push(`The last verified session name is unavailable: ${exactName}.`);
       for(let n=0;n<count;n++){const id=randomUUID(),sessionName=exactName??uniqueSessionName(`${slug(profile.label)}-${slug(tree.branch??'detached')}`,taken);taken.add(sessionName);
         items.push({id,...(profile.adapterHint!=='manual'?{agentId:record?.agentId??id,generation:(record?.generation??0)+1}:{}),

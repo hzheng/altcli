@@ -26,11 +26,13 @@ test("exact-ID resume qualifies a provider version wherever a recognized install
   expect(qualifiesForResume("/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-unknown-linux-gnu/bin/codex", "codex")).toBe(true);
   expect(qualifiesForResume("/home/test/.local/share/claude/versions/2.1.337", "claude")).toBe(true);
   for (const [executable, hint] of [
-    ["/home/test/.codex/packages/app-server-daemon/releases/0.175.0-aarch64-apple-darwin/bin/codex", "codex"],
+    ["/home/test/.codex/packages/app-server-daemon/releases/latest-aarch64-apple-darwin/bin/codex", "codex"],
     ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-alpha.1-aarch64-apple-darwin/bin/codex", "codex"],
     ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-apple-darwin.backup/bin/codex", "codex"],
     ["/home/test/.codex/packages/app-server-daemon/releases/0.174.0-x86_64-debug/bin/codex", "codex"],
-    ["/opt/homebrew/Caskroom/codex/0.172.0/bin/codex", "codex"],
+    ["/opt/homebrew/Caskroom/codex/0.172.0.upgrading/bin/codex", "codex"],
+    ["/opt/homebrew/Caskroom/codex/0.177/bin/codex", "codex"],
+    ["/opt/homebrew/Caskroom/codex/0.177.3-beta/bin/codex", "codex"],
     ["/custom/0.174.0/bin/codex", "codex"],
     ["/home/test/.local/share/claude/versions/2.1.339-beta", "claude"],
     ["/home/test/.local/share/claude/versions/2.1", "claude"],
@@ -39,16 +41,18 @@ test("exact-ID resume qualifies a provider version wherever a recognized install
     ["/opt/homebrew/Caskroom/codex/0.174.0/bin/codex", "manual"],
   ] as const) expect(qualifiesForResume(executable, hint), executable).toBe(false);
 });
-test("owner-confirmed Codex relaunch builds do not widen automatic recovery", () => {
-  const path = "/home/test/.codex/packages/app-server-daemon/releases/0.177.3-aarch64-apple-darwin/bin/codex";
-  expect(qualifiesForResume(path, "codex")).toBe(false);
-  expect(qualifiesForResume(path, "codex", true)).toBe(true);
-  expect(qualifiesForResume("/custom/codex", "codex", true)).toBe(false);
+test.each(["0.172.0", "0.175.0", "0.177.1", "0.177.3", "1.2.34"])("native Codex %s supports exact-ID resume with the saved argv", version => {
+  const args = ["--sandbox", "danger-full-access", "--ask-for-approval", "never", "--no-daemon"];
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  for (const executable of [`/opt/homebrew/Caskroom/codex/${version}/bin/codex`,
+    `/home/test/.codex/packages/app-server-daemon/releases/${version}-aarch64-apple-darwin/bin/codex`]) {
+    expect(qualifiesForResume(executable, "codex")).toBe(true);
+    expect(resumeArguments({ executable, adapterHint: "codex", args }, id)).toEqual([...args, "resume", id]);
+  }
 });
 test.each(["2.1.337", "2.1.339", "2.1.341", "2.1.346"])("native Claude %s supports the exact-ID resume form", version => {
   const release = `/home/test/.local/share/claude/versions/${version}`, id = "01234567-89ab-cdef-0123-456789abcdef";
   expect(qualifiesForResume(release, "claude")).toBe(true);
-  expect(qualifiesForResume(release, "claude", true)).toBe(true);
   expect(isDirectClaudeProfile({ executable: "claude" })).toBe(true);
   expect(isDirectClaudeProfile({ executable: release })).toBe(false); // Helper and Background require the claude command.
   const resume = (executable: string) => resumeArguments({ executable, adapterHint: "claude", args: ["--effort", "high"] }, id);

@@ -6,6 +6,7 @@ import type { AgentId, CommandRecord, HostPreferences, HostPreferenceUpdate, Rel
 import { AppError } from "../core/errors.ts";
 import { sameRequest, sameTmuxPane, suggestAgentType } from "../core/policy.ts";
 import type { Group } from "../contracts/implementation.ts";
+import type { LaunchBatch, LaunchInstance } from "../contracts/launches.ts";
 import type { WorktreeIdentity } from "../contracts/workflow.ts";
 import type { CollaborationPreferences, ManagedWorkspace, ProjectRecord, TaskFinish, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreeRemoval, WorktreeRename, WorktreeUpdate } from '../contracts/projects.ts';
 import { migrateAgents } from './agent-records.ts';
@@ -251,6 +252,9 @@ export class Store {
     // Registration order; an upsert keeps its row, so re-registering a worker does not move it.
     return (this.db.prepare("SELECT value FROM sessions ORDER BY rowid").all() as { value: string }[]).map((r) => JSON.parse(r.value) as SessionRegistration);
   }
+  launchBatches(): LaunchBatch[] {
+    return (this.db.prepare("SELECT value FROM launches ORDER BY rowid").all() as { value: string }[]).map(row => JSON.parse(row.value));
+  }
   pairs(): RelayPair[] {
     return (this.db.prepare("SELECT value FROM pairs ORDER BY rowid").all() as { value: string }[]).map((r) => JSON.parse(r.value) as RelayPair);
   }
@@ -271,14 +275,38 @@ export class Store {
   private assertNoTurn(repository: string, what: string): void {
     if (this.activeFor(repository)) throw new AppError("TURN_ACTIVE", `${repository} has a command in flight or an uncertain delivery; confirm it before ${what}.`, 409);
   }
+  /** Only a completed in-place relaunch can supersede a registration on the same tmux pane.
+   * Walk back through consecutive relaunches, including any that never needed a registration. */
+  private duplicatePane(session: SessionRegistration, sessions: SessionRegistration[]) {
+    const conflicts = sessions.filter(s => s.id !== session.id && sameTmuxPane(s.identity, session.identity));
+    if (!conflicts.length) return;
+    const exact = conflicts.find(s => s.identity.panePid === session.identity.panePid);
+    if (exact) return exact;
+    const launches = new Map<string, { requestId: string; item: LaunchInstance }>();
+    for (const { requestId, items } of this.launchBatches()) for (const item of items) {
+      if (item.identity && sameTmuxPane(item.identity, session.identity)) launches.set(item.id, { requestId, item });
+    }
+    const retired = new Set<string>();
+    let current = [...launches.values()].find(({ item }) => !item.closed && isDeepStrictEqual(item.identity, session.identity));
+    while (current?.item.relaunch && current.item.recreates && current.item.status === "running") {
+      launches.delete(current.item.id);
+      const prior = launches.get(current.item.recreates.launchId);
+      const closed = prior?.item.closed;
+      if (!prior?.item.identity || !closed || !("recoveryId" in closed) || closed.recoveryId !== current.requestId ||
+          !isDeepStrictEqual(prior.item.identity, current.item.placeholder)) break;
+      retired.add(prior.item.identity.panePid);
+      current = prior;
+    }
+    return conflicts.find(s => !retired.has(s.identity.panePid));
+  }
   /** Returns true when an existing registration with the same id was replaced. */
   saveSession(session: SessionRegistration): boolean {
     return this.db.transaction(() => {
-      const previous = this.sessions().find((s) => s.id === session.id);
+      const sessions = this.sessions();
+      const previous = sessions.find((s) => s.id === session.id);
       if (previous) this.assertNoTurn(previous.repository, "changing registrations");
       this.assertNoTurn(session.repository, "changing registrations");
-      // A restarted tmux server reuses pane numbers. Retired launches retain their registrations for history.
-      const duplicate = this.sessions().find((s) => s.id !== session.id && sameTmuxPane(s.identity, session.identity));
+      const duplicate = this.duplicatePane(session, sessions);
       if (duplicate) throw new AppError("DUPLICATE_PANE", `This pane is already registered as "${duplicate.label}".`, 409);
       const pair = previous && previous.repository !== session.repository ? this.pairs().find((p) => p.sessions.includes(session.id)) : undefined;
       if (previous && previous.repository !== session.repository && this.groups().some((g) => g.members.includes(session.id))) throw new AppError('IN_GROUP', 'Remove this agent from its group before moving repositories.', 409);

@@ -186,8 +186,7 @@ use the same provider. An adoption without a linked profile uses the current CLI
 installation default and standard resume arguments without creating a saved profile.
 The owner selects an exact historical ID with a readable
 transcript in the current environment. Only a matching foreground observation can
-preselect it. The additional Codex release in the provider policy applies solely to
-this explicit operation. Claude recovery and relaunch accept native versioned
+preselect it. Claude recovery and relaunch accept native versioned
 executables. The foreground registry must report the exact release identified by
 the executable path, and the resume callback must confirm the selected conversation.
 Automatic recovery still requires the original execution fields and executable path.
@@ -208,6 +207,19 @@ directory before deleting it. Recognize this exact missing path for the original
 adopted PID and start time only when both files are absent. Keep the recorded
 executable unchanged and require the live conversation before relaunch. This
 exception grants no automatic recovery or permission to dispatch with missing files.
+
+### December 13 amendment — Codex profile selection
+
+Adoption, recovery and relaunch recognize stable numeric Codex releases in the
+supported Homebrew and packaged release layouts. Native binary, exact process,
+argument, transcript and foreground conversation checks still apply.
+For a new adoption match the running executable. For an unlinked adoption or
+its previous installation-default replacement match the relaunch target.
+Use only enabled workspace profiles with safe exact-ID resume arguments.
+Prefer a unique match or a single matching confirmed repository default.
+Otherwise multiple matches require an owner selection. The confirmed launch
+records the selected profile and all its arguments. An existing link takes
+precedence. Automatic recovery never infers or changes a link.
 
 ### December 9 amendment — managing an existing pane
 
