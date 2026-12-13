@@ -68,7 +68,8 @@ export function usesInstalledDefault(item:Pick<LaunchInstance,'id'|'profile'|'ad
 }
 const codeModeHost = (executable: string) => join(dirname(executable), 'codex-code-mode-host');
 
-function assertComponents(item: LaunchItem, label: string) {
+const LAUNCH_REPLACEMENT = 'In Projects → Agents, use Launch agents… to preview and launch a working installation, then select the replacement for new work.';
+function assertComponents(item: LaunchItem, label: string, next = LAUNCH_REPLACEMENT) {
   for (const path of [item.executable, ...(usesCodexCodeModeHost(item) ? [codeModeHost(item.executable)] : [])]) {
     try {
       if (!statSync(path).isFile()) throw new Error('Expected a regular file.');
@@ -80,7 +81,7 @@ function assertComponents(item: LaunchItem, label: string) {
       const component = path === item.executable ? 'executable' : 'code-mode helper';
       if(removedCodexCask(item.executable))
         throw new AppError('LAUNCH_COMPONENT',`${label} is missing its original Codex installation after a Homebrew update. Use Relaunch in Projects → Agents when the session is idle.`,409);
-      throw new AppError('LAUNCH_COMPONENT', `${label} (${item.sessionName}) cannot use its ${component} at ${path}. ${reason} In Projects → Agents, use Launch agents… to preview and launch a working installation, then select the replacement for new work.`, 409);
+      throw new AppError('LAUNCH_COMPONENT', `${label} (${item.sessionName}) cannot use its ${component} at ${path}. ${reason} ${next}`, 409);
     }
   }
 }
@@ -180,7 +181,8 @@ export class LaunchService {
     if (this.config.mode === 'mock' || recipient.agentType !== 'codex') return;
     for (const batch of this.batches()) {
       const item = batch.items.find(i => !i.closed && isDeepStrictEqual(i.identity, recipient.identity));
-      if (item) { assertComponents(item, recipient.label); return; }
+      // The running agent lost its installation: restarting it in place is the direct fix.
+      if (item) { assertComponents(item, recipient.label, 'Once the session is idle, use Relaunch in Agents → CLI installations or Projects → Agents. If Relaunch is not offered, use Launch agents… in Projects → Agents to launch a working installation, then select the replacement for new work.'); return; }
     }
   }
   async checkFileRead(id: string) {

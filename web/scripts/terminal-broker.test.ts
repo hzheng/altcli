@@ -175,7 +175,7 @@ test('settlement evidence is checked at delivery after the run has claimed owner
   });
   const record=await plane.submitStandalone(input);
   assert.equal(changed,true);assert.equal(record.status,'rejected');assert.match(record.error!,/settlement.*changed/i);
-  assert.equal(plane.workflow.runs()[0]!.status,'paused');
+  const run=plane.workflow.runs()[0]!;assert.equal(run.status,'completed');assert.equal(plane.workflow.owner(run.lockKey),null);
 });
 test('resize admission bounds native inspection concurrency and frequency and preserves dimension clamps',async t=>{
   let finish!:()=>void,hold=true;const sizes:number[][]=[];
@@ -384,6 +384,22 @@ test('Relaunch explains a different saved hook port before suggesting a fresh tu
     bridge.loopbackOrigin=previous;
     if(priorUrl===undefined)delete process.env.ALTCLI_URL;else process.env.ALTCLI_URL=priorUrl;
   }
+});
+test('a launch into an owned checkout names the run holding it and the step that frees it',async()=>{
+  const state=await plane.state(),group=state.groups.find(g=>g.cwd==='/demo/other')!;
+  const agent=state.sessions.find(s=>group.members.includes(s.id))!;
+  const record=await plane.submitStandalone({requestId:randomUUID(),groupId:group.id,groupRevision:group.revision,registrations:{[agent.id]:agent.registrationId},agentId:agent.id,policy:'solo',text:'Hold the checkout',confirmReady:true});
+  assert.equal(record.status,'delivered');
+  const project=await plane.projects.add({path:'/demo/other'});
+  const tree=(await plane.projects.discover([],[])).find(p=>p.id===project.id)!.worktrees[0]!;
+  const profile=(await plane.launches.profile({label:'CX',executable:'codex',args:[],adapterHint:'codex',enabled:true}))!;
+  // Preview lists a held checkout as a blocker; confirmation refuses it.
+  const blockers=async()=>(await plane.launches.preview({projectId:project.id,items:[{worktreeId:tree.id,profileId:profile.id,count:1}]})).blockers;
+  assert.deepEqual(await blockers(),[`A running Send run (${agent.label}) owns this checkout. Wait for it to finish, or inspect its terminals and use Control access → Take control. Then try again.`]);
+  plane.workflow.pause(record.id);
+  assert.deepEqual(await blockers(),[`A paused Send run (${agent.label}) owns this checkout. Inspect its terminals and use Control access → Take control. Then try again.`]);
+  await plane.action({runId:record.id,action:'takeover',confirmReady:true});
+  assert.deepEqual(await blockers(),[]);
 });
 test('profile previews freeze revisions; launch confirmations are idempotent and mock panes stay discoverable',async()=>{
   const p=await plane.projects.add({path:'/demo/new'});const tree=(await plane.projects.discover([],[])).find(x=>x.id===p.id)!.worktrees[0]!;

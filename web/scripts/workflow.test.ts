@@ -146,6 +146,8 @@ test('clear context uncertainty survives restart and duplicate requests never re
   const input = await clearInput();
   adapter.send = async () => { sent.push({ agent: 'codex', text: '/clear' }); throw Error('lost after typing'); };
   const record = await plane.clearContext(input); assert.equal(record.status, 'uncertain');
+  const session = (await plane.state()).sessions.find(s => s.id === input.agentId)!;
+  assert.throws(() => plane.launches.guard(session.worktree!), { code: 'WORKTREE_BUSY', message: /unresolved delivery to Codex.*Control access → Take control/ });
   await assert.rejects(plane.clearContext(await clearInput('claude')), /pending delivery/);
   await assert.rejects(plane.submit(start()), /uncertain delivery/);
   await plane.terminals.shutdown();
@@ -162,6 +164,8 @@ test('overlapping clear requests cannot deliver twice or open another run during
   try {
     await sending;
     assert.equal((await plane.clearContext(input)).status, 'sending');
+    const session = (await plane.state()).sessions.find(s => s.id === input.agentId)!;
+    assert.throws(() => plane.launches.guard(session.worktree!), { code: 'WORKTREE_BUSY', message: /delivery to Codex is in progress\. Wait for it to finish/ });
     await assert.rejects(plane.clearContext(await clearInput('claude')), /pending delivery/);
     await assert.rejects(plane.submit(start()), /uncertain delivery/);
   } finally { release(); await first; }
@@ -500,6 +504,8 @@ test('a Codex completion buffered during dispatch is judged with evidence gather
   adapter.send = async (session, text) => { sent.push({ agent: session.id, text }); if (session.id === 'codex') await gate; };
   const submitting = plane.submit(command);
   while (plane.workflow.execution(command.requestId)?.status !== 'dispatching') await new Promise((r) => setTimeout(r, 5));
+  const tree = plane.workflow.run(command.requestId)!.participants[0]!.worktree!;
+  assert.throws(() => plane.launches.guard(tree), { code: 'WORKTREE_BUSY', message: /running Stage relay run .*Wait for the current delivery to finish/ });
   const receipt = await plane.recordEvent(event(command.requestId, { backgroundState: 'unknown', reporterPid: '303' }));
   assert.equal(receipt.accepted, false); assert.match(receipt.reason, /Buffered/);
   adapter.trees.set('codex', [{ pid: '303', command: 'node' }]);

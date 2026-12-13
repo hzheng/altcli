@@ -129,8 +129,10 @@ int main(int argc, char **argv) {
       const before = await screen(old), untouched = await screen(fresh);
       const denied = await send(original.id, 'Unsuitable installation');
       assert.equal(denied.status, 'rejected'); assert.ok(denied.error?.includes(path)); assert.ok(denied.error?.includes(old.sessionName));
+      assert.match(denied.error!, /Once the session is idle, use Relaunch in Agents → CLI installations/);
       assert.equal(store.activeFor(root), null); assert.equal(await screen(old), before);
-      await release(denied.id);
+      // A refused plain Send ends its run and releases the checkout without a takeover.
+      assert.equal(plane.workflow.run(denied.id)!.status, 'completed'); assert.equal(plane.workflow.owner(tree.identity!.indexPath), null);
 
       const requestId = randomUUID(), baseline = { branch: 'task', head: git('rev-parse', 'HEAD') };
       const work = await plane.submitImplementation({ ...selected, requestId: randomUUID(), agentId: original.id, kind: 'work',

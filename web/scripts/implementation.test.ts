@@ -105,6 +105,17 @@ test('plain Send carries explicit draft consent and keeps uncertainty without re
   assert.equal(plane.workflow.owner(run(input.requestId).lockKey), input.requestId);
   await plane.submitStandalone(input); assert.equal(attempts, 1);
 });
+test('a plain Send refused before delivery ends its run and releases the checkout without a takeover', async () => {
+  // Admission passes; the refusal comes at dispatch, after the run has claimed the checkout.
+  const preflight = adapter.preflight.bind(adapter); adapter.preflight = async () => { if (plane.workflow.runs().length) throw Error('Executable missing.'); };
+  const input = instruction(); const result = await plane.submitStandalone(input);
+  assert.equal(result.status, 'rejected'); assert.equal(sent.length, 0);
+  assert.equal(run(input.requestId).status, 'completed'); assert.match(run(input.requestId).reason, /^Executable missing\. Nothing was sent/);
+  assert.equal(plane.workflow.owner(`${root}/.git/index`), null); assert.equal(store.activeFor(root), null);
+  assert.deepEqual(await plane.submitStandalone(input), result); assert.equal(sent.length, 0);
+  adapter.preflight = preflight;
+  assert.equal((await plane.submitStandalone(instruction())).status, 'delivered'); assert.equal(sent.length, 1);
+});
 
 async function keyboardStart() {
   const input=request();const session=store.sessions().find(s=>s.id==='codex') as ManagedSession;
@@ -373,6 +384,8 @@ test('manual next turn retains ownership and consumes concurrent clicks once; ob
   assert.equal(sent.length, 2);
   const second = run(input.requestId).currentCommandId; publish(second, true); await complete(second);
   assert.equal(run(input.requestId).status, 'waiting'); assert.equal(plane.workflow.owner(`${root}/.git/index`), input.requestId);
+  assert.throws(() => plane.launches.guard(run(input.requestId).implementation!.worktree),
+    { code: 'WORKTREE_BUSY', message: /waiting Implementation run .*Console toolbar.*Control access → Take control/ });
   const clicks = await Promise.allSettled([1, 2].map(async () => plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: second, confirmReady: true })));
   assert.equal(clicks.filter((c) => c.status === 'fulfilled').length, 1); assert.equal(sent.length, 3);
   const third = run(input.requestId).currentCommandId; publish(third, false, { decision: 'object', reason: 'Fix the null case.' }); await complete(third);

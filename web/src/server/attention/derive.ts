@@ -37,6 +37,8 @@ const NEEDS: Record<PlanNeed, string> = {
 type Phase = Extract<AttentionSubject, { type: 'run' }>['phase'];
 const PHASES: Record<Phase, string> = { implementation: 'Implementation', plan: 'Plan', standalone: 'Send', stage: 'Stage relay', legacy: 'Pre-upgrade relay' };
 const phaseOf = (run: RelayRun): Phase => run.implementation ? 'implementation' : run.planning ? 'plan' : run.standalone ? 'standalone' : run.stage ? 'stage' : 'legacy';
+/** The run's kind as Attention names it, for messages that point the owner to it. */
+export const runPhaseName = (run: RelayRun): string => PHASES[phaseOf(run)];
 
 /** An owned run that cannot progress without the human, or a Plan checkpoint awaiting the human's decision. A routine manual wait,
  * the owner's own Pause and an authorized automatic transition are not alerts. */

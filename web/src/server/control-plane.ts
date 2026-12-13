@@ -44,6 +44,7 @@ import { scopesFor, type InputScopes } from '../core/input-scope.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
 import type { DirectoryAgent, LaunchInstance } from '../contracts/launches.ts';
 import { LaunchService, unavailableLaunchSnapshot } from './launches.ts';
+import { runPhaseName } from './attention/derive.ts';
 import { MockAdapter, mockSessions } from './adapters/mock.ts';
 import { TerminalBroker } from './terminal-broker.ts';
 import { inspectAttach, type AttachTarget } from './tmux-attach.ts';
@@ -123,7 +124,8 @@ export class ControlPlane {
     this.workflow.recover();
     this.authority = new InputAuthority(this.store);
     this.launches = new LaunchService(this.config, this.store, this.projects, this.authority, tree => {
-      if(this.workflow.owner(tree.indexPath) || this.store.activeFor(tree.root)) throw new AppError('WORKTREE_BUSY', 'A run or delivery owns this checkout.', 409);
+      const hold = this.checkoutHold(tree);
+      if (hold) throw new AppError('WORKTREE_BUSY', hold, 409);
     }, async () => { this.syncMockLaunches(); return sessionNamesOf(await this.adapter.listPanes()); });
     this.launches.onRestoredBoundaryLost=item=>{if(item.identity)this.activity.clearRestored(item.identity,item.profile.adapterHint==='claude'?'claude':'codex');};
     this.launches.onRestoredActivity=(item,state,at,detail)=>{if(item.identity)this.activity.restore(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',state,at,detail);};
@@ -270,6 +272,25 @@ export class ControlPlane {
       revision += state.revision; active += state.active;
     }
     return { revision, active };
+  }
+  /** What holds a checkout, named as the Console shows it, and the step that frees it; null when nothing does. */
+  private checkoutHold(tree: WorktreeIdentity): string | null {
+    const owner = this.workflow.owner(tree.indexPath);
+    const deliveryId = this.store.activeFor(tree.root);
+    const delivery = deliveryId ? this.store.get(deliveryId) : undefined;
+    const inFlight = delivery?.status === 'recorded' || delivery?.status === 'sending';
+    if (owner) {
+      const run = this.workflow.run(owner)!;
+      let next = 'Inspect its terminals and use Control access → Take control.';
+      if (inFlight) next = 'Wait for the current delivery to finish.';
+      else if (run.status === 'running') next = 'Wait for it to finish, or inspect its terminals and use Control access → Take control.';
+      else if (run.status === 'waiting') next = 'Follow the next step in the Console toolbar, or inspect its terminals and use Control access → Take control.';
+      return `A ${run.status} ${runPhaseName(run)} run (${run.participants.map((p) => p.label).join(' ⇄ ')}) owns this checkout. ${next} Then try again.`;
+    }
+    if (!deliveryId) return null;
+    const label = this.store.sessions().find((s) => s.id === delivery?.agentId)?.label ?? 'an agent';
+    if (inFlight) return `A delivery to ${label} is in progress. Wait for it to finish, then try again.`;
+    return `An unresolved delivery to ${label} owns this checkout. Inspect its terminal and use Control access → Take control. Then try again.`;
   }
   private assertNativeBoundary(scope: WorktreeIdentity | null = null): void {
     const covers = (tree: WorktreeIdentity) => !scope || tree.indexPath === scope.indexPath;
@@ -1396,7 +1417,8 @@ export class ControlPlane {
       const record = await this.transport.submit(input, { wireText: turn.wireText, beforeSend: async () => {
         if (!run.implementation && !run.planning && !run.standalone) await this.assertStageBinding(run);
         if (run.standalone) await this.validateMembers(run.participants);
-        // Frozen images must be unchanged at every dispatch; missing or changed bytes refuse delivery and pause with ownership retained.
+        // Frozen images must be unchanged at every dispatch; missing or changed bytes refuse delivery. A refused plain Send ends its run;
+        // any other run pauses with ownership retained.
         if (run.attachments) await this.attachments.verify(run.attachments);
         if (run.standalone && run.attachments) {
           const manifest: InstructionManifest = { schema: 1, commandId: turn.commandId, instruction: run.standalone.text, attachments: run.attachments };

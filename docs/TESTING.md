@@ -313,6 +313,7 @@ Stage relay rows are implemented locally; worktree-reuse rows describe accepted 
 | Optional advice on an accepted proposal | No forced revision loop. |
 | Worker revises after actionable objection | Same roles; revised candidate returns to the reviewer. |
 | Send with continuation preference on | No automatic successor. |
+| Send refused before delivery (missing CLI executable, changed instance or settlement) | Receipt `rejected`; nothing is typed; the run ends with the refusal as its reason and releases the checkout, so Relaunch or another start needs no takeover. A refused committed, Plan or Stage relay turn still pauses with ownership retained. |
 | Send & review with later continuation off | Initial review occurs; later cycles need a manual action. |
 | Report-only `work` result after Send & review | No commit and no review scheduled; chain ends or waits; `acceptedSha` unchanged. |
 | Empty Review/Relay context | Reviews the assigned incoming revision; nothing inferred from terminal state. |

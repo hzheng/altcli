@@ -280,7 +280,9 @@ export class WorkflowStore {
       const turn = this.execution(id)!; const run = this.run(turn.runId)!;
       turn.status = record.status === 'delivered' ? 'delivered' : record.status === 'rejected' ? 'rejected' : 'uncertain';
       turn.baselineProcesses = baselineProcesses; turn.baselineWorktree = baselineWorktree; this.saveExecution(turn);
-      if (turn.status !== 'delivered') this.stop(run, record.error ?? 'Delivery requires human reconciliation.');
+      // A refusal wrote nothing to the terminal, and a plain Send has no successor: nothing is left to reconcile, so release the checkout.
+      if (turn.status === 'rejected' && run.standalone && !turn.continuation) this.stop(run, `${record.error ?? 'The server refused this instruction.'} Nothing was sent; the checkout was released.`, true);
+      else if (turn.status !== 'delivered') this.stop(run, record.error ?? 'Delivery requires human reconciliation.');
     }).immediate();
   }
   dispatchFailed(id: string): void {

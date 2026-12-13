@@ -259,7 +259,10 @@ chosen at start). A completed chain is not a completed task.
 Pause prevents subsequent scheduling; it does not interrupt an in-flight send or
 running agent. Explicit takeover requires inspecting and stopping all writers and
 reconciling partial input, then releases ownership without claiming success. A
-backend restart pauses owned runs and never replays them. There is no automatic
+plain Send refused before any input is written (a rejected receipt) needs no
+takeover: it has no successor, so its run ends at once with the refusal as its
+reason and releases ownership. Any other refused or uncertain turn pauses with
+ownership retained. A backend restart pauses owned runs and never replays them. There is no automatic
 resume after restart in this first implementation.
 
 ### Git and installation boundaries
