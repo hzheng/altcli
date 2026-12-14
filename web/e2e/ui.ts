@@ -5,6 +5,10 @@ export async function expand(scope: Page | Locator, summary: string | RegExp) {
   const toggle = scope.locator('summary').filter({ hasText: summary }).first();
   if (!await toggle.evaluate((element) => (element.parentElement as HTMLDetailsElement).open)) await toggle.click();
 }
+export async function expandActivity(page: Page) {
+  const activity = page.getByRole('button', { name: /^(Expand|Collapse) Activity$/ });
+  if (await activity.getAttribute('aria-expanded') === 'false') await activity.click();
+}
 /** Chooses a worktree in the Console's one worktree selector by its directory (each option's title). Navigation only. */
 export async function chooseWorktree(page: Page, path: string) {
   const select = page.getByRole('combobox', { name: 'Switch worktree' });
@@ -28,24 +32,27 @@ export async function editSettings(page: Page) {
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
 }
 export async function worktreeDetails(page: Page) {
-  const toggle = page.getByRole('button', { name: 'Worktree details', exact: true });
-  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  return page.getByRole('region', { name: 'Worktree details', exact: true });
+  const status = page.getByRole('status', { name: 'Worktree details', exact: true });
+  if (await page.evaluate(() => matchMedia('(hover: none)').matches)) await status.tap();
+  else await status.hover();
+  const help = page.locator('.worktree-facts').getByRole('tooltip');
+  await expect(help).toBeVisible();
+  return help;
 }
 
 export async function recheckConsole(page: Page) {
-  const direct = page.getByRole('button', { name: 'Recheck', exact: true }).first();
-  if (await direct.count()) { await direct.click(); return; }
-  const previous = await page.locator('.context-bar button[aria-controls][aria-expanded="true"]').evaluateAll(buttons => buttons[0]?.getAttribute('aria-controls') ?? null);
-  const panel = await worktreeDetails(page);
-  await panel.getByRole('button', { name: 'Recheck', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Recheck', exact: true })).toBeEnabled();
-  const restore = previous && page.locator(`.context-bar button[aria-controls="${previous}"]`);
-  if (restore && await restore.count()) await restore.click();
+  const button = page.getByRole('button', { name: 'Recheck', exact: true }).first();
+  await button.click();
+  await expect(button).toBeEnabled();
 }
 
 export async function chooseLayout(page: Page, layout: 'Focus' | 'Parallel') {
-  await page.getByRole('group', { name: 'Pane layout' }).getByRole('button', { name: layout, exact: true }).click();
+  const controls = page.getByRole('group', { name: 'Pane layout' });
+  const side = controls.getByRole('button', { name: 'Side by side' });
+  const button = layout === 'Focus' ? controls.getByRole('button', { name: 'Focus mode' })
+    : await side.isDisabled() ? controls.getByRole('button', { name: 'Stacked' }) : side;
+  if (await button.getAttribute('aria-pressed') !== 'true') await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
 }
 
 export async function revealTerminalTools(card: Locator) {
@@ -54,7 +61,7 @@ export async function revealTerminalTools(card: Locator) {
 }
 
 export async function checkoutAgents(page: Page) {
-  const toggle = page.getByRole('button', { name: /^Agents \(\d+\)$/ });
+  const toggle = page.locator('.terminal-stage').getByRole('button', { name: /^Status \(\d+\)$/ });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
   return page.getByRole('region', { name: 'Agents in this checkout' });
 }
@@ -63,18 +70,29 @@ export async function selectAgent(page: Page, name: string) {
   if (await picker.count()) await picker.selectOption({ label: name });
   else await pane(page, name).getByRole('button', { name, exact: true }).click();
 }
-export const activeControl = (page: Page) => page.locator('.control-pane, article.pane.active .control-agent').filter({ visible: true });
-export const paneTabs = (page: Page) => page.locator('article.pane.active').getByRole('tablist', { name: /^View for / });
-/** Selects an agent and opens that agent's controls outside Plan. This revokes readiness. */
+export const activeControl = (page: Page) => page.getByRole('region', { name: 'Control', exact: true });
+/** Choose the action target independently of the terminal being observed. */
 export async function openCard(page: Page, name: string) {
-  await selectAgent(page, name);
-  await showSurface(page, 'Control');
-  return page.getByRole('region', { name: `Actions for ${name}`, exact: true });
+  const control = activeControl(page);
+  await expect(control).toBeVisible();
+  const actor = control.getByRole('combobox', { name: 'First agent' });
+  if (await actor.count()) await actor.selectOption({ label: name });
+  else {
+    const action = control.getByRole('button', { name: `Review existing changes with ${name}`, exact: true })
+      .or(control.getByRole('button', { name: `Work with ${name}`, exact: true }));
+    if (await control.locator('.control-agents').count()) await selectAgent(page, name);
+    else {
+      const target = control.getByRole('region', { name: `Actions for ${name}`, exact: true });
+      await expect(target.or(action)).toBeVisible();
+      if (!await target.count()) await action.click();
+    }
+  }
+  return control.getByRole('region', { name: `Actions for ${name}`, exact: true });
 }
-/** Outside Plan, switches only the selected agent’s pane. */
 export async function showSurface(page: Page, surface: 'Terminal' | 'Control') {
-  const button = paneTabs(page).getByRole('tab', { name: surface, exact: true });
-  if (await button.evaluateAll(buttons => buttons.some(button => button.getAttribute('aria-selected') === 'false'))) await button.click();
+  const panel = surface === 'Control' ? activeControl(page) : page.getByRole('region', { name: 'Agent output' });
+  await panel.scrollIntoViewIfNeeded();
+  await panel.focus();
 }
 /** Opens Agents on one kind and, optionally, one of that kind's sections. Navigation only: it starts, sends and approves nothing. */
 export async function openAgents(page: Page, kind: 'Workspace agents' | 'Helper' | 'Background assistant' | 'CLI installations', section?: string) {
@@ -84,25 +102,20 @@ export async function openAgents(page: Page, kind: 'Workspace agents' | 'Helper'
   if (section) await page.getByRole('navigation', { name: kind === 'Workspace agents' ? 'Workspace agent sections' : kind === 'Helper' ? 'Helper sections' : 'Background assistant sections' })
     .getByRole('button', { name: section, exact: true }).click();
 }
-/** An accepted command returns the recipient to Terminal. Waits for that switch, then shows Control to inspect what the command left
- * there. The switch is view state only and revokes readiness. */
 export async function backToControl(page: Page) {
-  await expect(paneTabs(page).getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('region', { name: 'Agent output' })).toBeVisible();
   await showSurface(page, 'Control');
 }
 /** Opens the selected worktree's Control access, navigating to Console if needed. Opening the panel itself changes no run or confirmation. */
 export async function openAccess(page: Page) {
   const consoleTab = page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true });
   if (await consoleTab.getAttribute('aria-pressed') !== 'true') await consoleTab.click();
-  const entry = page.getByRole('button', { name: /^Control access · / });
+  const entry = page.getByRole('button', { name: /^(Access|Control access) · / });
   if (await entry.getAttribute('aria-expanded') !== 'true') await entry.click();
   return page.getByRole('region', { name: 'Control access', exact: true });
 }
-/** The readiness check for the action on screen: beside the selected card's actions in Control, which this shows. The same check
- * acknowledges every hold the action overrides. By default the agent card's check: Ready to send on main or the default branch, where no
- * committed implementation is offered, and Ready for implementation elsewhere. */
+/** Readiness belongs to the shared action in Control. */
 export async function readiness(page: Page, label?: string) {
-  await showSurface(page, 'Control');
   const control = activeControl(page);
   return label ? control.getByRole('checkbox', { name: label, exact: true }) : control.getByRole('checkbox', { name: /^Ready (for implementation|to send)$/ });
 }
@@ -114,15 +127,6 @@ export async function takeControl(page: Page) {
 }
 /** An agent's pane by attribute, so a pane hidden by Focus or the phone layout can still be asserted on. */
 export const pane = (page: Page, name: string) => page.locator(`article[aria-label="${name} pane"]`);
-/** Opens Control access (takeover, recovery, the last run) and, while a run owns the checkout, the Run panel with its details and
- * decisions; the run's status and next step stay in the toolbar. A run that just started appears with the next state poll. */
-export async function openController(page: Page) {
-  const access = await openAccess(page);
-  const details = page.getByRole('button', { name: 'Run details', exact: true });
-  await details.waitFor({ timeout: 3000 }).catch(() => {});
-  if (await details.count() && await details.getAttribute('aria-expanded') !== 'true') await details.click();
-  return access;
-}
 /** Saved Collaboration settings persist on the host across tests; each test starts from the defaults. */
 export const DEFAULT_PREFERENCES = { automatic: true, turnLimit: 20, pauseOnObjection: false, trackLog: false, logPath: 'RELAY-LOG.jsonl' };
 export async function resetPreferences(request: APIRequestContext) {
@@ -136,7 +140,7 @@ export async function resetPreferences(request: APIRequestContext) {
 /** Chooses the After-send follow-up in a card with the instruction left empty, so the primary button becomes the hand-off of the
  * current changes as they stand (Commit current changes …). */
 export async function handOff(card: Locator, mode: 'commit' | 'commit_relay') {
-  await card.getByLabel(/^Instruction for /).fill(''); await card.getByLabel('After send').selectOption(mode);
+  await card.getByLabel(/^Instruction for /).fill(''); await card.getByRole('radiogroup', { name: 'After send' }).locator(`input[value="${mode}"]`).check();
 }
 
 /** Viewing may open/resize/close observation transports. Grants, byte input, stop,

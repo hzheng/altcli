@@ -141,7 +141,7 @@ export function Workspaces(props: Props) {
           title={<span className="workspace-title"><strong><span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{tree.main ? `Main checkout · ${title}` : title}</strong><span className="badge">{agents.filter((a) => a.eligible && !a.external).length} AGENTS</span>{externalCount > 0 && <span className="badge">{externalCount} EXTERNAL</span>}</span>}
           metadata={<>
           <span className="mono cwd" title={tree.path}>{tilde(tree.path)}</span>
-          {(tree.error || run || (!agents.length && !directoryAgents.length)) && <span className="muted">{tree.error ? tilde(tree.error) : (run ? `${run.implementation ? 'Implementation' : run.planning ? 'Plan' : run.standalone ? 'Send' : 'Stage relay'} · ${run.status}` : 'No agents · start coding CLIs here, then Recheck')}</span>}
+          {(tree.error || run || (!agents.length && !directoryAgents.length)) && <span className="muted">{tree.error ? tilde(tree.error) : (run ? `${run.discussion ? 'Discuss' : run.implementation ? 'Implementation' : run.planning && !run.stage ? 'Plan' : run.standalone ? 'Send' : 'Stage relay'} · ${run.status}` : 'No agents · start coding CLIs here, then Recheck')}</span>}
           {squash && <span>Squash into {squash.input.targetRef.replace('refs/heads/', '')} {squash.status}</span>}
           </>}
           results={squash && <LifecycleResults project={project} tree={tree} token={props.token} onChanged={props.onChanged} viewEpoch={viewEpoch} />}

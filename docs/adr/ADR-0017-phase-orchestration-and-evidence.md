@@ -12,7 +12,7 @@ Relationship: Extends ADR-0011 for new phase-aware workflows; retains its identi
 
 Plan and Implementation now share the durable run owner, lifecycle correlation,
 event deduplication and automatic-turn budget. Plan adds persisted ordered draft
-assignments (concurrency one), epoch/brief/roster identities, captured versions,
+assignments (up to two concurrent drafts), epoch/brief/roster identities, captured versions,
 endorsement history and a frozen authorization record. Result files are external
 metadata, published before lifecycle completion; their existence alone never
 advances the run. Missing or invalid results pause; late files are not retried.
@@ -20,8 +20,11 @@ Approval checks exact plan/hash/brief/policy and current-command identities, and
 the first Implementation turn is created in the same transaction as the freeze.
 Confirmed branch setup retains its separate once-only persisted claim. Restart
 restores evidence and pauses without replay, including at a manual checkpoint.
-This is local sequential source support, not native runtime/host acceptance or
-the future concurrent/remote recovery machinery described below.
+Both initial commands are reserved before the first delivery. Each takes the
+transport in turn without waiting for the other draft. The controller serializes
+final captures so the last capture checks the first planner’s saved bytes. Each
+reporting Claude hook must exit before the next assignment. Installed-host
+acceptance and remote recovery remain separate work.
 
 The September 26 follow-up acknowledges a correlated Claude Stop before
 continuing the run, then verifies that its reporting hook processes have exited
@@ -42,11 +45,18 @@ Workspace inventory, role assignment, artifact publication, and execution eviden
 
 ### Independent discussion answers
 
-**December 13, 2026 · Accepted design (D59). Implementation pending.** [Discuss](ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers)
+**December 13, 2026 · D59 implemented locally.** [Discuss](ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers)
 uses one worktree reservation with one answer assignment per checked member.
-Give each the same brief and withhold the other new answers. Distinct instances
-may answer at the same time when the controller can track and settle each
-assignment independently. Only separate answer outputs may overlap. Project
+The local controller sends a separate external assignment with the same
+brief to each participant, withholding the other answers. Each result
+copies its assignment identity and supplies up to 16 KiB of answer text.
+The store records the validated answer with its source session and turn.
+Start reserves every selected command together. Terminal deliveries use
+the transport reservation one at a time, without waiting for an answer.
+The agents can then work concurrently. Neither delivery replaces a draft.
+The controller waits for each dispatched turn to report and pauses for
+inspection if any failed or remains uncertain. A failed initial delivery
+blocks further input. Only separate answer outputs may overlap. Project
 writes stay out of Discuss and implementation writers remain sequential.
 
 Record both the worktree digest and the checked-out branch or detached state

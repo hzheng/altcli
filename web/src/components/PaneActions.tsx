@@ -111,13 +111,12 @@ export interface PaneActionsProps {
   refresh: () => Promise<void>; onRecheck: () => Promise<void>; onMessage: (message: string) => void; onUncertain: (id: string, detail: string) => void;
   /** An accepted start: the console shows the recipient's terminal. */
   onSent: () => void;
-  /** The selected card: only it shows its readiness check. */
-  active: boolean;
+  text: string; setText: (value: string | ((current: string) => string)) => void;
   /** Opens Control access for reference; nothing there is required before sending. */
   onOpenAccess: () => void;
   onOpenSettings: () => void;
 }
-/** The actions under one agent pane. Every control's first delivery goes to this card's agent; nothing is sent from an effect. */
+/** Worktree actions. Only an explicit request targets the chosen first agent. */
 export function PaneActions(p: PaneActionsProps) {
   const { settings: s, agent, group, git } = p;
   const members = group.members; const pair = members.length === 2;
@@ -128,10 +127,10 @@ export function PaneActions(p: PaneActionsProps) {
   const peerId = pair ? members.find((id) => id !== agent.id) : undefined;
   const name = agent.label; const peerName = label(peerId);
   const dirty = git?.clean === false; const clean = git?.clean === true;
-  const [text, setText] = useRemembered(`${p.draftKey}:text`, '');
+  const { text, setText } = p;
   const taskStage = s.stage && git?.integration === false;
-  const stageMode = git?.stageRelay?.eligible === true && (git.integration || taskStage);
-  const [afterChoice, setAfter] = useRemembered<AfterSend>(`${p.draftKey}:${taskStage ? 'task-stage-after' : 'after'}`, taskStage ? 'stage_relay' : 'nothing');
+  const stageMode = s.stage;
+  const [afterChoice, setAfter] = useRemembered<AfterSend>(`${p.draftKey}:${stageMode ? 'stage' : s.selectedPolicy}:after`, stageMode ? 'stage_relay' : pair ? 'commit_relay' : 'nothing');
   const after: AfterSend = (stageMode ? afterChoice === 'commit' || afterChoice === 'commit_relay' : afterChoice === 'stage_relay') || (afterChoice === 'commit_relay' && !pair) ? 'nothing' : afterChoice;
   const staging = after === 'stage_relay';
   const [note, setNote] = useRemembered(`${p.draftKey}:note`, '');
@@ -156,7 +155,7 @@ export function PaneActions(p: PaneActionsProps) {
   const instances = members.map((id) => p.state.instances.find((instance) => instance.agentId === id)?.status);
   // The attached images' selection, order, hashes and upload states are part of what readiness confirms: any change revokes it.
   const stateKey = JSON.stringify(['pane', agent.id, agent.registrationId, group.id, group.revision, registrations, instances, p.agentsKey, git ?? null, p.workspaceError,
-    s.consent, after, p.state.legacyEnabled, handoffOnly, snapshot.consent, review.consent, p.runMark, p.recheck, imagesKey(images.items)]);
+    s.consent, after, text, note, context, reviewOpen, p.state.legacyEnabled, handoffOnly, snapshot.consent, review.consent, p.runMark, p.recheck, imagesKey(images.items)]);
   // A changed set of overridden holds needs a fresh acknowledgement, even when its consequences read the same.
   const key = JSON.stringify([stateKey, overrideKey(p.override)]);
   keyRef.current = key;
@@ -164,7 +163,7 @@ export function PaneActions(p: PaneActionsProps) {
   // are excluded): target, view, drafts, settings and agent activity. The revision is monotonic, so restoring an earlier value while
   // the holds are cleared still cancels the start.
   const intent = JSON.stringify([agent.id, agent.registrationId, group.id, group.revision, registrations, instances, p.agentsKey, git ?? null, p.workspaceError,
-    s.consent, after, p.state.legacyEnabled, handoffOnly, snapshot.consent, review.consent, p.recheck, p.state.activities, p.token, p.viewEpoch, p.active, text, note, context, imagesKey(images.items)]);
+    s.consent, after, reviewOpen, p.state.legacyEnabled, handoffOnly, snapshot.consent, review.consent, p.recheck, p.state.activities, p.token, p.viewEpoch, text, note, context, imagesKey(images.items)]);
   const intentRef = useRef({ key: intent, revision: 0 });
   if (intentRef.current.key !== intent) intentRef.current = { key: intent, revision: intentRef.current.revision + 1 };
   const mounted = useRef(true);
@@ -182,6 +181,7 @@ export function PaneActions(p: PaneActionsProps) {
     const stage = action === 'send_stage_relay' || action === 'stage_review';
     const sending = action === 'send' || action === 'send_stage_relay' || action === 'send_commit' || action === 'send_commit_relay';
     if (sending && !text.trim()) return images.items.length ? `Enter an instruction for ${name} to go with the images.` : action === 'send' || action === 'send_stage_relay' ? `Enter an instruction for ${name}.` : `Enter an instruction for ${name}; there are no uncommitted changes to hand off.`;
+    if (new TextEncoder().encode(text.trim()).length > 2000 && sending) return 'The request exceeds 2,000 UTF-8 bytes. Edit it before sending.';
     if (stage) {
       if (!p.state.legacyEnabled) return 'Stage relay is disabled on this host. Enable it in Settings → Host configuration.';
       if (!pair) return 'Stage relay needs a two-member group. Select two agents in Projects.';
@@ -273,18 +273,17 @@ export function PaneActions(p: PaneActionsProps) {
   const title = (reason: string, help: string) => `${reason ? `${reason} ` : ''}${help}`;
   const inputOff = !!common;
   const accessLink = <button type="button" className="quiet inline-link" aria-controls="control-access" onClick={p.onOpenAccess}>Why? Control access</button>;
-  // Beside the actions of the selected card; the consent key and checked state remain this card's own. One check confirms readiness
-  // and accepts every listed consequence of the holds this action overrides.
-  const readiness = p.active ? <div role="group" aria-label={`Readiness for ${name}`}>
+  // One check confirms this target and the consequences of overriding its holds.
+  const readiness = <div role="group" aria-label={`Readiness for ${name}`}>
     <Acknowledgement label={readyLabel} checked={ready} disabled={inputOff} onChange={(checked) => p.setConsent(() => checked ? key : '')} lines={p.override?.lines ?? []}>
       <strong>{readyLabel}</strong>. All agents here are settled, with no background writers. Replace any unsent text in {name}’s terminal prompt with this command.{(staging || after === 'commit_relay') && ' Each relay handoff replaces its recipient’s unsent prompt text.'}
     </Acknowledgement>
     {p.override && accessLink}
-  </div> : <p className="fine">Select {name} to confirm readiness and send.</p>;
+  </div>;
   return <section className="pane-actions" aria-label={`Actions for ${name}`}>
     {canSend && <>
-      <label className="sr-only" htmlFor={`${ids}-text`}>Instruction for {name}</label>
-      <textarea id={`${ids}-text`} rows={2} value={text} maxLength={1900} placeholder={dirty && (after === 'commit' || after === 'commit_relay') ? `Instruction for ${name} — leave empty to hand off the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand` : stageMode ? `Instruction for ${name}, or optional review context. ⌘/Ctrl+Enter sends.` : `Instruction for ${name}. ⌘/Ctrl+Enter sends.`} onChange={(e) => setText(e.target.value)}
+      <label htmlFor={`${ids}-text`}>Request</label>
+      <textarea id={`${ids}-text`} aria-label={`Instruction for ${name}`} rows={3} value={text} placeholder={dirty && (after === 'commit' || after === 'commit_relay') ? `Instruction for ${name} — leave empty to hand off the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand` : stageMode ? `Instruction for ${name}, or optional review context. ⌘/Ctrl+Enter sends.` : `Instruction for ${name}. ⌘/Ctrl+Enter sends.`} onChange={(e) => setText(e.target.value)}
         onPaste={(e) => { pasteImages(e, attachImages); }}
         /* The primary button's own checks apply: nothing is sent unless it could be clicked. */
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendReason) sendButton.current?.click(); } }} />
@@ -292,10 +291,13 @@ export function PaneActions(p: PaneActionsProps) {
         <small>{staging ? 'Text only (Stage relay)' : 'Text and images'}</small>{!staging && <HelpTip label="Image limits" help={`Images go with this instruction. ${IMAGE_LIMIT_NOTE}`} />}</div>
       <AttachmentTray label={`Images for ${name}`} tray={images} onMessage={setImageNotice} />
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
-      <div className="after-send"><label htmlFor={`${ids}-after`}>After send</label>
-        <select id={`${ids}-after`} value={after} disabled={p.busy} onChange={(e) => setAfter(e.target.value as AfterSend)}>
-          <option value="nothing">Nothing</option>{stageMode && <option value="stage_relay">Stage relay</option>}
-          {!stageMode && <><option value="commit">Commit</option>{pair && <option value="commit_relay">Commit &amp; relay</option>}</>}</select>
+      <div className="follow-up" role="radiogroup" aria-label="After send">
+        <span>After send</span>
+        <label><input type="radio" name={ids} value="nothing" checked={after === 'nothing'} disabled={p.busy} onChange={() => setAfter('nothing')} />Nothing</label>
+        {stageMode ? <label><input type="radio" name={ids} value="stage_relay" checked={after === 'stage_relay'} disabled={p.busy} onChange={() => setAfter('stage_relay')} />Stage relay</label> : <>
+          <label><input type="radio" name={ids} value="commit" checked={after === 'commit'} disabled={p.busy} onChange={() => setAfter('commit')} />Commit</label>
+          {pair && <label><input type="radio" name={ids} value="commit_relay" checked={after === 'commit_relay'} disabled={p.busy} onChange={() => setAfter('commit_relay')} />Commit &amp; relay</label>}
+        </>}
         <HelpTip label="When the follow-up runs" help={`Runs after ${name} finishes this instruction, not after delivery.`} /></div>
       {after === 'commit_relay' && pair && <>
         <label className="sr-only" htmlFor={`${ids}-note`}>Relay note for {peerName}</label>
@@ -308,17 +310,17 @@ export function PaneActions(p: PaneActionsProps) {
     {readiness}
     <div className="ready-row">
       {canSend && <CommandButton ref={sendButton} type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => start(sendChoice)}>{sendLabel}</CommandButton>}
-      {/* Main and the default branch: a review of this checkout's uncommitted changes, with the text box as optional context. */}
+      {/* An existing-change review uses the request as optional context. */}
       {stageMode && canReview && p.state.legacyEnabled && <CommandButton type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => start('stage_review')}>Stage-relay review by {name} ↗</CommandButton>}
     </div>
     {canSend && showSendBlocker && <p className="notice" id={`${ids}-blocked`} role="status"><strong>{sendLabel} is disabled.</strong> {sendReason}</p>}
-    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {after === 'commit_relay' && handoffContinuation}
+    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {!handoffOnly && (staging || after === 'commit_relay') && ` ${peerName} checks the change against your original request.`} {after === 'commit_relay' && handoffContinuation}
       {!showSendBlocker && sendReason && sendReason !== NOT_READY && <span> {sendReason}</span>}
       {/* A settings gap is fixed in the shared settings, so the reason opens them. */}
       {sendReason && sendReason === s.branchReason && <button type="button" className="quiet inline-link" onClick={p.onOpenSettings}>Run settings</button>}</p>}
     {stageMode && canReview && p.state.legacyEnabled && <p className="fine" id={`${ids}-stage-review`}>{name} reviews uncommitted changes on {git?.branch} at {git?.head.slice(0, 7)}. Accepted changes are staged for you to commit. Relay handoffs replace the recipient’s unsent text. {stageContinuation}</p>}
     {startError && <p className="notice error" role="alert">{startError}</p>}
-    {canReview && clean && !stageMode && <details className="pane-disclosure" open={reviewOpen} onToggle={(e) => setReviewOpen(e.currentTarget.open)}>
+    {canReview && clean && !stageMode && <details className="pane-disclosure" open={fixedRoles || reviewOpen} onToggle={(e) => setReviewOpen(e.currentTarget.open)}>
       <summary>Committed review</summary>
       <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range is not filtered by author. Relay handoffs replace the recipient’s unsent prompt text. {handoffContinuation}</p>
       <label htmlFor={`${ids}-context`}>Review context for {name} (optional)</label>

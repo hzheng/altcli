@@ -68,10 +68,19 @@ export function CommandStatus({ pending, state, discovery, stale, discoveryStale
   const assigned = new Set<string>();
   for (const run of state?.runs ?? []) {
     if (run.status === 'completed' || run.status === 'stopped') continue;
-    const phase = run.implementation ? 'Implementation' : run.planning ? 'Plan' : run.standalone ? 'Instruction' : 'Stage relay';
+    const phase = run.discussion ? 'Discuss' : run.implementation ? 'Implementation' : run.planning && !run.stage ? 'Plan' : run.standalone ? 'Instruction' : 'Stage relay';
     const checkout = run.repository.split('/').pop() || run.repository;
     if (run.status !== 'running' && run.blockedHandoff?.backgroundState !== 'active') {
       waiting.push(`${stale ? 'Last reported · ' : ''}${phase} ${run.status === 'waiting' ? 'waiting for input' : 'paused'} · ${checkout}`);
+      continue;
+    }
+    if (run.discussion?.turns) {
+      const { answers, turns } = run.discussion;
+      for (const turn of turns) {
+        if (turn.error || answers.some(a => a.commandId === turn.commandId)) continue;
+        assigned.add(turn.agentId);
+        observed(`Discuss in progress · ${run.participants.find(p => p.id === turn.agentId)!.label} · ${checkout}`);
+      }
       continue;
     }
     const turn = state?.executions.find(e => e.runId === run.id && e.commandId === run.currentCommandId);

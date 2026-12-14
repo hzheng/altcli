@@ -4,10 +4,10 @@ export type AttentionKind = 'run' | 'plan' | 'launch' | 'upgrade';
 /** Typed causes that keep an owned run from progressing. `paused` is a recorded pause with no more specific typed cause. */
 export type RunBlocker = 'delivery_uncertain' | 'interrupted' | 'completion_gate' | 'input_review' | 'restart' | 'paused';
 /** What an agreed or disputed Plan checkpoint needs from the human. */
-export type PlanNeed = 'approval' | 'disagreement' | 'branch' | 'continuation';
+export type PlanNeed = 'approval' | 'disagreement' | 'branch' | 'relay' | 'continuation';
 export type AttentionSubject =
   | { type: 'upgrade'; operationId: string; cli: import('./cli-defaults.ts').CliName }
-  | { type: 'run'; runId: string; repository: string; phase: 'plan' | 'implementation' | 'stage' | 'standalone' | 'legacy'; participants: string[]; commandId: string }
+  | { type: 'run'; runId: string; repository: string; phase: 'plan' | 'implementation' | 'stage' | 'discuss' | 'standalone' | 'legacy'; participants: string[]; commandId: string }
   | { type: 'launch'; launchId: string; projectId: string; worktreeId: string; repository: string; sessionName: string; profileLabel: string }
   | { type: 'helper'; instanceId: string; sessionName: string; profileLabel: string };
 /** Where the existing decision or recovery surface lives. Opening it is navigation only: it performs nothing. */

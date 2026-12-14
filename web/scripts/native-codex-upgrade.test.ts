@@ -140,13 +140,14 @@ int main(int argc, char **argv) {
       assert.equal(work.status, 'rejected'); assert.ok(work.error?.includes(path)); assert.equal(await screen(old), before);
       await release(work.id);
       const first = await plane.submitPlan({ ...selected, requestId, text: 'Plan the fixture', baseline, autoContinue: true, requireApproval: true,
-        turnLimit: 8, confirmReady: true, implementation: { ...selected, agentId: healthy.id, policy: 'peer', handoff: true, branch: baseline } });
+        turnLimit: 8, confirmReady: true, implementation: { ...selected, relay: 'commit', agentId: healthy.id, policy: 'peer', handoff: true, branch: baseline } });
       assert.equal(first.status, 'delivered', first.error ?? '');
       const turn = plane.workflow.execution(first.id)!, draft = turn.planning!, document = '# Fixture plan\n';
       await mkdir(dirname(draft.identity.outputPath), { recursive: true }); await writeFile(draft.identity.outputPath, document);
       await writeFile(draft.resultPath, JSON.stringify({ identity: draft.identity, model: 'fixture', outcome: 'complete',
         outputHash: planHash(document), summary: 'Draft complete', reason: null }));
-      // Correlated synthetic hook evidence exercises the real automatic successor and transport.
+      // The second planner is refused at Start. Capturing the healthy peer cannot clear that refusal.
+      assert.equal(plane.workflow.run(requestId)!.status, 'paused');
       await plane.recordEvent({ event: 'turn_complete', source: 'codex', commandId: first.id, paneId: healthy.identity.paneId,
         identity: healthy.identity, socketPath: healthy.identity.socketPath, sessionId: 'peer', sourceTurnId: first.id,
         prompt: turn.wireText, backgroundState: 'clear', settled: true });

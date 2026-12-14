@@ -44,6 +44,30 @@ export interface BlockedHandoff {
   publicationError: string | null;
   gate: string;
 }
+export interface DiscussionStart {
+  requestId: string;
+  groupId: string;
+  groupRevision: number;
+  registrations: Record<string, string>;
+  text: string;
+  baseline: { branch: string | null; head: string };
+  confirmReady: true;
+}
+export interface AnswerIdentity {
+  runId: string;
+  commandId: string;
+  agentId: string;
+  registrationId: string;
+  briefHash: string;
+}
+export interface DiscussionRun {
+  request: DiscussionStart;
+  group: Group;
+  fingerprint: string;
+  /** One immutable command per selected agent. Absent on older, sequential discussions. */
+  turns?: { agentId: string; commandId: string; error?: string }[];
+  answers: (AnswerIdentity & { sessionId: string; sourceTurnId: string; text: string })[];
+}
 export interface RelayRun {
   id: string;
   repository: string;
@@ -64,10 +88,13 @@ export interface RelayRun {
   implementation?: ImplementationRun;
   planning?: PlanningRun;
   standalone?: StandaloneStart;
+  discussion?: DiscussionRun;
   /** Immutable images frozen and pinned at admission for plain Send, committed work and Plan; every later assignment of the run carries them. */
   attachments?: AttachmentDescriptor[];
   /** Stage relay binding. A staging run without it predates branch-scoped Stage relay and never dispatches another turn. */
   stage?: StageBinding;
+  /** Original text of a direct Stage instruction or existing-change review. */
+  stageBrief?: string;
   interaction?: InteractionHold;
   /** Restoring a checkpoint never automatically starts a successor or a phase. */
   restoredCheckpoint?: boolean;

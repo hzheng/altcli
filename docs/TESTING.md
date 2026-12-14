@@ -75,7 +75,7 @@ store. They cover:
 structured replies and Background profile validation. `web/e2e/agents.spec.ts` exercises a real paused run reaching the Attention
 list, navigation-only Open, Mark seen, launch and Helper destinations, paging, and the three agent kinds with their profiles.
 
-Browser tests cover per-agent Terminal and Control views, explicit readiness, group
+Browser tests cover per-agent terminals, one Control pane per worktree, explicit readiness, group
 selection, command activity across tabs, browser themes and server progression
 with a locked page. They also cover multiple views, pause/takeover, uncertainty
 and unauthorized reads. Assertions use explicit correlated hook fixtures; they do not
@@ -183,7 +183,7 @@ an unexecuted row open; a mock result cannot fill an installed-host row.
 | Finish branch | In a disposable linked worktree on a private socket, launch two installed CLIs, split one session, and open a session of your own there. Finish branch must list both launched sessions with their processes, leave yours running, require the stop acknowledgement while one is working, close only the launched ones by ID, report a detached background process as a survivor, and hand over to removal or discard only after a fresh confirmation. Repeat with a paused run (takeover before the Git step) and with a backend restart mid-close (uncertain, inspection only). |
 
 `web/e2e/native.spec.ts` exercises the real mock API and xterm renderer, including
-late input responses after recovery, paste consent, separate control drafts,
+late input responses after recovery, paste consent, worktree drafts,
 expansion without lease changes, local keyboard claims and the keyboard ownership status (confirmation, transfer
 between panes as one broker decision, cancel during a slow connect) and the keyboard
 focus escape. `web/scripts/terminal-broker.test.ts` covers server resize admission,
@@ -205,6 +205,27 @@ background-task observability or private-device security boundary.
 ## Acceptance scenarios
 
 Use behavior-based tests and label capability stage. N=3/N>3 model tests preserve the target design, but do not mean the first UI release can dispatch more than two selected members. Workspace discovery can list any number in either stage.
+
+### Shared Control and collaboration
+
+Check [the Console workflows](WORKFLOWS.md#shared-control) with one agent,
+two peers and fixed roles as applicable. Record mock browser checks,
+installed CLI runs and physical device tests separately.
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Desktop and phone toolbars | Hover, keyboard focus or tap shows the path, branch, full commit and status without replacing an open panel. Recheck remains accessible. Status (N) opens below the Agents bar and Run settings below the Control bar. Close restores focus. Each Control arrow explains its position relative to Agents. |
+| Activity and the current run | Activity starts collapsed. Its summary and next action stay visible. Expanding Activity shows the current run and agent details. Review plan and checkpoint inspection focus the run. Command history retains its state. Ctrl+Shift+Escape reaches Control access without sending input. |
+| Panel order | Activity and Control move by one row. Boundary arrows stay visible and disabled. From either side, Control can move above or below Agents. Activity moves past both together. Reordering preserves drafts and connections. |
+| Attention and recovery | Activity flags interrupted agents. Control flags access decisions even when collapsed. Recovery stays reachable from the top when Access is offscreen or no agents remain. |
+| Console layout | Agents and Control start open with terminals stacked. A saved layout overrides the default. Side by side falls back to Stacked on phones. Focus shows one terminal. Pane order persists per worktree and sets the first peer. Explicit choices and fixed roles still work. |
+| Collapsing Agents and Control | Agents collapses independently. A hidden terminal keeps its connection and accepts no new input. Control can collapse above or below the terminals. Collapsing either panel preserves the draft and clears readiness. |
+| Request, recipient or action changes | Require fresh readiness. Exercise standalone Send, snapshots, existing-change reviews, keyboard holds and prompt replacement. |
+| Stage and Commit reviews | Give each reviewer the full original request with the correct change. Preserve Stage staging rules, Commit ranges and the turn budget. Unchanged work starts no review. Check objection corrections, oversized requests and incompatible attachments without silently dropping inputs. |
+| Discuss with one or two selected agents | Start every selected answer without waiting for another response. Withhold peer answers. Wait for all dispatched turns before pausing on a failed or uncertain answer. Keep ownership for missing completions. Check overlapping and duplicate completions, restart, unexpected edits and a branch switch at the same commit. |
+| Reuse one of two answers | Only the selected answer and attribution enter the editable request. No delivery occurs until the user starts the next request. |
+| Two initial Plan drafts | Start both even with automatic collaboration off. Verify both before synthesis. Combine once, then assign one review or revision at a time. Solo planning produces a recommendation. |
+| Plan into Stage or Commit | Exercise all approval and automation combinations with the frozen brief and plan. Missing consent, a moved HEAD, disabled Stage or incompatible inputs block entry. Competing approvals cannot start twice or change the chosen handoff. |
 
 ### Workspace, group, and branch scenarios
 
@@ -277,7 +298,8 @@ are requirements for their increments, not executed results.
 
 ### Stage relay and worktree-reuse scenarios
 
-Stage relay rows are implemented locally; worktree-reuse rows describe accepted but unimplemented design (ADR-0013).
+Exercise Stage relay and the [worktree reuse operations](adr/ADR-0013-confirmed-branch-setup.md)
+in disposable checkouts.
 
 | Scenario | Expected behavior |
 | --- | --- |
@@ -319,7 +341,7 @@ Stage relay rows are implemented locally; worktree-reuse rows describe accepted 
 | Empty Review/Relay context | Reviews the assigned incoming revision; nothing inferred from terminal state. |
 | Two overlapping selected/saved groups in a workspace | The frozen phase group bound to the run controls routing; creation order and discovery order do not. |
 | Two browsers see the same publication; browser switches project, locks, or disconnects | One successor; policy and consumption independent of the viewing selection. |
-| Commit-relay manual handoff | Advances without a recovery takeover; the deprecated mode remains unchanged. |
+| Commit-relay manual handoff | The owner can advance a verified waiting turn without taking over the run. |
 | Role change during an active turn | New policy waits for a boundary; old permissions govern that turn. |
 | More than 30 unrelated recent commands | Active execution still tracked. |
 | Worker interrupted or publication incomplete | No fabricated entry; no replay. |
@@ -332,8 +354,8 @@ Stage relay rows are implemented locally; worktree-reuse rows describe accepted 
 | Final `RELAY-OUTCOME` line contradicts the published result | Inconsistent turn; pause; the prose never wins. |
 | Source hook notification lost | Artifact can be rediscovered; no ownership transfer until equivalent correlated lifecycle evidence or explicit human reconciliation is available. The required evidence is not tied to one vendor transport. |
 | Commit exists but another writer is active | Snapshot existence is not safe ownership transfer. |
-| Uncommitted (deprecated) run active on a worktree | A commit-relay run on the same index is refused until it is reconciled or taken over. |
-| Task starts in commit relay with a dirty worktree | Refused with the paths shown; nothing staged, stashed, reset, committed, or discarded. |
+| Stage relay active on a worktree | Refuse a separate Commit relay run on the same index while Stage holds it. |
+| Commit relay starts with uncommitted changes | Show the affected paths and bind confirmation to the captured changes. An empty instruction requests a snapshot. Review of existing commits requires a clean checkout. |
 | Remote worker receives the task | Fetches exact committed code (and the tracked log when the project keeps one) without shared paths or index; journal transfer remains future work. |
 | No PR configured | Local and remote publication still operate. |
 
@@ -344,12 +366,12 @@ Planning and transition scenarios:
 | User starts directly in Implementation | No forced planning step, placeholder drafts, or fabricated approval. |
 | Dirty project at Plan entry | Paths explained; refused until resolved; no automatic stash/reset/commit. |
 | A project writer is already active | None of the selected planning roster is launched into that owned workspace. |
-| Draft path not ignored, or already tracked, at Plan entry | Refuse to dispatch and report the setup mismatch; the controller writes no ignore rule. |
+| Plan starts in a checkout without a plan-specific ignore rule | Working documents stay in AltCLI’s data directory. No checkout file or ignore rule changes. |
 | Draft path or an existing parent is a symlink, special file, or resolves outside the run's plan directory | Refuse before dispatch or capture; an assigned path is not authority to write through it. |
 | The data directory's `plans` root is a link, or resolves inside the bound checkout (for example to an ignored directory) | Refuse at Start before any terminal delivery, and at capture if swapped in mid-run, keeping ownership. |
 | Agent labels similar or containing path characters | Registry-derived safe IDs map to distinct controller-assigned files. |
 | Draft file appears but no completed result exists | Incomplete; no premature cross-review. |
-| Draft file exists but the turn ended without `PLAN-OUTCOME: complete` | Assignment incomplete; barrier closed. |
+| Draft exists but the turn ended without a valid `complete` result | Keep the assignment incomplete and block synthesis. |
 | First agent finishes earlier | Its new result remains withheld from all unfinished required planners until the complete-roster barrier opens. |
 | One of N planners fails or is interrupted | Partial work preserved; its required slot remains incomplete; no automatic reduction to N-1. |
 | Duplicate completion from one planner | Cannot fill another required slot, increase the completion cardinality, or create multiple synthesis actions. |
@@ -411,7 +433,9 @@ Automated fixtures, mock tmux tests, real tmux tests, installed-agent tests, and
 
 ### Result-transport interpretation
 
-Scenarios naming `PLAN-OUTCOME` assume the final-line transport. [ADR-0016](adr/ADR-0016-plan-phase-and-approval.md#result-channel-and-stable-capture) also permits an equivalent correlated structured helper. Under that explicit adapter choice, test the same required identity, decision, findings, content, and lifecycle evidence rather than requiring both transports. A missing valid result is always incomplete.
+Local Plan uses a [structured result file](adr/ADR-0016-plan-phase-and-approval.md#result-channel-and-stable-capture).
+Check the assignment identity, decision, findings, content hash and correlated lifecycle
+evidence. A draft or terminal message alone cannot establish completion.
 
 ## Fixture reliability follow-ups
 
@@ -457,7 +481,7 @@ related rows are condensed without replacing current native/workflow coverage.
 | NB01 | In an isolated home/repository, application Git calls obtain fixture identity without the owner's global config. |
 | NB02 | Repeated two-worker launches retain PID/descendant evidence for the intended instance; neither overwrites the other's record. |
 | NB03–NB06, NG05 | Multiple app writers, including the same pane, may coexist. Duplicate/conflicting sequences cannot duplicate bytes; losing one writer neither revokes another silently nor replays input. Manual input holds conflicting automated dispatch. Current Terminal/Display acquisition replaces old first-key/exclusive-writer expectations. |
-| NB07 | Changing cards/views preserves target drafts and revokes stale readiness under the current linked selection model. No old confirmation sends to a new recipient; any redesigned selection policy needs separate expectations. |
+| NB07 | Changing terminal focus preserves the worktree draft and recipients. Changing recipients clears readiness. An old confirmation cannot send to a new recipient. |
 | NB08, NG01, NG09 | A supported Global AI instance starts without a dummy project. Its exact startup launch can expose login/trust/model prompts through scoped browser access while retaining reservations and truthful needs-attention; no fake readiness or automatic permission bypass. |
 | NB09 | Navigation into a session with incompatible lifetime settings, including destroy-unattached, has tested warning/refusal or documented native consequences; never promise survival without evidence. |
 | NG02–NG04 | The same profile used for both roles creates distinct sessions/conversations. Background jobs never enter the user prompt; settings changed during a job do not rewrite attribution. |

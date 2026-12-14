@@ -1,100 +1,18 @@
 # AltCLI roadmap
 
-**December 13, 2026 · Redesign agent collaboration.** Give each selected agent the original
-request on its first turn. Start with review handoffs, then bring Control into one pane per
-worktree, support Stage after planning and add independent discussion.
+**December 13, 2026.** The next priority is preserving a handoff when an agent
+asks for clarification or the backend restarts. Continue automatically only when
+the controller can prove the next turn is authorized and unsent.
 
 | Priority | Next work | Success for the owner |
 | --- | --- | --- |
-| 1 | [Relay redesign, shared Control and discussion (D58–D60)](#shared-control-and-discussion) | Enter one request, compare independent answers or send work for review against the same request. Choose an eligible relay after planning. |
-| 2 | [Peer relay and restart recovery](#peer-relay-and-restart-recovery) | The next authorized peer gets the right turn once. A brief interruption preserves the work already done. |
-| 3 | [Background and Attention, W0–W4](#proposed-app-wide-assistance-and-completion-work) | Leave the browser, get a useful notice, make one decision and see the outcome on the issue. |
+| 1 | [Peer relay and restart recovery](#peer-relay-and-restart-recovery) | Resume the same run without losing drafts, repeating a delivery or skipping a decision. |
+| 2 | [Background and Attention, W0–W4](#proposed-app-wide-assistance-and-completion-work) | Leave the browser, get a useful notice, make one decision and see the outcome on the issue. |
 | Separate migration | [Managed workspaces, I2–I7](#registered-repositories-and-task-workspaces) | Register a repository, create a task, launch its agents and finish it without enrolling unrelated sessions. |
 
-The relay redesign comes first because it defines what recovery can resume. After a restart,
-AltCLI needs to know who acts next, which request and change they review, and which decisions
-still belong to the owner.
-
-W0–W4 can proceed without changing workspace membership or granting Background new operations.
-For current behavior see [Setup](docs/SETUP.md), [Workflows](docs/WORKFLOWS.md) and the
-[decision ledger](Architecture_Decision.md).
-
-## Shared Control and discussion
-
-**Accepted December 13, 2026 · Implementation pending.** [D58–D60](Architecture_Decision.md#shared-control-and-discussion)
-define four collaboration increments. The current console still has per-agent Implementation
-controls and a separate Plan form. Plan currently leads to Commit on a confirmed task branch.
-
-The [shared Control pane](docs/WORKFLOWS.md#shared-control-for-the-next-console)
-will offer **Discuss**, **Plan → Implement** and **Implement**. The
-[recommended sequence](Architecture_Decision.md#recommended-implementation-order)
-uses the existing workspace admission rules and one- or two-agent groups.
-Step 7 still governs larger planning groups and concurrent drafts.
-
-### 1. Give reviewers the original request
-
-Commit already carries the task for new work. Extend automatic Stage reviews
-to include the same brief as review context. Each agent receives it on its
-first assigned turn, alongside the incoming change when reviewing. Keep the
-reviewer's instructions and any relay note separate from the brief. [ADR-0014](docs/adr/ADR-0014-commit-relay-and-deprecation.md#shared-intent-on-implementation-turns)
-
-**Verify** that both relays deliver the full request on the review turn, even
-when the patch omits a requirement. Unchanged work triggers no review. Check
-existing-change reviews, snapshots and objection corrections. Preserve the Stage baseline and
-staging rules, exact Commit range and turn budget. Reject unsupported inputs
-before dispatch without truncating text or dropping attachments. Stage stays text-only.
-
-### 2. Consolidate Control by worktree
-
-Replace per-agent composers and the separate Plan form with one request for
-all checked agents by default. Show who acts first and who reviews. Let the
-user pick the first implementer for **Peer relay**, show the assigned worker
-for **Worker + reviewer** and hide peer controls for solo. Keep native input
-bound to its terminal. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree) · [ADR-0020](docs/adr/ADR-0020-native-terminals.md)
-
-**Verify** on desktop and phone that switching terminal focus preserves the
-draft and recipients. Changing the request, recipients or action must clear
-readiness. Check keyboard holds, prompt replacement, standalone Send, snapshots
-and reviews of existing changes.
-
-### 3. Allow Stage after planning
-
-Extend Step 6 so the user confirms the handoff up front or at the checkpoint.
-Automatic entry requires advance confirmation. Bind the first actor and handoff
-to the frozen plan and brief. Stage requires two eligible peers, an enabled host
-setting and the confirmed branch and HEAD. Commit requires a task branch and
-supports solo, Peer relay and Worker + reviewer. Keep plan approval, branch
-consent and automatic continuation independent. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope)
-
-**Verify** that both handoffs carry the approved brief and frozen plan under
-all four approval and automation combinations.
-Test missing consent, changed HEAD, disabled Stage, incompatible inputs and
-competing approvals from two clients. Start at most once and never substitute
-another handoff.
-
-### 4. Collect independent answers with Discuss
-
-Assign each selected agent the same brief under one worktree reservation.
-Track each answer against its own agent, command, source turn and brief.
-Withhold peer answers and grant no project or Git writes. Stop after the
-answers settle. Let the user select attributed answers, edit the next prompt
-and explicitly start a discussion, plan or implementation. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) · [ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)
-
-Record the worktree digest and branch or detached state at Start. Recheck both
-before each dispatch and at each settlement. Pause and retain ownership on a
-mismatch or unreadable state.
-
-**Verify** that selecting one of two answers sends nothing until Start and
-only that answer appears in the new request. Test a branch switch at the same commit.
-Before enabling concurrent answers, test overlapping, duplicate and missing
-completions, restart and unknown activity without replay. Keep code edits sequential.
-
-### Open questions and validation
-
-The [open decisions](docs/OPEN-DECISIONS.md#open-choices-and-intentionally-deferred-work)
-include delivery of long briefs and frozen plans to Stage, answer format and
-retention, and provider support for concurrency. Apply the [release checks](#release-gate)
-to each increment and record mock, installed-agent and physical-device results separately.
+W0–W4 can proceed independently of workspace membership. See [Workflows](docs/WORKFLOWS.md)
+for current behavior, the [decision ledger](Architecture_Decision.md) for accepted designs
+and [Testing](docs/TESTING.md#shared-control-and-collaboration) for collaboration checks.
 
 ## Peer relay and restart recovery
 
@@ -120,7 +38,7 @@ Record the changes to [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
 [ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) and
 [ADR-0020](docs/adr/ADR-0020-native-terminals.md) with the implementation.
 
-Follow the [saved collaboration choices](#shared-control-and-discussion). After Plan,
+Follow the [saved collaboration choices](docs/WORKFLOWS.md#shared-control). After Plan,
 restore the confirmed Stage or Commit handoff. If the owner has yet to choose, wait.
 The staging contract stays intact. Automatic recovery of a Stage turn still requires
 equivalent evidence and a separate decision on manual input. Discuss ends with independent
@@ -228,9 +146,7 @@ hold and the queued handoff.
 
 ## Proposed app-wide assistance and completion work
 
-The current [Helper](docs/GLOBAL-AI.md) provides owner-operated reads. [Background](docs/BACKGROUND-ASSISTANT.md)
-can investigate eligible Attention items and propose actions under separate app, host-command and
-risk permissions. Keep the owner's standing permissions and exact one-use grants. Deterministic
+Keep the owner's standing permissions and exact one-use grants for [Background](docs/BACKGROUND-ASSISTANT.md).
 Attention, recovery and notices must work even when no model is available.
 
 The five increments below carry forward the December 12 choices. Land them in order.
@@ -338,9 +254,8 @@ digest at reservation so a receipt can be followed through to its outcome.
 ## Registered repositories and task workspaces
 
 [ADR-0024](docs/adr/ADR-0024-registered-repositories-and-managed-workspaces.md) defines the target.
-I0 and I1 established the decision, registry, pre-registry upgrade gate, repository settings,
-verified workspace lifetimes and launch links. Today Projects still discovers checkouts and
-supports explicit external-agent adoption. I2–I7 form a separate migration, in this order.
+Enforce recorded membership before changing the tmux endpoint. Inspect outside writers
+before switching sockets. Deliver I2–I7 in order.
 
 ### I2 · Use recorded membership everywhere
 
@@ -392,33 +307,29 @@ direct request or become a participant after restart. Keep history and inspectio
 
 ## Migration and implementation sequence
 
-The collaboration sequence preserves [D27 and D28](Architecture_Decision.md). Commit relay precedes
-Plan, and sequential planning precedes concurrent drafting. [Workflows](docs/WORKFLOWS.md) owns
-the current contracts. The [historical roadmap](docs/history/2026-09-16-pre-hardening/ROADMAP.md)
-preserves the earlier console milestones.
+Keep the original step numbers for cross-references. [Open decisions](docs/OPEN-DECISIONS.md)
+tracks longer direct Stage requests, retention of discussion answers and provider support
+for concurrent turns.
 
-| Steps | Current position and remaining work |
+| Step | Remaining work |
 | --- | --- |
-| 1–2 · Local commit relay and fixed roles | Solo, peer and worker/reviewer flows are implemented locally. Retain journal validation, explicit review ranges and the existing Stage relay skill. Commit relay is the task-branch default. Stage relay is optional there and the default on `main` or the recorded default today. |
-| 3 · Policy and recovery | Settled policy changes exist. [Peer relay and restart recovery](#peer-relay-and-restart-recovery) follows the [collaboration redesign](#shared-control-and-discussion). Preserve exact participants, deliberate pauses and takeover semantics. |
-| 4–6 · Assignments, Plan and approval | One or two members draft sequentially. Solo produces a recommendation. With two planners, withhold drafts until both settle, synthesize once and require endorsement of the same revision. Keep one frozen transition, currently into Commit. [D60](#3-allow-stage-after-planning) adds explicit relay choice alongside independent plan approval and branch consent. Native plan mode, queued guidance and membership changes remain open. |
-| 7 · Larger groups and concurrency | Later, validate larger rosters, adapter evidence, permissions, replacement and recovery before enabling three or more planners. Concurrent drafts need independent output ownership and protection of finalized artifacts. Keep implementation limited to one or two members. |
-| 8 · Remote work | Later, require exact published commits, divergence handling, host-specific grants and frozen plan transfer. Remote workers and optional PRs remain deferred. |
+| 3 · Recovery | [Resume interrupted handoffs](#peer-relay-and-restart-recovery) with the original participants, approval choices and turn budget. Preserve deliberate pauses and takeover semantics. |
+| 4–6 · Planning | Decide how to support native plan mode, queued guidance and membership changes without losing the approved brief or reusing stale endorsements. |
+| 7 · Larger planning groups | Validate adapter evidence, permissions, replacement and recovery before enabling three or more planners. Protect independent outputs and finalized drafts. Keep implementation limited to one or two members. |
+| 8 · Remote work | Require exact published commits, divergence handling, host-specific grants and frozen plan transfer. Remote workers and optional PRs remain deferred. |
 
 ## Native terminals and agent launch
 
-The local implementation includes concurrent keyboard input scoped to a worktree, pane-directed delivery,
-image attachments, profile launches, agent recovery, explicit adoptions, CLI defaults and
-confirmed upgrades and relaunch. Keep [terminal behavior](docs/TERMINAL-PROTOCOL.md) and
-[installed-host acceptance](docs/TESTING.md#terminal-and-launch-release-checklist) distinct.
+Use the [terminal protocol](docs/TERMINAL-PROTOCOL.md) and
+[installed-host checklist](docs/TESTING.md#terminal-and-launch-release-checklist) to verify each track.
 
 | Track | Remaining work |
 | --- | --- |
 | M0–M3 · Transport, display, input and recovery | Verify Linux and macOS native transport, desktop and phone writers, keyboard and paste isolation, accessibility, disconnect and the recovery cases above. |
 | M4, M4A and M4B · Launch and images | Exercise installed CLI login, trust, readiness, exact conversation recovery, image insertion and end-to-end Plan/relay attachments in a disposable checkout. |
 | M5–M6 · Remote access and release | Verify private HTTPS/WSS, physical Safari input and IME, suspension, network changes, simultaneous desktop access, host restart and rollback. |
-| B0–B2 · Reliability and launch follow-ups | Keep B0 fixes under regression tests. B1 proposes access to the exact reserved startup pane while preserving its holds. B2 retains image drop and reference management, optional environment profiles and broader image scope. Create & launch belongs to I5. |
-| A1–A4 · Assistance | A1 Helper reads, A2 bounded investigations, A3 in-app Attention and A4 authorized effects exist locally. W0–W4 extend these. Verify actual provider capabilities and decision quality separately. |
+| B1–B2 · Launch follow-ups | B1 proposes access to the exact reserved startup pane while preserving its holds. B2 retains image drop and reference management, optional environment profiles and broader image scope. Create & launch belongs to I5. |
+| Assistance | Verify actual provider capabilities and decision quality separately from the [W0–W4 checks](docs/TESTING.md#proposed-app-wide-assistance-and-completion-checks). |
 
 Linked-task directory move under [ADR-0013](docs/adr/ADR-0013-confirmed-branch-setup.md)
 remains unimplemented. Native iOS, a third supervisor and generalized multi-agent implementation
@@ -426,10 +337,8 @@ remain deferred.
 
 ## Release gate
 
-Use [Testing](docs/TESTING.md) for detailed scenarios. The October Git fixture, WebSocket
-knowledge-base preparation, tmux byte handling, deferred Background startup, idle polling and
-grant-based receipt fixes are present in source. Keep them covered on fresh checkouts. Historical
-CI counts cannot establish the status of a new revision.
+Run the [acceptance scenarios](docs/TESTING.md#acceptance-scenarios) on a fresh checkout.
+Installed-agent and physical-device validation remain open.
 
 - Keep `web/src/contracts/`, `shared/openapi.yaml`, mock fixtures and the applicable ADRs and
   guides synchronized as each change lands. Update [open decisions](docs/OPEN-DECISIONS.md)

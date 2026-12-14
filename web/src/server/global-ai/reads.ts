@@ -42,7 +42,7 @@ const object = (properties: Record<string, Schema>, optional: string[] = []): Sc
 const str: Schema = { type: 'string' }, maybe: Schema = { type: ['string', 'null'] }, int: Schema = { type: 'integer' }, bool: Schema = { type: 'boolean' };
 const record: Schema = { type: 'object' }, maybeRecord: Schema = { type: ['object', 'null'] };
 const list = (items: Schema, maxItems?: number): Schema => ({ type: 'array', items, ...(maxItems ? { maxItems } : {}) });
-const PHASES = ['implementation', 'plan', 'stage-relay', 'instruction'];
+const PHASES = ['implementation', 'plan', 'stage-relay', 'instruction', 'discuss'];
 const ITEM = object({ id: str, key: str, kind: { enum: ['run', 'plan', 'launch', 'upgrade'] }, facets: list(str), subject: record, title: str, detail: str,
   destination: record, revision: int, sourceVersion: int, status: { enum: ['open', 'resolved'] }, openedAt: str, updatedAt: str, resolvedAt: maybe,
   resolution: maybe, seenRevision: { type: ['integer', 'null'] }, stale: bool });
@@ -177,7 +177,7 @@ export class AppReads {
       if (name === 'list_runs') {
         const runs = state.runs;
         data = { runs: runs.slice(0, 40).map(r => ({ id: r.id, workspace: r.repository, status: r.status, reason: r.reason,
-          phase: r.implementation ? 'implementation' : r.planning ? 'plan' : r.stage ? 'stage-relay' : 'instruction', updatedAt: r.updatedAt })),
+          phase: r.discussion ? 'discuss' : r.implementation ? 'implementation' : r.planning && !r.stage ? 'plan' : r.stage ? 'stage-relay' : 'instruction', updatedAt: r.updatedAt })),
           truncated: runs.length > 40 };
       } else {
         const run = this.known(this.services.run(text(args.runId)));
@@ -193,7 +193,7 @@ export class AppReads {
           const plan = run.planning, job = principal.kind === 'job', published = run.implementation?.latestPublication ?? null;
           data = { runId: run.id, workspace: run.repository, updatedAt: run.updatedAt, status: run.status,
             reason: run.reason, currentCommandId: run.currentCommandId, executionStatus: execution?.status ?? 'unknown',
-            phase: run.implementation ? 'implementation' : plan ? 'plan' : run.stage ? 'stage-relay' : 'instruction',
+            phase: run.discussion ? 'discuss' : run.implementation ? 'implementation' : plan && !run.stage ? 'plan' : run.stage ? 'stage-relay' : 'instruction',
             autoContinue: run.autoContinue, automaticTurns: run.automaticTurns, turnLimit: run.turnLimit,
             blockedHandoff: run.blockedHandoff ?? null,
             participants: run.participants.map(p => ({ id: p.id, label: p.label, instance: state.instances.find(i => i.agentId === p.id)?.status ?? 'unknown',

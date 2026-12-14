@@ -62,9 +62,9 @@ export function controlItems(input: ControlInput): ControlSummary {
   const affected = unresolved.reduce((n, m) => n + m.runs, 0);
   // Who holds this checkout's workflow is one of two: the system (the controller's run, in any state) or you. A hold worth naming follows it.
   const holder = status === 'running' || status === 'waiting' || status === 'paused' ? 'system' : 'you';
-  const detail = unresolved.length ? `manual input unresolved${affected ? ` · ${affected} affected run${affected === 1 ? '' : 's'}` : ''}`
-    : k ? `typing in ${k.label}${k.kind === 'this-browser' ? ' (this browser)' : ''}`
-    : status === 'paused' ? 'paused' : status === 'waiting' ? 'waiting for you' : '';
+  const prior = unresolved.length ? `manual input unresolved${affected ? ` · ${affected} affected run${affected === 1 ? '' : 's'}` : ''}` : '';
+  const typing = k && k.kind !== 'unresolved' ? `typing in ${k.label}${k.kind === 'this-browser' ? ' (this browser)' : ''}` : '';
+  const detail = [prior, typing].filter(Boolean).join(' · ') || (status === 'paused' ? 'paused' : status === 'waiting' ? 'waiting for you' : '');
   const summary = detail ? `${holder} · ${detail}` : holder;
   return { summary, attention: items.some((item) => item.attention), items };
 }

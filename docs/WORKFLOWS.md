@@ -2,10 +2,10 @@
 
 For the steps to configure a host and start a run, see [Local setup](SETUP.md).
 The workflows below cover the current local console and the accepted design for
-later increments. Today Plan and Implementation use one or two agents in the
-same checkout. Larger planning rosters, parallel drafts, native CLI plan-mode
-permissions and remote publication remain roadmap work. [Implementation sequence](../ROADMAP.md#migration-and-implementation-sequence)
-The [next console design](#shared-control-for-the-next-console) is recorded separately from today's controls.
+later increments. Discuss, Plan and Implementation use one or two agents in the
+same checkout. See [Shared Control](#shared-control) for the three choices.
+Larger planning rosters, native CLI plan-mode permissions and remote publication
+remain on the [roadmap](../ROADMAP.md#migration-and-implementation-sequence).
 
 ## Executive decision
 
@@ -33,15 +33,15 @@ App discovers projects from tmux and remembered local repository identities
     -> User opens the worktree (agents in its root directory) and confirms its members
        all eligible preselected; checkboxes choose solo / pair / larger group
        current execution requires 1 or 2; larger selections remain visible
-    -> Choose Plan or Implementation and branch intent
+    -> Discuss and stop, or choose Plan & Implement or Implement
 
 Plan (optional)
-    -> Per-member drafts under enabled member/concurrency limits
+    -> One solo recommendation or two independent drafts started together
     -> All required outputs finalized; one shared plan
     -> Sequential refinement and exact-version endorsements
        Solo: explicit recommendation, not independent consensus
     -> Human approval when required, otherwise preauthorized normal gate
-    -> Freeze final text and authority
+    -> Confirm handoff and branch, freeze final text and authority
 
 Implementation setup
     -> Confirm branch choice if required
@@ -63,55 +63,49 @@ data directory. A tracked relay log is optional. Stage relay retains the origina
 staging rules. The decision history and the implemented handoff contracts are
 documented separately. [Design history](DESIGN-MIGRATION.md) · [Handoff skills](SKILLS.md)
 
-## Shared Control for the next console
+<a id="shared-control-for-the-next-console"></a>
 
-**Accepted December 13, 2026 · Not yet available.** Today each Implementation
-pane has its own Control tab and Plan has a separate composer. The next console
-will put one Control pane alongside the worktree's terminals. The user enters
-the request once. All checked agents share it by default, even when only one
-acts first.
+## Shared Control
 
-| | Discuss | Plan → Implement | Implement |
+One Control pane sits alongside the worktree’s terminals. Enter the request
+once. All checked agents share it by default, even when only one acts first.
+
+| | Discuss | Plan & Implement | Implement |
 | --- | --- | --- | --- |
-| First turn | Each agent answers independently | Each agent writes a separate draft outside the checkout | One agent starts work |
-| Can first turns overlap? | Yes, when supported | Yes, when supported | No |
+| Input | **Question** | **Task brief** | **Request** |
+| With two agents | Both answer independently at the same time | Both start separate drafts together outside the checkout | One agent starts work |
 | What follows? | Read the answers and decide what to keep | Refine one plan, reach agreement and apply the approval setting | Review incoming changes against the request |
 | When can project edits begin? | Never | After the authorized transition | On the first work turn |
 | First implementer and eligible relay | Hidden | Under **After planning** | Shown for this run |
-| Example primary action | **Ask both** | **Start planning** | **Start with Codex** |
+| Example primary action | **Ask** with one or both names checked | **Start Plan** | **Send & commit Codex → relay Claude** |
 
-Show only relevant controls. Two peers can choose who implements first and
-select **Stage** or **Commit** where eligible. **Worker + reviewer** fixes
-the first actor and uses Commit. Solo shows one agent without peer controls.
-For **Plan → Implement**, make the handoff explicit before coding and show
-**Require my approval before implementation** separately.
+With one agent, Discuss returns one answer and Plan produces one recommendation.
+With two planners, both start even when automatic collaboration is off. Once
+both drafts are verified, the first planner combines them. Review, revision
+and implementation proceed one turn at a time.
 
-Keep collaboration policy, automatic continuation and the turn limit in
-**Run settings**. Keep standalone **Send**, snapshots and **Review existing
-changes** available as secondary actions with explicit targets.
+For **Plan & Implement** and **Implement**, open **Run settings** on the
+Control bar to choose collaboration policy, automatic continuation and the
+turn limit. Two peers can choose who implements first and select **Stage**
+or **Commit** where eligible. **Worker + reviewer** fixes the first actor
+and uses Commit. **After planning** lets you confirm the handoff now or at
+the checkpoint. **Require my approval before implementation** controls plan
+approval separately.
 
-For example, a two-peer task on a task branch could look like this.
-
-```text
-Control     [✓] Codex   [✓] Claude                       Run settings
-            Discuss       Plan → Implement       [Implement]
-
-Request     [Keep unsent drafts when switching worktrees.           ]
-First agent [Codex ▾]              Relay [Commit ▾]
-
-Codex works first. If Codex commits changes, Claude reviews them
-against your request.
-                                                 [Start with Codex]
-```
+For example, on a task branch, choose **Implement**, set **First agent** to
+Codex and choose **Commit & relay**. If Codex commits changes, Claude reviews
+the commit against your original request. You can also [send one instruction,
+snapshot existing work or request a review](SETUP.md#2--implementation).
 
 The summary names who acts now, who acts later and what they receive.
 Inspecting a terminal never changes that choice. Changes to the request,
 recipients or action require a fresh readiness check.
 
-After **Discuss**, the user can continue discussing, plan or implement.
-They select answers to carry over, review the editable prompt with those
-answers attributed to their authors, then start the new request. Selecting
-an answer sends nothing. [Decision and implementation outline](../Architecture_Decision.md#shared-control-and-discussion)
+**Discuss** ends after the dispatched turns settle. If an answer fails
+verification or activity remains uncertain, the controller pauses for
+inspection. To continue, choose **Add selected answers to request**, review
+the attributed text and start the next request explicitly. Selecting an
+answer sends nothing. [Collaboration decisions](../Architecture_Decision.md#shared-control-and-discussion)
 
 ## Separate workspaces, groups, phases, policies, and handoffs
 
@@ -193,7 +187,7 @@ The current UI uses one workspace group for both phases; each checkbox change pe
 | **Start phase** | Plan; Implementation | Develop a plan first or begin work directly. |
 | **Planning procedure** | Per-member drafts, then sequential shared-plan refinement | Cooperative independent opening for 2+ members; solo produces/refines one recommendation without claiming peer agreement. |
 | **Future planning membership** | 3+ eligible instances after capability enablement | Retained V3 direction, including Gemini; separate from the current two-member execution limit. |
-| **Draft concurrency** | Bounded integer; rollout begins at 1 | Independent of member-count support and unrelated to implementation writer count. |
+| **Draft concurrency** | Up to two initial drafts together | Both must finish before synthesis. Later turns have one writer. |
 | **Implementation collaboration** | Solo when one member; Peer relay or Worker + reviewer when two | Solo is derived from group cardinality, not a self-pair or a third peer policy. |
 | **Implementation handoff** | Commit relay by default on task branches. Stage relay by choice there and by default on `main` or the recorded default | Planning uses neither index tricks nor commits. Do not add solo/N-agent features to the frozen legacy path. |
 | **Implementation branch** | Current task branch; confirmed new branch. Never the default or a configured integration branch. | A workspace-level choice, not a property of a pair of terminals. |
@@ -255,7 +249,7 @@ PROJECT: AltCLI
   Settings redesign   altcli-feat-settings  No agents yet
 ```
 
-Dirty or blocked workspaces remain visible and readable. Plan and existing-candidate review require clean entry; Commit snapshots current uncommitted work without completing pending requests. On a dirty checkout the author's card, with an empty instruction and the Commit & relay follow-up, offers Commit current changes & relay: snapshot first, then review from the selected baseline through the validated snapshot. Selecting current HEAD limits the review to the new snapshot. Dirty input alone does not disable it or add a warning during Send. Readiness messages explain other start blockers; failures do not make the workspace disappear. Distinguish no tmux server, no Git workspace, unknown CLI, dirty files, directory mismatch, active/unknown writers, and detached HEAD. **Recheck** reruns discovery/validation; it does not repair the user's environment.
+Dirty or blocked workspaces remain visible and readable. Plan and existing-candidate review require clean entry; Commit snapshots current uncommitted work without completing pending requests. On a dirty checkout Control, with an empty instruction and the Commit & relay follow-up, offers Commit current changes & relay: snapshot first, then review from the selected baseline through the validated snapshot. Selecting current HEAD limits the review to the new snapshot. Dirty input alone does not disable it or add a warning during Send. Readiness messages explain other start blockers; failures do not make the workspace disappear. Distinguish no tmux server, no Git workspace, unknown CLI, dirty files, directory mismatch, active/unknown writers, and detached HEAD. **Recheck** reruns discovery/validation; it does not repair the user's environment.
 
 ### Default group selection
 
@@ -369,12 +363,15 @@ Other planners: Gemini alternative (not scheduled in this phase)
 | Snapshot current changes, then review (empty instruction, After send: Commit & relay; the relay note goes to the peer) | Not offered | Commit current changes & relay [peer] | Commit current changes & relay [reviewer] |
 | Review every commit after a chosen baseline (default: the recipient's last handoff commit or the task baseline; latest: the last commit only; or a typed commit) | Not offered | Review baseline + Relay [peer] | Review baseline + Relay [reviewer] |
 
-Every action names its actual recipients, and each control sits under the pane of the agent that receives its first delivery. Send and Commit start with the card's own agent (under Worker + reviewer, only the designated worker's card); Relay asks the card's own agent to review (the other member's commits, or under Worker + reviewer only in the designated reviewer's card). Plan-refinement controls operate on the assigned document revision and Plan permissions, never Git status. A generic Send cannot grant implementation writes to a planner or a reviewer-only participant.
+Control names the recipients. For new work, choose the peer who acts first
+or check the fixed worker. For an existing range, choose the reviewing peer
+or select **Review existing changes with [reviewer]** for fixed roles.
+Plan-refinement controls operate on the assigned document revision and Plan permissions, never Git status. A generic Send cannot grant implementation writes to a planner or a reviewer-only participant.
 
 ### Distinct user intentions
 
-On `main` or the recorded default branch, **After send** offers only **Nothing**
-and **Stage relay**, even when settings contain a proposed new branch. Stage relay
+For two peers on `main` or the recorded default branch, **After send** offers
+**Nothing** and **Stage relay**. Stage relay
 sends the instruction through the existing branch-bound staging contract and
 requests peer review if the worktree changes. It needs two agents and Peer relay;
 automatic continuation and the turn limit come from Collaboration settings.
@@ -383,7 +380,7 @@ Control opens on **Commit relay** with Commit and Commit & relay in the menu.
 Choose **Stage relay** for a run that reviews the index and worktree. The readiness check lists the writers it will stop and the manual input it will
 reconcile for this checkout before starting Stage relay.
 
-- **Start in Plan:** confirms the selected group and settings, then starts its N draft assignments under enabled membership/concurrency limits. It does not authorize source-code edits, branch changes, or selecting every discovered pane.
+- **Start Plan** confirms the selected group and settings and starts one or two independent drafts together. Planning grants no permission to edit project files or switch branches.
 - **Send:** one standalone instruction with no automatic commit, branch setup, or relay. It uses the same exact-instance confirmation and execution ownership, but does not invoke the commit-handoff skill or require a clean checkout. An explicit user instruction is needed to authorize a commit. Branch and handoff settings apply only to committed relay actions. A saved continuation preference never silently arms a chain or creates a competing writer. A Send refused before anything reaches the terminal, for example because the agent's CLI executable is missing, ends its run and releases the checkout; the refusal is shown, the draft is kept, and Relaunch or another start needs no Take control.
 - **Send with After send on a task branch:** with a relay follow-up, the **Relay note for [peer]** box is sent as `reviewNote` and reaches the peer's review assignment as `note`. *Commit* submits the existing `kind: work` contract with `handoff: false`: the agent implements the instruction and publishes one handoff commit (captured uncommitted input included), then stops. *Commit & relay* uses `handoff: true`: after validated publication with changed project content, the named peer reviews exactly that commit, from the pre-send HEAD, even when later automatic collaboration is off. No review baseline is sent with new work. A turn that changes nothing publishes a report (a journal-only commit when the tracked log is mirrored) and relays nothing. Branch, identity, readiness and ownership gates are those of Commit.
 - **Relay:** evaluate the displayed committed range on a clean checkout. The Review baseline selector lists every candidate with a short SHA and subject; the earliest (default) is the newest first-parent commit at which the journal records a completed turn of the recipient's, or the task baseline when it records none on this chain, and the latest is HEAD's parent. A typed baseline requires a read-only commit-list preview before confirmation; the baseline is excluded. Changing or previewing a baseline sends nothing. A changed HEAD or range invalidates readiness. No author/date heuristic chooses commits, and log-only ranges are rejected.
@@ -431,40 +428,46 @@ In Projects, **Ask an agent to suggest batches** sends a standalone read-only ad
 
 ## Manual keyboard and launched sessions
 
-The checkout row shows the worktree, its commit and change count, Control access,
-and the current run or next phase. Select the commit state for the path, inspected
-branch and **Recheck**. **Agents (N)** lists every agent in the checkout, its group
-membership, activity evidence, observation time and controller ownership. When a pane shows
-**activity unknown · Mark ready**, inspect its terminal and select the badge to confirm readiness.
-Other activity labels open the agent’s row. The gear opens that agent’s settings in the worktree’s
-**Agents** tab. The monitor there returns to its terminal or, for an excluded agent, its Console status.
-**Run settings** shows the next run’s policy
-and branch choices. **Run details** shows the owned run’s frozen policy and roster.
-These panels share one slot per worktree. Switching away from a recovery confirmation
-requires confirming it afresh. Global Settings holds console preferences, including this browser’s color theme, and host configuration.
+**Activity** keeps the run summary and next action visible when collapsed.
+Expand it for run decisions, agent activity and command history.
+**Review plan** and **Inspect checkpoint** take you directly to the run.
+Check **Status (N)** for group membership, activity evidence and ownership.
+When a pane shows **activity unknown · Mark ready**, inspect its terminal
+before confirming readiness.
 
-In Implementation, each agent’s toolbar has two fixed icon tabs. The terminal prompt
-opens **Terminal** and the sliders open **Control**. Hover or focus either icon for its
-name and help. One agent can show terminal output while you draft an instruction for another. Switching
-a pane preserves its draft and terminal connection and clears readiness. A successful
-send returns only its recipient to Terminal.
+**Run settings** shows the next run’s policy and branch choices. Opening
+**Status (N)**, **Run settings** or **Control access** closes the other two
+and clears pending run confirmations. Leaving a recovery confirmation
+requires confirming it afresh.
 
-Beside **Plan / Implementation**, choose **Parallel** to see the panes side by side
-on wide screens or stacked on phones. Select an agent by its pane heading or by
-focusing its controls. **Focus** shows one pane. Choose an agent from the name
-in its heading. Focus also follows the next agent that starts working. Each pane
-keeps its view when you change layouts. Only the active card offers its readiness
-check. Selecting an agent sends nothing.
+Terminals stack by default. Changing the view preserves the request and first
+actor. Native input stays with its terminal. **Swap agents** exchanges two
+panes. This browser remembers their order per worktree. Reordering
+sets the first panel as the default first peer for new requests. Both planners
+start together. The first panel’s agent combines the two verified drafts.
+**First agent** and **First implementer** can override the peer choice.
+Fixed work roles, group membership and active runs stay unchanged.
 
-Plan setup addresses the whole group. On wide windows, use **Control below** or
-**Control beside** in the Plan control header. On phones, **Open control drawer**
-opens it from the checkout toolbar. Checkout issues share one row with a direct recovery action when available.
-**Review N issues** opens the full list in **Control access**. Decisions appear under **Needs you**,
-with request IDs and input records behind **Details** and routine guidance under **Other notes**. Takeover asks once: **Take control…** ends this
+The three mode buttons appear when the worktree is free. Choosing a mode
+sends nothing. During a committed run, planning or a plain Send, Control shows agent
+panels for interacting with the current run. Pausing keeps the reservation.
+
+Collapsing **Agents** or **Control** keeps your draft and clears readiness.
+[Terminal layouts and input](TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
+
+Checkout issues share one row with a direct recovery action when available.
+**Review N issues** opens the full list in **Control access**. The **Access** button
+on the Control bar names terminals receiving input, including those in another tab.
+Hover over or focus the button to read the full label. Decisions appear under **Needs you**.
+Request IDs and input records have separate disclosures. **Other notes** shows routine
+guidance immediately. **Take control…** asks once for confirmation and ends this
 checkout's controller run, clears an uncertain-request warning, releases an older delivery hold
-and records your decision on earlier manual input, stopping at the first refusal. The checkout row and the global Attention entry lead to recovery. For unknown activity, use **Mark ready** on the agent’s badge after inspecting its terminal. The current run’s next step stays in the checkout row. It is never required
-first: each action's readiness check beside it lists the consequences of any hold and clears those
-holds when the action runs. Terminal observation opens automatically. A terminal's **Terminal /
+and records your decision on earlier manual input, stopping at the first refusal.
+The Control bar and global Attention entry lead to recovery. For unknown activity,
+use **Mark ready** on the agent’s badge after inspecting its terminal. You can use
+recovery actions without taking the run’s next step first. The readiness check beside
+each action lists the consequences of any hold and clears those holds when the action
+runs. Terminal observation opens automatically. A terminal's **Terminal /
 Display** toggle enables or ends input on that connection, and toggling again resets a failed one;
 several terminals and browsers can write independently. Each verified worktree has its own manual-input barrier; an unknown target or an older period holds every worktree. Input stays on the original pane; use a desktop client for tmux bindings and navigation.
 Focus grants nothing.

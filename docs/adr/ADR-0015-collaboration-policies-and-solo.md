@@ -23,20 +23,18 @@ Relationship: The participant/action scope of ADR-0011 when the new policies are
 
 ## Shared Control for a worktree
 
-**December 13, 2026 · Accepted design (D58–D59). Implementation pending.** The current
-console ties Implementation controls to individual panes and gives Plan a
-separate composer. That makes the user choose a terminal to describe a task
-the whole group should understand. A reviewer who only sees a diff can miss
-requirements the author left out.
+**December 13, 2026 · D58 and D59 implemented locally.** The worktree
+composer replaces the separate Implementation and Plan forms. Discuss
+supports one or two checked members.
 
 Give each worktree **one Control pane and one task brief**. Default to all
 checked group members. Start binds the exact group and brief. Each participant
 receives the same user request on their first assigned turn, alongside their
 own action, permissions and any incoming work. Sharing the brief schedules no
 extra turn. Terminal focus controls observation and native input stays with
-its pane. See the [control choices](../WORKFLOWS.md#shared-control-for-the-next-console).
+its pane. See the [control choices](../WORKFLOWS.md#shared-control).
 
-The user chooses **Discuss**, **Plan → Implement** or **Implement**. Plan and
+The user chooses **Discuss**, **Plan & Implement** or **Implement**. Plan and
 Implementation retain distinct permissions and approval rules. Documents are
 the planning handoff. Run settings still govern Peer relay, Worker + reviewer,
 automatic continuation and the turn limit. The first implementer choice applies
@@ -46,8 +44,8 @@ only to peers. A fixed worker goes first, and solo has one actor.
 
 Discuss ends with one independent answer per selected agent. It grants no
 project or Git writes and requires no synthesis, endorsements or coding
-decision. The controller can [run answers concurrently](ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)
-within verified limits. Workspace admission and group limits still apply,
+decision. With two members selected, the controller [starts both answers together](ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers).
+Workspace admission and group limits still apply,
 including [managed workspace admission](ADR-0024-registered-repositories-and-managed-workspaces.md#product-boundary)
 when enabled.
 
@@ -84,7 +82,7 @@ Planning adds "draft independently", "synthesize the shared plan", and "review/i
 | Editable output | Assigned draft or unified plan in AltCLI's data directory | In-scope project files according to role |
 | Decision record | Structured controller-held result | Published result recorded in the handoff journal, optionally mirrored into a tracked log |
 | Version history | Controller snapshots/records | Git commits plus the journal's archived patches |
-| Initial concurrency | N assigned drafts, at most `maxConcurrentDrafts` active (parallel execution added in the last planning step) | One writer/publisher per task workspace |
+| Initial concurrency | Both selected planners draft at the same time. Larger groups remain deferred. | One writer/publisher per task workspace |
 | Later progression | Sequential peer refinement and approval checkpoint | Peer relay or fixed worker/reviewer policy |
 
 Document storage is not a third user-facing relay mode; the phase supplies artifact and permission rules. Multi-agent planning extends the existing phase rather than adding an N-agent supervision product. Initial implementation groups have one or two distinct members: solo work for one; peer or fixed worker/reviewer cooperation for two. More-than-two-agent implementation remains deferred. A group is the participant abstraction, not a requirement to add two role slots.

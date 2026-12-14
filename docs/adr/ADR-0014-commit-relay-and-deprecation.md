@@ -10,11 +10,13 @@ This documentation-only change does not enable the described features.
 
 ### Shared intent on implementation turns
 
-**December 13, 2026 · Accepted design (D58, D60). Implementation pending.**
+**December 13, 2026 · D58 and D60 implemented locally.**
 The [shared Control pane](ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree)
-supersedes the per-agent composer layout below. Commit already supplies the
-task separately from the turn instruction and optional reviewer note. Today
-an automatic Stage review receives the relay command without the original task.
+supersedes the per-agent layout below. Commit supplies the task separately
+from the instruction and reviewer note. Direct Stage preflights the full
+review context with each relay prompt and marker before dispatch. After
+planning, each Stage turn gets a new external text snapshot of the frozen
+brief and plan. This keeps long approved plans within the terminal limit.
 
 For new work with either relay, the first agent acts on the brief. When there
 is a qualifying change, give the reviewer that same brief and the incoming

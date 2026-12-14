@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CommandRecord, TurnEvent } from '../contracts/api.ts';
-import type { BackgroundEvidence, Execution, HistoryExport, HookEvent, HookReceipt, ManagedSession, ProcessRecord, RelayRun, StartInput } from '../contracts/workflow.ts';
+import type { AnswerIdentity, DiscussionRun, BackgroundEvidence, Execution, HistoryExport, HookEvent, HookReceipt, ManagedSession, ProcessRecord, RelayRun, StageBinding, StartInput } from '../contracts/workflow.ts';
 import type { BranchState } from '../contracts/implementation.ts';
+export type AnswerCapture = { identity: AnswerIdentity; text: string } | { error: string };
 /** The checkout's branch (null on detached HEAD) and HEAD, as read at a Stage relay completion. */
 type StageObservation = Pick<BranchState, 'branch' | 'head'>;
 import { AppError } from '../core/errors.ts';
@@ -27,8 +28,11 @@ const hash = (value: unknown) => createHash('sha256').update(json(canonical(valu
 const flat = (text: string | null | undefined) => (text ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
 const identityMatches = (a: ManagedSession['identity'], b?: HookEvent['identity']) => !!b &&
   (['paneId', 'panePid', 'serverPid', 'serverStarted', 'socketPath'] as const).every((k) => a[k] === b[k]);
+export function stageReviewContext(brief?: string) {
+  return brief ? `Check the incoming changes for defects and omitted requirements. Original request (review context only):\n${brief}` : undefined;
+}
 export function wireText(input: StartInput, session: ManagedSession): string {
-  const text = input.kind === 'relay' ? `${session.relayPrompt}: ${input.text ?? ''}`.trimEnd() : input.text!;
+  const text = input.kind === 'relay' ? `${session.relayPrompt}:${input.text ? ` ${input.text}` : ''}` : input.text!;
   const wire = `${text} [altcli-command:${input.requestId}]`;
   if (new TextEncoder().encode(wire).length > 2000) throw new AppError('INVALID_TEXT', 'The text plus its 54-byte correlation marker exceeds 2,000 UTF-8 bytes. Shorten the text.');
   return promptText(wire);
@@ -128,12 +132,26 @@ export class WorkflowStore {
   runsOf(commandIds: string[]): Map<string, { runId: string; pairId: string | null; groupId: string | null; repository: string }> {
     if (!commandIds.length) return new Map();
     const rows = this.store.db.prepare(`SELECT t.id AS id, t.run_id AS runId, json_extract(r.value, '$.repository') AS repository, json_extract(r.value, '$.pairId') AS pairId,
-      COALESCE(json_extract(r.value, '$.implementation.group.id'), json_extract(r.value, '$.planning.group.id'), json_extract(r.value, '$.standalone.groupId'), json_extract(r.value, '$.pairId')) AS groupId
+      COALESCE(json_extract(r.value, '$.implementation.group.id'), json_extract(r.value, '$.planning.group.id'), json_extract(r.value, '$.standalone.groupId'), json_extract(r.value, '$.discussion.group.id'), json_extract(r.value, '$.pairId')) AS groupId
       FROM workflow_turns t JOIN workflow_runs r ON r.id = t.run_id WHERE t.id IN (${commandIds.map(() => '?').join(',')})`).all(...commandIds) as {id:string;runId:string;repository:string;pairId:string|null;groupId:string|null}[];
     return new Map(rows.map((row) => [row.id, { runId: row.runId, pairId: row.pairId, groupId: row.groupId, repository: row.repository }]));
   }
+  private assignedIds(run: RelayRun): string[] {
+    if (run.discussion?.turns) return run.discussion.turns.map(t => t.commandId);
+    const plan = run.planning;
+    if (plan?.step === 'drafts' && !plan.next) {
+      return plan.required.map(id => plan.drafts[id]!).filter(d => d.status !== 'queued').map(d => d.commandId);
+    }
+    return [run.currentCommandId];
+  }
+  assigned(run: RelayRun, id: string): boolean {
+    return this.assignedIds(run).includes(id);
+  }
+  executionsFor(run: RelayRun): Execution[] {
+    return this.assignedIds(run).map(id => this.execution(id)!).filter(Boolean);
+  }
   activeExecutions(): Execution[] {
-    return this.runs().filter((r) => ['running','waiting','paused'].includes(r.status)).map((r) => this.execution(r.currentCommandId)!).filter(Boolean);
+    return this.runs().filter((r) => ['running','waiting','paused'].includes(r.status)).flatMap(r => this.executionsFor(r));
   }
   owner(lockKey: string): string | null {
     return (this.store.db.prepare('SELECT run_id FROM workflow_owners WHERE lock_key=?').get(lockKey) as {run_id:string} | undefined)?.run_id ?? null;
@@ -167,11 +185,12 @@ export class WorkflowStore {
   /** Called in the interaction reservation transaction, before any terminal side effect. */
   beginKeyboard(id: string): void {
     const run = this.run(id)!;
-    if (!run.implementation && !run.planning && !run.standalone && !run.stage) throw new AppError('LEGACY_OWNED', `Settle or take over the pre-upgrade staging run on ${run.repository} before native input.`, 409);
-    const turn = this.execution(run.currentCommandId);
-    if (run.status === 'running' && turn?.status !== 'delivered') throw new AppError('DELIVERY_PENDING', 'Wait for the current delivery before taking keyboard.', 409);
+    if (!run.implementation && !run.planning && !run.standalone && !run.stage && !run.discussion) throw new AppError('LEGACY_OWNED', `Settle or take over the pre-upgrade staging run on ${run.repository} before native input.`, 409);
+    const pending = run.discussion || run.planning?.step === 'drafts' ? this.executionsFor(run).some(t => !['delivered', 'finished'].includes(t.status))
+      : this.execution(run.currentCommandId)?.status !== 'delivered';
+    if (run.status === 'running' && pending) throw new AppError('DELIVERY_PENDING', 'Wait for the current delivery before taking keyboard.', 409);
     // Stage relay has no validated checkpoint to review, so keyboard input faults it: it continues only through takeover.
-    const fault = !!run.stage || run.status === 'paused' || run.pauseRequested || run.interaction?.fault === true;
+    const fault = !!run.stage || !!run.discussion || run.status === 'paused' || run.pauseRequested || run.interaction?.fault === true;
     run.interaction = { revision: (run.interaction?.revision ?? 0) + 1, active: true, fault, origin: 'keyboard',
       ...(run.status === 'waiting' ? { disposition: 'waiting' as const } : {}) };
     if (run.status === 'waiting') { run.status = 'paused'; run.reason = 'Manual keyboard input holds this validated checkpoint.'; }
@@ -179,7 +198,7 @@ export class WorkflowStore {
   }
   beginInteraction(input: InteractionInput): void {
     const run = this.run(input.runId); const turn = this.execution(input.commandId);
-    if (!run || (!run.implementation && !run.planning && !run.standalone) || run.status !== 'running' || run.pauseRequested || run.interaction?.fault ||
+    if (!run || run.stage || (!run.implementation && !run.planning && !run.standalone) || run.status !== 'running' || run.pauseRequested || run.interaction?.fault ||
       run.currentCommandId !== input.commandId || turn?.status !== 'delivered' || turn.agentId !== input.agentId ||
       turn.sessionId !== input.sessionId || turn.sourceTurnId !== input.sourceTurnId || (run.interaction?.revision ?? 0) !== input.expectedRevision ||
       run.participants.find((p) => p.id === input.agentId)?.registrationId !== input.registrationId) throw new AppError('INTERACTION_CHANGED', 'The current assignment or input revision changed. Refresh; nothing was sent.', 409);
@@ -221,14 +240,18 @@ export class WorkflowStore {
   /** Where a plain Send's input manifest lives: beside the assignments, outside every checkout. */
   manifestPath(commandId: string): string { return join(this.assignmentDirectory, `${commandId}.input.json`); }
   start(input: StartInput, participants: ManagedSession[], pairId: string | null, implementation?: ImplementationRun, planning?: PlanningRun, standalone?: StandaloneStart,
-    attachments: AttachmentDescriptor[] = []): Execution {
+    attachments: AttachmentDescriptor[] = [], discussion?: DiscussionRun): Execution {
     const first = participants.find((s) => s.id === input.agentId)!;
     // Validation before any durable write.
-    const wire = implementation || planning ? '' : standalone && attachments.length ? manifestWire(input.requestId, this.manifestPath(input.requestId)) : wireText(input, first);
+    const wire = discussion ? this.discussionWire(input.requestId) : implementation || planning ? '' : standalone && attachments.length ? manifestWire(input.requestId, this.manifestPath(input.requestId)) : wireText(input, first);
     return this.store.db.transaction(() => {
       const existing = this.execution(input.requestId);
       if (existing) {
         const existingRun = this.run(existing.runId)!;
+        if (discussion || existingRun.discussion) {
+          if (!discussion || !existingRun.discussion || hash(discussion.request) !== hash(existingRun.discussion.request)) throw new AppError('ID_CONFLICT', 'Request ID already used.', 409);
+          return existing;
+        }
         if (hash(existingRun.standalone ?? null) !== hash(standalone ?? null)) throw new AppError('ID_CONFLICT', 'This request ID is bound to another instruction.', 409);
         if (planning && existingRun.planning) {
           if (hash(existingRun.planning.request) !== hash(planning.request)) throw new AppError('ID_CONFLICT', 'This request ID is bound to another planning request.', 409);
@@ -253,12 +276,28 @@ export class WorkflowStore {
       const run: RelayRun = { id: input.requestId, repository: first.repository, lockKey, pairId, participants,
         autoContinue: input.autoContinue === true, pauseOnObjection: input.pauseOnObjection === true, pauseRequested: false, status: 'running', reason: 'Waiting for this command to finish.',
         currentCommandId: input.requestId, automaticTurns: 0, turnLimit: input.turnLimit ?? DEFAULT_TURN_LIMIT, createdAt: timestamp, updatedAt: timestamp,
-        ...(implementation ? { implementation } : {}), ...(planning ? { planning } : {}), ...(standalone ? { standalone } : {}),
-        ...(!implementation && !planning && !standalone && input.stage ? { stage: { branch: input.stage.branch, head: input.stage.head } } : {}),
+        ...(discussion ? { discussion } : {}), ...(implementation ? { implementation } : {}), ...(planning ? { planning } : {}), ...(standalone ? { standalone } : {}),
+        ...(!implementation && !planning && !standalone && input.stage ? { stage: { branch: input.stage.branch, head: input.stage.head }, ...(input.text ? { stageBrief: input.text } : {}) } : {}),
         ...(attachments.length ? { attachments } : {}) };
       const turn: Execution = planning ? this.planTurn(run) : implementation ? this.commitTurn(run, first.id, implementation.request.kind !== 'review' ? 'work' : implementation.policy === 'peer' ? 'review_and_improve' : 'review', input.text ?? '', input.handoff === true, input.requestId) : { commandId: input.requestId, runId: run.id, agentId: first.id, input, wireText: wire,
         status: 'planned', sessionId: null, sourceTurnId: null, continuation: false, baselineProcesses: null, baselineWorktree: null };
       if (input.replaceDraft !== undefined) turn.input.replaceDraft = input.replaceDraft;
+      if (planning && planning.required.length === 2) {
+        this.saveExecution(this.planTurn(run, { agentId: planning.required[1]!, action: 'draft' }));
+        // Moving the second grant to Start must not increase the authorized automatic budget.
+        if (run.autoContinue) run.automaticTurns++;
+        run.reason = 'Waiting for both independent drafts.';
+      }
+      if (discussion) {
+        // Freeze all independent assignments under the same owner before the first terminal write.
+        discussion.turns = participants.map(({ id: agentId }) => {
+          const commandId = agentId === first.id ? turn.commandId : randomUUID();
+          if (commandId !== turn.commandId) this.saveExecution({ ...turn, commandId, agentId,
+            input: { ...input, requestId: commandId, agentId }, wireText: this.discussionWire(commandId) });
+          return { agentId, commandId };
+        });
+        run.reason = 'Waiting for independent answers.';
+      }
       this.saveRun(run); this.saveExecution(turn);
       if(this.store.db.prepare('SELECT 1 FROM launch_reservations WHERE index_path=?').get(lockKey)) throw new AppError('LAUNCH_BUSY', 'An unresolved launch owns this checkout.', 409);
       this.store.db.prepare('INSERT INTO workflow_owners(lock_key,run_id) VALUES (?,?)').run(lockKey, run.id);
@@ -270,7 +309,7 @@ export class WorkflowStore {
   claim(id: string): Execution | null {
     return this.store.db.transaction(() => {
       const turn = this.execution(id); const run = turn && this.run(turn.runId);
-      if (!turn || !run || run.interaction?.active || run.status !== 'running' || run.currentCommandId !== id || turn.status !== 'planned' || (run.implementation && run.implementation.setup !== 'ready')) return null;
+      if (!turn || !run || run.interaction?.active || run.status !== 'running' || !this.assigned(run, id) || turn.status !== 'planned' || (run.implementation && run.implementation.setup !== 'ready')) return null;
       if (this.store.db.prepare(`SELECT 1 FROM keyboard_sessions WHERE (json_extract(value,'$.live')=1 OR json_extract(value,'$.reconciliationRequired')=1) AND (json_extract(value,'$.scope.indexPath') IS NULL OR json_extract(value,'$.scope.indexPath')=?) LIMIT 1`).get(run.lockKey)) return null;
       turn.status = 'dispatching'; this.saveExecution(turn); return turn;
     }).immediate();
@@ -282,18 +321,56 @@ export class WorkflowStore {
       turn.baselineProcesses = baselineProcesses; turn.baselineWorktree = baselineWorktree; this.saveExecution(turn);
       // A refusal wrote nothing to the terminal, and a plain Send has no successor: nothing is left to reconcile, so release the checkout.
       if (turn.status === 'rejected' && run.standalone && !turn.continuation) this.stop(run, `${record.error ?? 'The server refused this instruction.'} Nothing was sent; the checkout was released.`, true);
-      else if (turn.status !== 'delivered') this.stop(run, record.error ?? 'Delivery requires human reconciliation.');
+      else if (turn.status !== 'delivered') this.failTurn(run, turn, record.error ?? 'Delivery requires human reconciliation.');
     }).immediate();
   }
   dispatchFailed(id: string): void {
-    const turn = this.execution(id)!; turn.status = 'uncertain'; this.saveExecution(turn);
-    this.stop(this.run(turn.runId)!, 'Delivery may have occurred. Inspect the terminal; it will not be replayed.');
+    this.store.db.transaction(() => {
+      const turn = this.execution(id)!; turn.status = 'uncertain'; this.saveExecution(turn);
+      this.failTurn(this.run(turn.runId)!, turn, 'Delivery may have occurred. Inspect the terminal; it will not be replayed.');
+    }).immediate();
+  }
+  private failTurn(run: RelayRun, turn: Execution, reason: string): void {
+    const turns = run.discussion?.turns;
+    if (!turns) {
+      if (run.planning?.step === 'drafts' && this.assigned(run, turn.commandId)) run.currentCommandId = turn.commandId;
+      return this.stop(run, reason);
+    }
+    if (run.status !== 'running' && run.status !== 'paused') return;
+    const failed = turns.find(t => t.commandId === turn.commandId)!;
+    failed.error ??= reason;
+    // A failed initial transport cannot authorize further input. Already dispatched peers still report independently.
+    if (['rejected', 'uncertain', 'planned'].includes(turn.status)) for (const peer of turns) {
+      const other = this.execution(peer.commandId)!;
+      if (other.status === 'planned') {
+        peer.error = 'Skipped before delivery because another assignment failed.';
+        other.status = 'rejected'; this.saveExecution(other);
+      }
+    }
+    this.updateDiscussion(run);
+  }
+  private updateDiscussion(run: RelayRun): void {
+    const { turns, answers } = run.discussion!;
+    // A pause, restart or keyboard hold cannot be lifted by late evidence.
+    if (run.status === 'paused') return this.saveRun(run);
+    if (!turns || run.pauseRequested || run.interaction?.active) return this.stop(run, 'Discussion paused. Inspect the answers and all writers before taking over.');
+    const pending = turns.find(t => !t.error && !answers.some(a => a.commandId === t.commandId));
+    const failed = turns.find(t => t.error);
+    if (pending) {
+      run.currentCommandId = pending.commandId;
+      const label = run.participants.find(p => p.id === pending.agentId)!.label;
+      run.reason = `Waiting for ${label}’s independent answer.${failed ? ' Inspection will be required.' : ''}`;
+      this.saveRun(run);
+    } else if (failed) {
+      run.currentCommandId = failed.commandId;
+      this.stop(run, `Discussion requires inspection. ${failed.error}`);
+    } else this.stop(run, 'Independent answers collected. Choose what to include in a new request.', true);
   }
   /** `evidence` is the server's own background-work reading for this completion; it is consulted only when the hook reports unknown.
    * `worktree` is the worktree digest read at this completion for a handoff instruction; null when not gathered or unreadable.
    * `stage` is the checkout's branch and HEAD read at a Stage relay completion; null when not gathered or unreadable. */
   receive(input: HookEvent, evidence: BackgroundEvidence | null = null, worktree: string | null = null, publication: PublicationResult | null = null, planCapture: PlanCapture | null = null,
-    stage: StageObservation | null = null): HookReceipt {
+    stage: StageObservation | null = null, answer: AnswerCapture | null = null): HookReceipt {
     if (input.event === 'session_started') return { accepted: false, reason: 'Session startup is display evidence only.', event: null };
     if (!input.commandId || !input.sourceTurnId || !input.sessionId || !input.identity || input.event === 'outcome') {
       // Old hooks/follow-ups remain diagnostic only. They can never complete a newer command.
@@ -307,12 +384,12 @@ export class WorkflowStore {
     return this.store.db.transaction(() => {
       const row = this.store.db.prepare('SELECT digest,receipt FROM workflow_events WHERE id=?').get(key) as {digest:string;receipt:string|null} | undefined;
       if (row && row.digest !== digest) {
-        const turn = this.execution(input.commandId!); if (turn) this.stop(this.run(turn.runId)!, 'Conflicting payload for an existing lifecycle event.');
+        const turn = this.execution(input.commandId!); if (turn) this.failTurn(this.run(turn.runId)!, turn, 'Conflicting payload for an existing lifecycle event.');
         return { accepted: false, reason: 'Lifecycle event identity conflict.', event: null };
       }
       if (row?.receipt) return JSON.parse(row.receipt) as HookReceipt;
       if (!row) this.store.db.prepare('INSERT INTO workflow_events(id,command_id,digest,value) VALUES (?,?,?,?)').run(key, input.commandId, digest, json(input));
-      return this.apply(key, input, evidence, worktree, publication, planCapture, stage);
+      return this.apply(key, input, evidence, worktree, publication, planCapture, stage, answer);
     }).immediate();
   }
   /** Lifecycle events that arrived before the terminal transport returned. The caller gathers evidence per event. */
@@ -320,7 +397,7 @@ export class WorkflowStore {
     return (this.store.db.prepare('SELECT value FROM workflow_events WHERE command_id=? AND receipt IS NULL ORDER BY rowid').all(id) as {value:string}[])
       .map((row) => JSON.parse(row.value) as HookEvent);
   }
-  private apply(key: string, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null, publication: PublicationResult | null, planCapture: PlanCapture | null, stage: StageObservation | null): HookReceipt {
+  private apply(key: string, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null, publication: PublicationResult | null, planCapture: PlanCapture | null, stage: StageObservation | null, answer: AnswerCapture | null): HookReceipt {
     const done = (reason: string, event: TurnEvent | null = null, completion?: HookReceipt['completion']): HookReceipt => {
       const state = completion ?? (event && input.event === 'turn_complete' ? this.execution(input.commandId!)?.status === 'finished' ? 'finished' : 'pending' : undefined);
       const receipt: HookReceipt = { accepted: event !== null, reason, event, ...(state ? { completion: state } : {}) };
@@ -328,7 +405,8 @@ export class WorkflowStore {
       return receipt;
     };
     const turn = this.execution(input.commandId!); const run = turn && this.run(turn.runId);
-    if (!turn || !run || run.currentCommandId !== turn.commandId || !['running','paused'].includes(run.status)) return done('Late or unknown command; no workflow transition.');
+    if (!turn || !run || !this.assigned(run, turn.commandId) || !['running','paused'].includes(run.status)) return done('Late or unknown command; no workflow transition.');
+    if (run.discussion?.turns?.some(t => t.commandId === turn.commandId && t.error)) return done('Discussion assignment already requires inspection.');
     const participant = run.participants.find((s) => s.id === turn.agentId)!;
     const current = this.store.sessions().find((s) => s.id === participant.id) as ManagedSession | undefined;
     if (input.event === 'turn_interrupted' && (input.source !== 'codex' || input.source !== participant.agentType || !input.cliPid || input.cliPid !== participant.cliPid || !input.startedAt ||
@@ -337,13 +415,13 @@ export class WorkflowStore {
       return done('Stale or mismatched interruption; no workflow transition.');
     }
     if (current?.registrationId !== participant.registrationId || input.source !== participant.agentType || !identityMatches(participant.identity, input.identity)) {
-      this.stop(run, 'Worker instance changed. Reconcile and re-register before continuing.'); return done(run.reason);
+      this.failTurn(run, turn, 'Worker instance changed. Reconcile and re-register before continuing.'); return done(run.reason);
     }
     if (turn.status === 'planned' || turn.status === 'uncertain' || turn.status === 'rejected') return done('Command was not confirmed delivered; manual reconciliation required.');
     if (turn.status === 'dispatching') return { accepted: false, reason: 'Buffered until delivery is established.', event: null };
     if (turn.status === 'finished') return done('This command already has a completion.');
     if (turn.status === 'interrupted') return done('This command was interrupted; completion cannot resume it.');
-    if (input.cliPid && input.cliPid !== participant.cliPid) { this.stop(run, 'The CLI process changed. Reconcile this worker.'); return done(run.reason); }
+    if (input.cliPid && input.cliPid !== participant.cliPid) { this.failTurn(run, turn, 'The CLI process changed. Reconcile this worker.'); return done(run.reason); }
     if (flat(input.prompt) !== flat(turn.wireText)) {
       if (input.event === 'turn_complete' && flat(input.prompt).includes(flat(turn.wireText))) {
         // Codex also notifies for auxiliary turns (thread-title generation) whose prompt quotes the user prompt, marker
@@ -356,20 +434,20 @@ export class WorkflowStore {
         }
         return done('A prompt that only quotes the delivered command is not its completion.');
       }
-      this.stop(run, 'The CLI prompt differs from the delivered command. Check for leftover or queued input.'); return done(run.reason);
+      this.failTurn(run, turn, 'The CLI prompt differs from the delivered command. Check for leftover or queued input.'); return done(run.reason);
     }
     // The registration pins the physical worker (pane identity, CLI pid at dispatch); the CLI's logical session is pinned only
     // within a command, so a chat reset between commands (Codex /new, Claude /clear) needs no re-registration.
-    if (turn.sessionId && (turn.sessionId !== input.sessionId || turn.sourceTurnId !== input.sourceTurnId)) { this.stop(run, 'The completion did not match the acknowledged source turn.'); return done(run.reason); }
+    if (turn.sessionId && (turn.sessionId !== input.sessionId || turn.sourceTurnId !== input.sourceTurnId)) { this.failTurn(run, turn, 'The completion did not match the acknowledged source turn.'); return done(run.reason); }
     if (input.source === 'claude' && input.event === 'turn_complete' && !turn.sourceTurnId) {
-      this.stop(run, 'No matching UserPromptSubmit acknowledgment. Update hooks and reconcile.'); return done(run.reason);
+      this.failTurn(run, turn, 'No matching UserPromptSubmit acknowledgment. Update hooks and reconcile.'); return done(run.reason);
     }
     turn.sessionId = input.sessionId!; turn.sourceTurnId = input.sourceTurnId!; this.saveExecution(turn);
     if (input.event === 'turn_started') return done('Source turn acknowledged.', this.asTurnEvent(input, participant.id, null));
     if (input.event === 'turn_interrupted') {
       turn.status = 'interrupted'; this.saveExecution(turn);
-      run.pauseRequested = true;
-      this.stop(run, 'The assigned CLI turn was interrupted. Inspect unfinished work and background writers before taking over; no handoff was accepted.');
+      if (!run.discussion) run.pauseRequested = true;
+      this.failTurn(run, turn, 'The assigned CLI turn was interrupted. Inspect unfinished work and background writers before taking over; no handoff was accepted.');
       return done(run.reason);
     }
     if (turn.completion && (input.completionSequence ?? 0) <= (turn.completion.completionSequence ?? 0)) return done('Older completion observation; no workflow transition.');
@@ -392,22 +470,43 @@ export class WorkflowStore {
       return done(gate, event, input.settled === true && background.state === 'clear' ? 'finished' : 'pending');
     }
     if (input.settled !== true || background.state !== 'clear') {
-      this.stop(run, background.state === 'active' ? `Background work remains active${background.detail ? ` (${background.detail})` : ''}; ownership was not transferred.`
+      this.failTurn(run, turn, background.state === 'active' ? `Background work remains active${background.detail ? ` (${background.detail})` : ''}; ownership was not transferred.`
         : 'Completion or background-work state is unknown; inspect the workers.');
       return done(run.reason, event);
     }
     turn.status = 'finished'; this.saveExecution(turn);
+    if (run.discussion) {
+      const { answers } = run.discussion;
+      if (!answer || 'error' in answer) this.failTurn(run, turn, answer?.error ?? 'No validated discussion answer.');
+      else if (answer.identity.commandId !== turn.commandId || answer.identity.agentId !== turn.agentId ||
+        answer.identity.runId !== run.id || answer.identity.registrationId !== participant.registrationId)
+        this.failTurn(run, turn, 'The answer does not match the expected participant and command.');
+      else {
+        answers.push({ ...answer.identity, text: answer.text, sessionId: turn.sessionId!, sourceTurnId: turn.sourceTurnId! });
+        const order = run.participants.map(p => p.id);
+        answers.sort((a, b) => order.indexOf(a.agentId) - order.indexOf(b.agentId));
+        this.updateDiscussion(run);
+      }
+      return done(run.reason, event);
+    }
     if (run.implementation) {
       if (!publication?.publication) { this.stop(run, publication?.error ?? 'No validated handoff result was found.'); return done(run.reason, event); }
       this.consumePublication(run, turn, publication.publication, publication.archive);
       return done(run.reason, event);
     }
     if (run.planning && turn.planning) {
-      if (!planCapture?.captured) { this.stop(run, planCapture?.error ?? 'No validated planning result.'); return done(run.reason, event); }
+      if (!planCapture?.captured) { this.failTurn(run, turn, planCapture?.error ?? 'No validated planning result.'); return done(run.reason, event); }
       turn.planning.captured = planCapture.captured; this.saveExecution(turn);
       consumePlan(run.planning, planCapture.captured);
-      if (run.pauseRequested || run.status === 'paused') this.stop(run, 'Planning result recorded; the run remains paused until reconciliation.');
-      else if (planCapture.captured.result.outcome === 'blocked') this.stop(run, `Planner blocked: ${planCapture.captured.result.reason}`);
+      if (run.status === 'paused') this.saveRun(run);
+      else if (run.pauseRequested) this.stop(run, 'Planning result recorded. The run remains paused until reconciliation.');
+      else if (planCapture.captured.result.outcome === 'blocked') this.failTurn(run, turn, `Planner blocked: ${planCapture.captured.result.reason}`);
+      else if (run.planning.step === 'drafts' && !run.planning.next) {
+        const pending = Object.values(run.planning.drafts).find(d => d.status === 'running')!;
+        run.currentCommandId = pending.commandId;
+        run.reason = `Waiting for ${run.participants.find(p => p.id === pending.agentId)!.label}’s independent draft.`;
+        this.saveRun(run);
+      }
       else if (run.interaction?.active) this.holdDisposition(run, 'plan');
       else if (run.planning.next && run.autoContinue) {
         if (run.automaticTurns >= run.turnLimit) this.stop(run, 'Automatic turn budget reached during planning.');
@@ -415,7 +514,7 @@ export class WorkflowStore {
       } else {
         run.status = 'waiting';
         run.reason = run.planning.next ? 'Plan: ready for the next manual assignment.' : !planAgreed(run.planning) ? 'Plan objection: request changes or explicitly override the recorded disagreement.'
-          : `${run.planning.required.length === 1 ? 'Plan ready (solo; not independent consensus)' : 'Plan agreed by every required member'}. ${run.planning.request.requireApproval ? 'Awaiting your approval before Implementation.' : run.autoContinue ? 'Checking the authorized Implementation transition.' : 'Awaiting manual continuation into Implementation.'}`;
+          : `${run.planning.required.length === 1 ? 'Plan ready (solo; not independent consensus)' : 'Plan agreed by every required member'}. ${run.planning.request.requireApproval ? 'Awaiting your approval before Implementation.' : !run.planning.request.implementation.relay ? 'Choose Stage or Commit before implementation.' : !run.planning.request.implementation.branch ? 'Awaiting branch consent.' : run.autoContinue ? 'Checking the authorized Implementation transition.' : 'Awaiting manual continuation into Implementation.'}`;
         this.saveRun(run);
       }
       return done(run.reason, event);
@@ -426,6 +525,7 @@ export class WorkflowStore {
     if (!run.standalone && !run.stage) { this.stop(run, 'This staging run predates branch-scoped Stage relay: its completion is recorded, but nothing more is dispatched. Inspect the agents and take over.'); return done(run.reason, event); }
     if (run.stage && (stage?.branch !== run.stage.branch || stage.head !== run.stage.head)) {
       this.stop(run, stage ? `The checkout moved to ${stage.branch ?? 'detached HEAD'} at ${stage.head.slice(0, 12)} during the turn; Stage relay is bound to ${run.stage.branch} at ${run.stage.head.slice(0, 12)}. Nothing was scheduled; inspect the checkout and take over.`
+        : run.planning ? 'The checkout or the approved plan documents could not be verified at completion, so Stage relay scheduled nothing. Inspect both and take over.'
         : 'The checkout could not be read at completion, so Stage relay scheduled nothing. Inspect the checkout and take over.');
       return done(run.reason, event);
     }
@@ -456,14 +556,33 @@ export class WorkflowStore {
       ? { requestId: nextId, agentId: partner.id, kind: 'instruction',
           text: `Address objection: ${objectionReason}\n\nMake the required changes, leave them unstaged, and then return the work for relay review.`,
           handoff: true, confirmReady: true }
-      : { requestId: nextId, agentId: partner.id, kind: 'relay', confirmReady: true };
-    const next: Execution = { commandId: nextId, runId: run.id, agentId: partner.id, input: nextInput, wireText: wireText(nextInput, partner),
+      : { requestId: nextId, agentId: partner.id, kind: 'relay', text: stageReviewContext(run.stageBrief), confirmReady: true };
+    if (run.planning?.frozen) nextInput.text = this.stagePlanText(nextId, nextInput.kind, objectionReason);
+    let wire: string;
+    try { wire = wireText(nextInput, partner); }
+    catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      this.stop(run, `Stage relay could not prepare the next turn. ${error.message}`);
+      return done(run.reason, event);
+    }
+    const next: Execution = { commandId: nextId, runId: run.id, agentId: partner.id, input: nextInput, wireText: wire,
       status: 'planned', sessionId: null, sourceTurnId: null, continuation: true, baselineProcesses: null, baselineWorktree: null };
     // Event receipt, new command, current-turn change, and budget are one SQLite transaction.
     run.currentCommandId = nextId; run.automaticTurns++;
     run.reason = objectionReason ? `Reviewer objected; correction scheduled for ${partner.label}.` : 'Next review scheduled by the server.';
     this.saveExecution(next); this.saveRun(run);
     return done('Exactly one continuation scheduled.', event);
+  }
+  private discussionWire(commandId: string) {
+    const path = join(this.assignmentDirectory, `${commandId}.json`);
+    return promptText(`Discuss only. Read your assignment at ${JSON.stringify(path)}. Answer independently. No project or Git writes, implementation or peer answers. Write only the assigned result file as JSON with identity copied verbatim and text containing your answer (up to 16 KiB). [altcli-command:${commandId}]`);
+  }
+  /** A fresh text snapshot for every delivery keeps the approved plan out of the terminal byte budget. */
+  stagePlanText(commandId: string, kind: StartInput['kind'], objection?: string) {
+    const path = join(this.assignmentDirectory, `${commandId}.json`);
+    const action = kind === 'relay' ? 'Check incoming work for defects and omitted requirements against the approved brief and frozen plan. These are review context only.'
+      : 'Implement the approved brief and frozen plan. Leave edits unstaged for review. Do not commit.';
+    return `${action} Read the complete text at ${JSON.stringify(path)}.${objection ? `\nAddress objection: ${objection}` : ''}`;
   }
   private commitTurn(run: RelayRun, agentId: string, action: ImplementationAction, text: string, handoff: boolean, commandId: string = randomUUID()): Execution {
     const impl = run.implementation!;
@@ -477,8 +596,8 @@ export class WorkflowStore {
         registrationId: participant.registrationId, parent: impl.expectedParentSha, base: impl.acceptedSha,
         reviewBase: action === 'work' ? null : impl.acceptedSha, reviewHead: action === 'work' ? null : impl.candidateSha } } };
   }
-  private planTurn(run: RelayRun): Execution {
-    const plan = run.planning!; const next = plan.next!; const participant = plan.participants.find((p) => p.id === next.agentId)!;
+  private planTurn(run: RelayRun, next = run.planning!.next!): Execution {
+    const plan = run.planning!; const participant = plan.participants.find((p) => p.id === next.agentId)!;
     const commandId = next.action === 'draft' ? plan.drafts[next.agentId]!.commandId : randomUUID();
     const outputPath = next.action === 'draft' ? plan.drafts[next.agentId]!.path : plan.planPath;
     if (next.action === 'draft') plan.drafts[next.agentId]!.status = 'running';
@@ -486,7 +605,7 @@ export class WorkflowStore {
     const wire = promptText(`Use the plan-handoff skill at ${JSON.stringify(skill)}. Read your assignment at ${JSON.stringify(join(this.assignmentDirectory, `${commandId}.json`))}. Plan only; do not implement. [altcli-command:${commandId}]`);
     plan.next = null;
     return { commandId, runId: run.id, agentId: next.agentId, input: { requestId: commandId, agentId: next.agentId, kind: 'instruction', text: 'Perform the assigned planning action only.', confirmReady: true },
-      wireText: wire, status: 'planned', sessionId: null, sourceTurnId: null, continuation: commandId !== run.id, baselineProcesses: null, baselineWorktree: null,
+      wireText: wire, status: 'planned', sessionId: null, sourceTurnId: null, continuation: next.action !== 'draft', baselineProcesses: null, baselineWorktree: null,
       planning: { resultPath: join(this.assignmentDirectory, `${commandId}.result.json`), identity: { schema: 1, phase: 'plan', runId: run.id, commandId, epoch: plan.epoch, briefRevision: plan.briefRevision,
         rosterRevision: plan.group.revision, policyRevision: plan.policyRevision, agentId: next.agentId, registrationId: participant.registrationId, action: next.action,
         baseline: plan.request.baseline.head, outputPath, inputRevision: next.action === 'draft' ? null : plan.current?.revision ?? null, inputHash: next.action === 'draft' ? null : plan.current?.hash ?? null } } };
@@ -498,7 +617,7 @@ export class WorkflowStore {
   }
   private planBoundary(input: PlanDecision): RelayRun {
     const run = this.run(input.runId); const plan = run?.planning;
-    if (!run || !plan?.current || run.implementation || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || plan.current.revision !== input.expectedRevision || plan.current.hash !== input.expectedHash || plan.briefRevision !== input.expectedBriefRevision || plan.policyRevision !== input.expectedPolicyRevision) throw new AppError('PLAN_CHANGED', 'This plan or its approval boundary changed. Review the current captured version.', 409);
+    if (!run || !plan?.current || run.implementation || run.stage || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || plan.current.revision !== input.expectedRevision || plan.current.hash !== input.expectedHash || plan.briefRevision !== input.expectedBriefRevision || plan.policyRevision !== input.expectedPolicyRevision) throw new AppError('PLAN_CHANGED', 'This plan or its approval boundary changed. Review the current captured version.', 409);
     return run;
   }
   requestPlanChanges(input: PlanDecision): void {
@@ -513,7 +632,7 @@ export class WorkflowStore {
     }).immediate();
   }
   /** Atomic phase transition: ownership/budgets survive and a frozen plan precedes any branch write. */
-  beginImplementation(input: PlanDecision, implementation: ImplementationRun, authority: FrozenPlan['authority']): Execution {
+  beginImplementation(input: PlanDecision, target: ImplementationRun | { stage: StageBinding; commandId: string }, authority: FrozenPlan['authority']): Execution {
     const delegated = backgroundAuthorization();
     if (delegated?.decision === 'policy') authority = 'background';
     return this.store.db.transaction(() => {
@@ -521,17 +640,35 @@ export class WorkflowStore {
       if (authority === 'automatic' && (run.restoredCheckpoint || !run.autoContinue || plan.request.requireApproval || !planAgreed(plan))) throw new AppError('APPROVAL_REQUIRED', 'This transition is not preauthorized.', 409);
       if (!planAgreed(plan) && !input.overrideReason?.trim()) throw new AppError('PLAN_DISAGREEMENT', 'Explicitly acknowledge the missing endorsements or objections before overriding plan judgment.', 409);
       if (authority !== 'human' && run.automaticTurns >= run.turnLimit) throw new AppError('TURN_LIMIT', 'Automatic turn budget reached before Implementation.', 409);
-      plan.frozen = { transitionId: implementation.request.requestId, checkpointCommandId: input.expectedCommandId, authorizedAt: now(), authority, overrideReason: input.overrideReason ?? null,
+      const relay = 'stage' in target ? 'stage' : 'commit';
+      const choice = plan.request.implementation.relay;
+      if ((choice && input.relay && input.relay !== choice) || (choice ?? input.relay) !== relay || (authority === 'automatic' && !choice))
+        throw new AppError('RELAY_REQUIRED', 'Confirm the exact handoff before implementation.', 409);
+      plan.frozen = { transitionId: 'stage' in target ? target.commandId : target.request.requestId, checkpointCommandId: input.expectedCommandId, authorizedAt: now(), authority, overrideReason: input.overrideReason ?? null,
         ...(delegated ? { backgroundAuthorization: delegated } : {}),
         epoch: plan.epoch, briefRevision: plan.briefRevision, policyRevision: plan.policyRevision, rosterRevision: plan.group.revision, baseline: plan.request.baseline.head,
         brief: plan.brief, planningGroup: plan.group, planners: plan.participants,
         automaticPolicy: { autoContinue: run.autoContinue, requireApproval: plan.request.requireApproval, turnLimit: run.turnLimit, pauseOnObjection: run.pauseOnObjection === true, automaticTurnsBeforeTransition: run.automaticTurns },
-        plan: plan.current!, endorsements: { ...plan.endorsements }, objections: { ...plan.objections }, implementation: { ...plan.request.implementation, branch: implementation.consent },
+        plan: plan.current!, endorsements: { ...plan.endorsements }, objections: { ...plan.objections }, implementation: { ...plan.request.implementation, relay, branch: 'stage' in target ? target.stage : target.consent },
         ...(run.attachments ? { attachments: run.attachments } : {}) };
       plan.step = 'implemented'; plan.next = null;
-      run.implementation = implementation; run.participants = plan.implementationParticipants; run.autoContinue = implementation.request.autoContinue;
-      const turn = this.commitTurn(run, implementation.request.agentId, 'work', 'Implement the frozen plan within the recorded task scope.', implementation.request.handoff, implementation.request.requestId);
-      run.currentCommandId = turn.commandId; run.status = 'running'; run.reason = 'Plan frozen and authorized; Implementation branch setup pending.';
+      run.participants = plan.implementationParticipants;
+      let turn: Execution;
+      if ('stage' in target) {
+        run.stage = target.stage;
+        run.pairId = plan.request.implementation.groupId;
+        const agentId = plan.request.implementation.agentId;
+        const commandId = target.commandId;
+        const work: StartInput = { requestId: commandId, agentId, kind: 'instruction', text: this.stagePlanText(commandId, 'instruction'), handoff: true, confirmReady: true };
+        turn = { commandId, runId: run.id, agentId, input: work, wireText: wireText(work, run.participants.find(p => p.id === agentId)!),
+          status: 'planned', sessionId: null, sourceTurnId: null, continuation: true, baselineProcesses: null, baselineWorktree: null };
+        run.reason = 'Plan frozen and authorized for Stage relay.';
+      } else {
+        run.implementation = target; run.autoContinue = target.request.autoContinue;
+        turn = this.commitTurn(run, target.request.agentId, 'work', 'Implement the frozen plan within the recorded task scope.', target.request.handoff, target.request.requestId);
+        run.reason = 'Plan frozen and authorized; Implementation branch setup pending.';
+      }
+      run.currentCommandId = turn.commandId; run.status = 'running';
       if (authority !== 'human') run.automaticTurns++;
       this.saveExecution(turn); this.saveRun(run); return turn;
     }).immediate();
@@ -601,7 +738,7 @@ export class WorkflowStore {
   continue(id: string, expectedCommandId: string): void {
     this.store.db.transaction(() => {
       const run = this.run(id);
-      if (run?.planning && !run.implementation && run.status === 'waiting' && run.currentCommandId === expectedCommandId && run.planning.next) { run.restoredCheckpoint = false; this.schedulePlan(run, false); return; }
+      if (run?.planning && !run.implementation && !run.stage && run.status === 'waiting' && run.currentCommandId === expectedCommandId && run.planning.next) { run.restoredCheckpoint = false; this.schedulePlan(run, false); return; }
       if (!run?.implementation || run.status !== 'waiting' || run.currentCommandId !== expectedCommandId || !run.implementation.next) throw new AppError('HANDOFF_CHANGED', 'This manual handoff is no longer current. Refresh the run.', 409);
       run.restoredCheckpoint = false; this.scheduleCommit(run, false);
     }).immediate();
@@ -653,9 +790,8 @@ export class WorkflowStore {
     this.store.db.transaction(() => {
       const run = this.run(id); if (!run) throw new AppError('NOT_FOUND', 'Run not found.', 404);
       if (!['running','waiting','paused'].includes(run.status)) return;
-      const turn = this.execution(run.currentCommandId)!;
       if (run.implementation?.setup === 'applying') throw new AppError('SETUP_PENDING', 'Wait for the in-flight branch setup before taking over.', 409);
-      if (turn.status === 'dispatching') throw new AppError('DELIVERY_PENDING', 'Wait for the in-flight terminal delivery before taking over.', 409);
+      if (this.executionsFor(run).some(t => t.status === 'dispatching')) throw new AppError('DELIVERY_PENDING', 'Wait for the in-flight terminal delivery before taking over.', 409);
       const delivery = this.store.activeFor(run.repository);
       if (delivery) this.store.release(delivery);
       run.status = 'stopped'; run.reason = `${decisionActor()} takeover acknowledged. No command was replayed or process interrupted.`; this.saveRun(run);
@@ -664,9 +800,10 @@ export class WorkflowStore {
   }
   recover(): void {
     for (const run of this.runs().filter((r) => ['running','waiting','paused'].includes(r.status))) {
-      const turn = this.execution(run.currentCommandId)!;
       if (run.implementation?.setup === 'applying') run.implementation.setup = 'uncertain';
-      if (turn.status === 'dispatching') { turn.status = 'uncertain'; this.saveExecution(turn); }
+      for (const turn of this.executionsFor(run)) {
+        if (turn.status === 'dispatching') { turn.status = 'uncertain'; this.saveExecution(turn); }
+      }
       this.stop(run, 'Backend restarted. Reconcile this run before starting another; nothing was replayed.', false, 'restart');
     }
   }

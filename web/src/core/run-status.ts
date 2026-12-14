@@ -14,7 +14,8 @@ export function runStatus(run: RelayRun, checkpoints: Checkpoint[]): RunStatus {
     if (next && run.implementation?.latestPublication?.entry.commandId === run.currentCommandId)
       return { phrase: `Result received; ${label(next.agentId)}’s ${next.action === "work" ? "work" : "review"} is paused.`, step: "inspect_handoff" };
     const held = !!run.blockedHandoff || checkpoints.some((cp) => cp.runId === run.id && cp.commandId === run.currentCommandId);
-    return { phrase: "Controller paused · inspect the checkpoint", step: held ? "inspect_checkpoint" : "take_control" };
+    return held ? { phrase: "Controller paused · inspect the checkpoint", step: "inspect_checkpoint" }
+      : { phrase: "Controller paused", step: "take_control" };
   }
   if (run.status === "waiting") {
     const plan = run.planning; const current = plan?.current;

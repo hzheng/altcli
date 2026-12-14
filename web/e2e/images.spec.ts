@@ -63,7 +63,7 @@ async function openGroup(page: Page, group: { repository: string; cwd: string })
   await page.getByRole('button', { name: `Open ${group.cwd.split('/').pop()}`, exact: true }).click();
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true }).click();
 }
-const phase = (page: Page, name: 'Plan' | 'Implementation') => page.getByRole('group', { name: 'Phase' }).getByRole('button', { name, exact: true }).click();
+const phase = (page: Page, name: 'Plan' | 'Implementation') => page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: name === 'Plan' ? 'Plan & Implement' : 'Implement', exact: true }).click();
 const uploads = (page: Page) => { const seen: string[] = []; page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/v1/attachments')) seen.push(`${r.method()} ${new URL(r.url()).pathname}`); }); return seen; };
 
 test('an image pasted in Terminal mode uploads to the tray; Insert types one quoted bracketed-paste reference and never Enter', async ({ page, request }) => {
@@ -123,6 +123,7 @@ test('plain Send carries uploaded draft images; Stage relay and pending uploads 
   const starts: StandaloneStart[] = [];
   await page.route('**/api/v1/instructions', async (route) => { const input = route.request().postDataJSON() as StandaloneStart; starts.push(input); await route.fulfill({ json: { id: input.requestId, status: 'delivered', error: null } }); });
   await unlock(page); const codex = await openCard(page, 'Codex'); const bytes = await encoded(page);
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/attachments', async (route) => { await held; await route.continue(); });
@@ -133,13 +134,13 @@ test('plain Send carries uploaded draft images; Stage relay and pending uploads 
   await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeDisabled();
   await expect(codex.getByText('Wait for the images to finish uploading.')).toBeVisible();
   release(); await expect(tray.getByRole('status')).toHaveText('Uploaded');
-  const after = codex.getByLabel('After send');
+  const after = codex.getByRole('radiogroup', { name: 'After send' });
   // The mock checkout is on main, where After send offers Stage relay: its frozen protocol refuses images before anything is sent.
-  await after.selectOption('stage_relay');
+  await after.locator('input[value="stage_relay"]').check();
   await expect(codex.getByText('Stage relay sends text only. Remove the images or choose another After send.')).toBeVisible();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeDisabled();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toHaveAttribute('title', /^Stage relay sends text only\. Remove the images\./);
-  await after.selectOption('nothing');
+  await after.locator('input[value="nothing"]').check();
   await (await readiness(page)).check();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
@@ -155,20 +156,22 @@ test('a Plan brief carries its images to Start Plan and needs a brief to go with
   await page.route('**/api/v1/planning', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group); await phase(page, 'Plan');
   const setup = page.getByRole('region', { name: 'Plan setup' });
-  await pasteImage(page.getByLabel('Shared task brief'), await encoded(page));
-  await expect(setup.getByRole('list', { name: 'Images for the shared brief' }).getByRole('status')).toHaveText('Uploaded');
-  await expect(setup.getByText('Enter the shared task brief to go with the images.')).toBeVisible();
-  await page.getByLabel('Shared task brief').fill('Match the attached layout.');
+  const brief = setup.getByRole('textbox', { name: 'Task brief', exact: true });
+  await pasteImage(brief, await encoded(page));
+  await expect(setup.getByRole('list', { name: 'Images for the task brief' }).getByRole('status')).toHaveText('Uploaded');
+  await expect(setup.getByText('Enter the task brief to go with the images.')).toBeVisible();
+  await brief.fill('Match the attached layout.');
   await (await readiness(page, 'Ready for planning')).check();
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ text: 'Match the attached layout.' }); expect(starts[0]!.attachments).toHaveLength(1);
-  await expect(setup.getByRole('list', { name: 'Images for the shared brief' })).toHaveCount(0);
+  await expect(setup.getByRole('list', { name: 'Images for the task brief' })).toHaveCount(0);
 });
 test('an upload that finishes after its composer unmounted reaches the restored draft', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Implementers', members: ['codex', 'claude'] });
   await openGroup(page, group); const bytes = await encoded(page);
   let codex = await openCard(page, 'Codex');
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; }); let requested = 0;
   await page.route('**/api/v1/attachments', async (route) => { requested++; await held; await route.continue(); });
@@ -187,6 +190,7 @@ test('an upload that finishes after its composer unmounted reaches the restored 
 test('implementation readiness is revoked by adding, removing or replacing an image and by upload completion', async ({ page }) => {
   await unlock(page); const codex = await openCard(page, 'Codex'), ready = await readiness(page), bytes = await encoded(page);
   const send = codex.getByRole('button', { name: 'Send Codex', exact: true }), tray = codex.getByRole('list', { name: 'Images for Codex' });
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
   await ready.check(); await expect(send).toBeEnabled();
   let release!: () => void; let held = new Promise<void>((resolve) => { release = resolve; });

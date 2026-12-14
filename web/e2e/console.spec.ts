@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { WorkflowState, HookEvent, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, expandAgents, expandWorktree, editSettings, expand, openCard, openController, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
+import { openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, chooseLayout, expandAgents, expandWorktree, editSettings, expand, expandActivity, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 test.describe.configure({ mode: 'serial' });
@@ -28,12 +28,16 @@ async function unlock(page: Page, token = TOKEN, useFallback = true) {
     // The heading renders before the first state response selects a view.
     await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { pressed: true })).toHaveCount(1);
     if (useFallback && await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true }).getAttribute('aria-pressed') === 'true') {
-      // On main the agent card offers Stage relay; Control shares the frame with the terminals outside Plan. Discovery can arrive after the first state.
+      // On main the shared Control pane offers Stage relay. Discovery can arrive after the first state.
       await showSurface(page, 'Control'); await expect(page.getByRole('button', { name: /^Stage-relay review by / }).first()).toBeVisible();
     }
   }
 }
 async function openTab(page: Page, name: 'Console' | 'Projects' | 'Agents' | 'Settings') { await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name, exact: true }).click(); }
+async function openHistory(page: Page) {
+  await expandActivity(page);
+  await expand(page, 'Command history');
+}
 async function editWorkspace(page: Page, name: string) {
   await page.getByRole('button', { name: `Project ${name}`, exact: true }).click();
   await expandWorktree(page, name); await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
@@ -91,12 +95,15 @@ test('agent shortcuts reveal the matching Projects row and open the matching Con
   await page.getByRole('tab', { name: 'Branch', exact: true }).click();
   await page.getByRole('button', { name: 'Project other', exact: true }).click();
   await openTab(page, 'Console');
-  await page.getByRole('group', { name: 'Pane layout' }).getByRole('button', { name: 'Focus', exact: true }).click();
+  await chooseLayout(page, 'Focus');
   await selectAgent(page, 'Claude Code');
   await showSurface(page, 'Control');
   const claude = pane(page, 'Claude Code');
-  const settings = claude.getByRole('button', { name: 'Agent settings for Claude Code' });
+  const toolbar = claude.locator('.terminal-tool-buttons');
+  const settings = toolbar.getByRole('button', { name: 'Agent settings for Claude Code' });
   await expect(settings).toHaveText('⚙️');
+  const clear = toolbar.getByRole('button', { name: 'Clear context…', exact: true });
+  await expect.poll(async () => (await settings.boundingBox())!.y - (await clear.boundingBox())!.y).toBe(0);
   await expect(settings).toHaveAccessibleDescription(/Projects → Worktree → Agents/);
   if (info.project.name === 'desktop') {
     await settings.hover(); await expect(claude.getByRole('tooltip').filter({ hasText: /settings in Projects/ })).toBeInViewport({ ratio: 1 });
@@ -118,7 +125,7 @@ test('agent shortcuts reveal the matching Projects row and open the matching Con
   }
   await terminal.click();
   await expect(claude).toBeFocused();
-  await expect(claude.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
+  await expect(claude.getByLabel('Claude Code native output')).toBeVisible();
   expect(writes).toEqual([]);
 });
 test('an excluded agent links to its Console status and back without joining the group', async ({ page, request }) => {
@@ -145,7 +152,7 @@ test('Clear context confirms the exact agent, sends a bare native command, and c
   await page.screenshot({ path: info.outputPath('clear-context.png'), fullPage: true });
   expect((await state(request)).commands.length).toBe(commands);
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click(); await expect(confirmation).toHaveCount(0); await expect(clear).toBeFocused();
-  await clear.click(); await showSurface(page, 'Control'); await showSurface(page, 'Terminal'); await expect(confirmation).toHaveCount(0);
+  await clear.click(); await selectAgent(page, 'Codex'); await selectAgent(page, 'Claude Code'); await expect(confirmation).toHaveCount(0);
   await clear.click(); await confirmation.getByRole('button', { name: 'Clear Codex context', exact: true }).click();
   await expect(card.getByRole('status').filter({ hasText: '/clear sent to Codex' })).toBeVisible();
   const after = await state(request), fresh = after.commands.filter(c => !before.commands.some(old => old.id === c.id));
@@ -215,15 +222,18 @@ test('one worktree selector lists each project with its worktrees, switches with
   const context = page.locator('.context-bar'), trees = context.getByRole('combobox', { name: 'Switch worktree' }), parent = context.locator('.tree-project');
   await expect(context.getByRole('combobox')).toHaveCount(1); await expect(trees).toHaveValue(main.id); await expect(parent).toHaveText('project');
   // Projects are the parents and their worktrees the children, main checkout first, labelled by branch. A worktree without agents
-  // stays selectable; the directory is on the context line beside the selector.
+  // stays selectable. The commit tooltip shows the directory beside the selector.
   await expect(trees.locator('optgroup')).toHaveCount(3);
   await expect(trees.locator('optgroup[label="project"] option')).toHaveText([`${main.branch} · main checkout`, `${linked.branch} — no agents`]);
   await expect(trees.locator('optgroup[label="other"] option')).toHaveCount(2);
   await expect(trees.locator('optgroup[label="other"] option').first()).toContainText('main checkout — no agents');
   await expect(trees.locator('optgroup[label="empty"] option')).toHaveText([`${linked.branch} — no agents`]);
   await expect(trees.locator('optgroup[label="empty"] option')).not.toHaveAttribute('disabled');
-  const line = await worktreeDetails(page);
-  await expect(line).toContainText(main.path); await expect(line).toContainText(main.head!.slice(0, 7));
+  const status = context.getByRole('status', { name: 'Worktree details' });
+  await expect(status).toHaveText(`${main.head!.slice(0, 7)} · clean`);
+  const help = await worktreeDetails(page);
+  await expect(help).toContainText(main.path); await expect(help).toContainText(main.branch!);
+  await expect(help).toContainText(main.head!);
   await expect(trees.locator('option:checked')).toHaveText(`${main.branch} · main checkout`);
   const card = await openCard(page, 'Codex'); await card.getByLabel('Instruction for Codex').fill('Keep this project draft');
   await (await readiness(page)).check();
@@ -246,7 +256,7 @@ test('Stage relay starts with a discovered peer without requiring registration f
   await post(request, 'sessions', { paneId: '%1', label: 'Claude Code' });
   const before = await state(request), peer = before.sessions.find(s => s.identity.paneId === '%0')!;
   await unlock(page);
-  await selectAgent(page, 'Claude Code');
+  await openCard(page, 'Claude Code');
   await (await readiness(page, 'Ready to send')).check();
   const response = page.waitForResponse(r => r.url().endsWith('/api/v1/commands') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Stage-relay review by Claude Code ↗', exact: true }).click();
@@ -270,7 +280,9 @@ test('takeover belongs to the selected worktree and switching revokes its confir
   const access = await openAccess(page), confirm = access.getByRole('region', { name: 'Confirm take control' });
   await access.getByRole('button', { name: 'Take control…', exact: true }).click();
   await expect(confirm).toContainText('Take control of /demo/project?');
-  await worktreeDetails(page); await openAccess(page); await expect(confirm).toHaveCount(0);
+  await worktreeDetails(page); await expect(confirm).toBeVisible();
+  await access.getByRole('button', { name: 'Close', exact: true }).click();
+  await openAccess(page); await expect(confirm).toHaveCount(0);
   await access.getByRole('button', { name: 'Take control…', exact: true }).click();
   const trees = page.getByRole('combobox', { name: 'Switch worktree' });
   await trees.selectOption(other.worktrees[0]!.id);
@@ -361,15 +373,34 @@ test('an interrupted worker displays Interrupted, with themed history and durabl
   await checkoutAgents(page);
   const row = page.locator('#agent-detail-codex');
   await expect(row.locator('.state')).toHaveText('working');
+  const panel = page.getByRole('region', { name: 'Activity', exact: true });
+  const toolbar = page.locator('.context-bar');
+  const run = panel.getByRole('group', { name: 'Controller run' });
+  await expect(toolbar.getByRole('group', { name: 'Controller run' })).toHaveCount(0);
+  const runPanel = panel.locator('#run-panel');
+  const expandButton = panel.getByRole('button', { name: 'Expand Activity' });
+  const collapse = panel.getByRole('button', { name: 'Collapse Activity' });
+  const evidence = panel.getByRole('group', { name: 'Activity details for Codex' });
+  const history = panel.locator('details.history');
+  await expect(expandButton).toHaveText('Activity ▸');
+  await expect(panel.locator('.panel-alert')).toHaveCount(0);
+  await expect(run).toBeVisible(); await expect(history).toBeHidden();
+  await expect(runPanel).toBeHidden();
+  await expect(panel.locator('.context-bar, #control-access, .checkout-alerts')).toHaveCount(0);
+  const activityBox = (await panel.boundingBox())!, toolbarBox = (await toolbar.boundingBox())!;
+  expect(toolbarBox.y + toolbarBox.height).toBeLessThanOrEqual(activityBox.y);
+  await expect(evidence).toBeHidden();
+  await expandButton.press('Enter');
+  await expect(runPanel).toBeVisible();
+  await expect(evidence).toContainText('Native turn started.');
+  await expect(panel.getByRole('group', { name: 'Activity details for Claude Code' })).toBeVisible();
+  await expect(panel.locator('#activity-details > details > summary')).toHaveText(['Command history Details']);
   native = 'interrupted'; interrupted = true;
   await expect(row.locator('.state')).toHaveText('interrupted');
-  const activity = page.getByLabel('Activity details for Codex', { exact: true });
-  const evidence = page.locator('#activity-details-codex');
   const recovery = page.getByRole('button', { name: /^Details: CLI identity changed/ });
-  await expect(evidence).toBeHidden(); await expect(row).toBeVisible();
-  await activity.press('Enter'); await expect(evidence).toContainText('The CLI reported this turn was interrupted.');
+  await expect(row).toBeVisible();
+  await expect(evidence).toContainText('The CLI reported this turn was interrupted.');
   await expect(evidence).toBeVisible();
-  const history = page.locator('details.history');
   const historyBody = history.getByRole('region', { name: 'Command history entries' });
   await expect(historyBody).toBeHidden();
   await history.locator('> summary').press('Enter');
@@ -377,32 +408,53 @@ test('an interrupted worker displays Interrupted, with themed history and durabl
   await expect(evidence).toBeVisible();
   const historyBox = (await history.boundingBox())!, recoveryBox = (await recovery.boundingBox())!;
   expect(recoveryBox.y + recoveryBox.height).toBeLessThanOrEqual(historyBox.y);
-  const activityRow = page.locator('details.activity-warning').filter({ has: activity });
+  const activityRow = panel.locator('#activity-details > .notice').filter({ hasText: 'Codex · interrupted' });
   for (const label of ['AltCLI Light', 'Nord', 'AltCLI Classic']) {
     const picker = await openThemePicker(page);
     await picker.getByRole('radio', { name: label, exact: true }).check();
     await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Console', exact: true }).click();
     await expect(history).toHaveCSS('background-color', await activityRow.evaluate(el => getComputedStyle(el).backgroundColor));
   }
-  await expect(page.locator('details.history + .workbench')).toBeVisible();
+  await expect(history).toBeVisible();
+  await expect(page.locator('.workbench > .activity-panel + .terminal-stage')).toBeVisible();
+  await expect(run).toBeVisible(); await expect(collapse).toHaveText('Activity ! ▾');
+  await expect(collapse).toHaveAccessibleDescription('One or more agents need attention.');
+  await collapse.press('Enter');
+  await expect(expandButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(expandButton).toHaveText('Activity ! ▸');
+  await expect(runPanel).toBeHidden();
+  await expect(run).toBeVisible(); await expect(history).toBeHidden();
+  await expect(toolbar.getByRole('combobox', { name: 'Switch worktree' })).toBeVisible();
+  await expect(toolbar.getByRole('status', { name: 'Worktree details' })).toContainText('aaaaaaa');
+  await expect(toolbar.locator('[aria-controls="control-access"]')).toHaveCount(0);
+  await expect(page.locator('.control-heading').getByRole('button', { name: /^Access · system · paused/ })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible();
+  await expect(evidence).toBeHidden(); await expect(recovery).toBeVisible();
+  await expect(page.locator('.checkout-alerts')).not.toContainText('Codex · interrupted');
+  await expect(row).toBeVisible();
+  await expandButton.click();
+  await expect(run).toBeVisible(); await expect(historyBody).toBeVisible();
   const historyLabel = history.locator('> summary .details-label');
-  const arrow = () => historyLabel.evaluate(label => getComputedStyle(label, '::after').content);
+  const arrow = () => historyLabel.evaluate(label => getComputedStyle(label, '::before').content);
   expect(await arrow()).toContain('▾');
   await history.locator('> summary').press('Enter');
   await expect(historyBody).toBeHidden(); await expect(evidence).toBeVisible();
   expect(await arrow()).toContain('▸');
-  const below = (await recovery.boundingBox())!, content = (await evidence.boundingBox())!;
-  expect(content.y + content.height).toBeLessThanOrEqual(below.y);
-  await page.locator('.checkout-alerts').screenshot({ path: info.outputPath('activity-details.png') });
+  const warning = (await recovery.boundingBox())!, content = (await evidence.boundingBox())!;
+  expect(warning.y + warning.height).toBeLessThanOrEqual(content.y);
+  await panel.screenshot({ path: info.outputPath('activity-details.png') });
+  await collapse.click();
   await recovery.click(); await expect(page.locator('#access-item-identity')).toBeFocused();
+  await expect(expandButton).toHaveAttribute('aria-expanded', 'false');
+  await expandButton.click();
   await expect(evidence).toBeVisible();
-  await activity.press('Space'); await expect(evidence).toBeHidden(); await expect(activity).toBeFocused();
   await expect(page.getByRole('region', { name: 'Control access', exact: true })).toBeVisible();
-  await activity.click(); await recovery.click(); await expect(evidence).toBeVisible();
+  await expect(runPanel).toBeVisible();
+  await recovery.click(); await expect(evidence).toBeVisible();
   await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({ path: info.outputPath('history-above-agents.png') });
-  await expect(page.getByRole('button', { name: /^Control access · system · paused/ })).toBeVisible(); // the entry carries the state while the panel is closed
-  await openController(page); await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Access · system · paused/ })).toBeVisible(); // the entry carries the state while the panel is closed
+  await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
   await checkoutAgents(page); native = 'unknown'; // The persisted interrupted execution remains visible if native observations were lost.
   await expect(row).toContainText('No handoff was accepted');
   await expect(row.locator('.state')).toHaveText('interrupted');
@@ -448,7 +500,8 @@ test(`unknown activity can be marked ready in one click from the ${entry}`, asyn
     reset = row.getByRole('button', { name: 'Mark Claude Code ready', exact: true });
   } else if (entry === 'Control access') {
     const access = await openAccess(page);
-    await expand(access, /^Other notes/); await expect(access.getByText(/may still be working/).first()).toBeVisible();
+    await expect(access.getByRole('heading', { name: 'Other notes', exact: true })).toBeVisible();
+    await expect(access.getByRole('list', { name: 'Other notes' }).getByText(/may still be working/)).toBeVisible();
     reset = access.getByRole('group', { name: 'Status of Claude Code' }).getByRole('button', { name: 'Mark Claude Code ready', exact: true });
   } else {
     await expect(row).toBeHidden(); await reset.focus();
@@ -474,7 +527,8 @@ test('readiness is explicit and a delivered command retains execution ownership'
   const ready = (await readiness(page, 'Ready to send')); await expect(ready).not.toBeChecked();
   const relay = page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true }); await expect(relay).toBeDisabled();
   await ready.check(); await relay.click();
-  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('DELIVERED'); await openController(page); await expect(page.getByRole('region', { name: 'Who controls the agents' })).toBeVisible();
+  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('DELIVERED'); await expandActivity(page);
+  await expect(page.getByRole('region', { name: 'Who controls the agents' })).toBeVisible();
   await backToControl(page); await expect(relay).toBeDisabled(); // Control keeps the action, now disabled
   const run = (await state(request)).runs.find((r) => r.status === 'running')!;
   await complete(request, run.currentCommandId, 'accept_without_improvement');
@@ -543,7 +597,7 @@ test('an unresolved squash into this checkout disables Stage relay and says wher
   await expect(operation.getByRole('button', { name: 'Inspect squash result' })).toBeVisible();
   expect(writes).toEqual([]);
 });
-test('the toolbar shows the owned run with one next step: Pause controller pauses without interrupting, and Run details sends nothing', async ({ page, request }) => {
+test('a pause without a checkpoint flags Control and offers recovery when Access is offscreen', async ({ page, request }) => {
   await unlock(page);
   const record = await post(request, 'commands', { requestId: crypto.randomUUID(), agentId: 'codex', kind: 'relay', confirmReady: true, autoContinue: false });
   const status = page.getByRole('group', { name: 'Controller run' });
@@ -551,27 +605,54 @@ test('the toolbar shows the owned run with one next step: Pause controller pause
   // The owned run sets the phase: its status replaces the next-run phase switch.
   await expect(page.getByRole('group', { name: 'Phase' })).toHaveCount(0);
   const writes: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push(new URL(r.url()).pathname); });
-  const details = status.getByRole('button', { name: 'Run details', exact: true }), card = page.getByRole('region', { name: 'Who controls the agents' });
-  await details.click(); await expect(card).toBeVisible(); await details.click(); await expect(card).toBeHidden(); expect(writes).toEqual([]);
+  const card = page.getByRole('region', { name: 'Who controls the agents' });
+  await expect(card).toBeHidden(); await expandActivity(page);
+  await expect(card).toBeVisible();
+  const access = await openAccess(page);
+  await expect(page.getByRole('button', { name: /Run details/i })).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await access.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(card).toBeVisible(); expect(writes).toEqual([]);
   await status.getByRole('button', { name: 'Pause controller', exact: true }).click();
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('The current agent was not interrupted');
   await expect.poll(async () => (await state(request)).runs.find((r) => r.id === record.id)?.status).toBe('paused');
   expect(writes).toEqual(['/api/v1/runs']);
-  await expect(status.getByRole('heading', { level: 2 })).toHaveText('Controller paused · inspect the checkpoint');
-  await expect(status.getByRole('button', { name: /^(Inspect checkpoint|Inspect in Control access)$/ })).toHaveCount(1);
+  await expect(status.getByRole('heading', { level: 2 })).toHaveText('Controller paused');
+  await expect(card).toBeVisible();
+  await expect(status.getByRole('button', { name: /^(Inspect checkpoint|Inspect in Control access)$/ })).toHaveCount(0);
+  const bar = page.locator('.control-pane > .control-heading');
+  const entry = bar.getByRole('button', { name: /^Access · system · paused/ });
+  const shortcut = page.locator('.context-bar').getByRole('button', { name: 'Review access' });
+  await expect(bar.locator('.panel-alert')).toHaveText('!');
+  await bar.getByRole('button', { name: 'Collapse Control' }).click();
+  await expect(bar.locator('.panel-alert')).toBeVisible();
+  await expect(entry).toBeInViewport();
+  await expect(shortcut).toHaveCount(0);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expect(entry).not.toBeInViewport();
+  await expect(shortcut).toBeInViewport();
+  await shortcut.click();
+  await expect(access).toBeFocused();
+  await expect(access).toBeInViewport();
+  await expect(page.locator('#altcli-control')).toBeHidden();
+  await access.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(entry).toBeFocused();
+  await expect(shortcut).toHaveCount(0);
+  expect(writes).toEqual(['/api/v1/runs']);
   await expect(status.getByRole('button', { name: 'Pause controller', exact: true })).toHaveCount(0);
 });
 test('history export downloads this worktree\'s runs and journal as JSON through the authorized API', async ({ page, request }) => {
   await unlock(page);
   await (await readiness(page, 'Ready to send')).check(); await page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true }).click();
-  await openController(page); await expect(page.getByRole('region', { name: 'Who controls the agents' })).toBeVisible();
+  await expandActivity(page);
+  await expect(page.getByRole('region', { name: 'Who controls the agents' })).toBeVisible();
   const run = (await state(request)).runs.find((r) => r.status === 'running')!;
   await complete(request, run.currentCommandId, 'accept_without_improvement');
   await expect(page.getByRole('region', { name: 'Who controls the agents' })).toHaveCount(0);
   const requests: string[] = [];
   page.on('request', (sent) => { if (sent.url().includes('/api/v1/history/export')) requests.push(sent.url()); });
   const download = page.waitForEvent('download');
-  await expand(page, 'Command history'); await page.getByRole('button', { name: 'Export history', exact: true }).click();
+  await openHistory(page); await page.getByRole('button', { name: 'Export history', exact: true }).click();
   const file = await download; expect(file.suggestedFilename()).toMatch(/^altcli-history-.*\.json$/);
   const exported = JSON.parse(await (await import('node:fs/promises')).readFile(await file.path(), 'utf8'));
   expect(exported).toMatchObject({ schema: 1, repository: run.repository });
@@ -682,7 +763,7 @@ test('command history shows only this checkout\'s commands and orders by time', 
   // A command on another checkout never appears in this one's history.
   await post(request, 'sessions', { paneId: '%3', label: 'Other Codex' });
   await instruct(request, 'other-codex', 'elsewhere', '66666666-6666-4666-8666-666666666666');
-  await unlock(page); await expand(page, 'Command history');
+  await unlock(page); await openHistory(page);
   await expect(page.getByLabel('History pair filter')).toHaveCount(0);
   // History persists across tests, so assert relative order of these two rows rather than absolute counts.
   const rows = page.locator('details.history tbody tr');
@@ -701,19 +782,24 @@ test('command history follows the selected checkout', async ({ page, request }) 
   await post(request, 'commands', { requestId: '33333333-3333-4333-8333-333333333333', agentId: 'codex', kind: 'instruction', text: 'loop command', confirmReady: true, pairId: loop.id });
   await complete(request, '33333333-3333-4333-8333-333333333333');
   await unlock(page); await openTab(page, 'Projects'); await editWorkspace(page, 'project');
-  await openTab(page, 'Console'); await expand(page, 'Command history');
+  await openTab(page, 'Console'); await openHistory(page);
   const rows = page.locator('details.history tbody tr'); await expect(rows.filter({ hasText: 'loop command' })).toHaveCount(1);
   await expect(page.locator('.history-tools')).toContainText('Commands on project');
   await openTab(page, 'Projects');
-  await post(request, 'sessions', { paneId: '%3', label: 'Replacement' });
-  await editWorkspace(page, 'other');
-  await recheckConsole(page);
-  await expect(page.getByLabel('Workspace group members')).toHaveText('Replacement');
-  await openTab(page, 'Console'); await expand(page, 'Command history');
-  await expect(page.locator('.history-tools')).toContainText('Commands on other');
-  await expect(rows.filter({ hasText: 'loop command' })).toHaveCount(0);
-  await openTab(page, 'Projects'); await editWorkspace(page, 'project');
-  await openTab(page, 'Console'); await expect(rows.filter({ hasText: 'loop command' })).toHaveCount(1);
+  const { session } = await post(request, 'sessions', { paneId: '%3', label: 'Replacement' });
+  try {
+    await editWorkspace(page, 'other');
+    await recheckConsole(page);
+    await expect(page.getByLabel('Workspace group members')).toHaveText('Replacement');
+    await openTab(page, 'Console'); await openHistory(page);
+    await expect(page.locator('.history-tools')).toContainText('Commands on other');
+    await expect(rows.filter({ hasText: 'loop command' })).toHaveCount(0);
+    await openTab(page, 'Projects'); await editWorkspace(page, 'project');
+    await openTab(page, 'Console'); await expect(rows.filter({ hasText: 'loop command' })).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'loop command' })).toBeVisible();
+  } finally {
+    expect((await request.delete(`/api/v1/sessions/${session.id}`, { headers })).ok()).toBe(true);
+  }
 });
 test('a plain Send leaves partner activity untracked; only a handoff makes it wait', async ({ page, request }) => {
   const main = await post(request, 'pairs', { name: 'Main', sessions: ['codex', 'claude'] });
@@ -791,7 +877,7 @@ test('a finished response under a controller paused for background-work safety s
     sessionId: 'background-service-session', sourceTurnId: `turn-${id}`, settled: true, backgroundState: 'active' });
   activity = 'idle'; await recheckConsole(page);
   await expect(row.locator('.state')).toHaveText('attention'); await expect(row).toContainText('Controller paused'); await expect(row).toContainText('Native turn is idle.');
-  await openController(page); await expect(page.getByRole('region', { name: 'Who controls the agents' })).toContainText(/background work/i);
+  await expandActivity(page); await expect(page.getByRole('region', { name: 'Who controls the agents' })).toContainText(/background work/i);
   const run = (await state(request)).runs.find((r) => r.id === id)!;
   expect(run.status).toBe('paused'); expect(run.currentCommandId).toBe(id);
   // While the paused controller still holds the command, no status reset is offered; the notes say the agents may still be working
@@ -807,6 +893,9 @@ test('a finished response under a controller paused for background-work safety s
   await expect(pane(page, 'Codex').getByRole('button', { name: 'Attention for Codex' })).toHaveCount(0);
   await expect(warning).toHaveText('⚠️');
   await expect(page.locator('.checkout-alerts')).not.toContainText('Claude Code · attention');
+  const activityPanel = page.getByRole('region', { name: 'Activity', exact: true });
+  await expect(activityPanel.locator('.panel-alert')).toHaveText('!');
+  await expect(activityPanel.getByText('Claude Code · attention', { exact: true })).toBeVisible();
   const item = (await state(request)).attention!.items.find(i => i.subject.type === 'run' && i.subject.runId === id)!;
   await warning.press('Enter');
   const list = page.getByRole('region', { name: 'Attention', exact: true });
@@ -838,9 +927,8 @@ test('every member of a keyboard-held relay shows the pause, and a missing check
   await expect(claude.locator('.state')).toHaveText('attention'); await expect(claude).toContainText('nothing is being sent to this agent');
   await expect(claude).not.toContainText('Waiting for Codex to finish');
   await expect(claude.getByRole('button', { name: 'Mark Claude Code ready', exact: true })).toHaveCount(0);
-  await openController(page);
   const card = page.getByRole('region', { name: 'Who controls the agents' });
-  await expect(card).toContainText('No input checkpoint to review yet'); await expect(card).toContainText('(not yet: Claude Code)'); await openAccess(page);
+  await expandActivity(page); await expect(card).toContainText('No input checkpoint to review yet'); await expect(card).toContainText('(not yet: Claude Code)'); await openAccess(page);
   await expect(page.getByRole('button', { name: 'Take control…', exact: true })).toBeEnabled();
 });
 test('takeover does not claim a still-running worker is idle and late completion cannot revive ownership', async ({ page, request }) => {
@@ -863,7 +951,7 @@ test('takeover does not claim a still-running worker is idle and late completion
   await expect(row).toContainText('working');
   const before = await state(request); const execution = before.executions.find((e) => e.commandId === id)!;
   const session = before.sessions.find((s) => s.id === 'codex')!;
-  await openAccess(page); await expect(page.getByRole('button', { name: 'Control access · system', exact: true })).toBeVisible();
+  await openAccess(page); await expect(page.getByRole('button', { name: 'Access · system', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Pause the controller', exact: true }).click();
   await checkoutAgents(page); await expect(row).toContainText('working'); await expect(row).toContainText('Controller paused'); await openAccess(page);
   // A paused run offers only the takeover: one confirmation that lists what it does, with no checkboxes.
@@ -898,7 +986,7 @@ test('an automatic workspace group creates a persistent run without browser sche
   await complete(request, run.currentCommandId);
   const after = (await state(request)).runs.find((r) => r.id === run.id)!;
   expect(after.automaticTurns).toBe(1); expect(after.currentCommandId).not.toBe(run.currentCommandId);
-  await unlock(page); await openController(page); await expect(page.getByText('1/20 automatic turns', { exact: true })).toBeVisible();
+  await unlock(page); await expandActivity(page); await expect(page.getByText('1/20 automatic turns', { exact: true })).toBeVisible();
   await complete(request, after.currentCommandId, 'strong_objection', 'The delete path can remove records outside the selected project.');
   await expect(page.getByRole('heading', { name: 'Controller is driving the agents', exact: true })).toBeVisible();
   await expect(page.getByText('Reviewer objected; correction scheduled for Codex.', { exact: true })).toBeVisible();
@@ -919,7 +1007,7 @@ test('two browser pages cannot create two continuations from the same event', as
       socketPath: session.identity.socketPath, identity: session.identity, sessionId: 'test-codex', sourceTurnId: `turn-${record.id}`,
       prompt: current.executions.find((e) => e.commandId === record.id)!.wireText, settled: true, backgroundState: 'clear', outcome: 'accept_and_improve' };
     await Promise.all([post(request, 'events', event), post(request, 'events', event)]);
-    await openController(page); await openController(second);
+    await expandActivity(page); await expandActivity(second);
     await expect(page.getByText('1/20 automatic turns', { exact: true })).toBeVisible(); await expect(second.getByText('1/20 automatic turns', { exact: true })).toBeVisible();
     const run = (await state(request)).runs.find((r) => r.id === record.id)!;
     expect(run.automaticTurns).toBe(1); expect((await state(request)).executions.filter((e) => e.runId === run.id)).toHaveLength(1);
@@ -927,6 +1015,7 @@ test('two browser pages cannot create two continuations from the same event', as
 });
 test('plain Send on main starts a standalone instruction even with automatic continuation selected', async ({ page, request }) => {
   await unlock(page); await editSettings(page); await expect(page.getByLabel('Automatic collaboration after the initial review')).toBeChecked();
+  await page.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await page.getByLabel('Instruction for Codex', { exact: true }).fill('Commit the staged fix');
   await (await readiness(page, 'Ready to send')).check();
   await page.getByRole('button', { name: 'Send Codex', exact: true }).click();
@@ -939,11 +1028,24 @@ test('plain Send on main starts a standalone instruction even with automatic con
   expect(finished.runs.find((r) => r.id === run.id)!.status).toBe('completed');
   expect(finished.commands.filter((command) => command.runId === run.id)).toHaveLength(1);
 });
-test('pause and takeover are distinct and uncertain transport is not retried', async ({ page }) => {
-  await unlock(page); await page.getByLabel('Instruction for Codex', { exact: true }).fill('mock:uncertain');
+test('pause and takeover are distinct and uncertain transport is not retried', async ({ page }, info) => {
+  await unlock(page); await page.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check(); await page.getByLabel('Instruction for Codex', { exact: true }).fill('mock:uncertain');
   await (await readiness(page, 'Ready to send')).check(); await page.getByRole('button', { name: 'Send Codex', exact: true }).click();
-  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('UNCERTAIN'); await openController(page); await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
+  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('UNCERTAIN');
+  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const toggle = activity.getByRole('button', { name: 'Expand Activity' });
+  const summary = activity.getByRole('group', { name: 'Controller run' });
+  await expect(toggle).toBeVisible();
+  await expect(summary.getByRole('heading', { name: 'Controller paused' })).toBeVisible();
+  await expect(summary.locator('.badge')).toHaveText(['STANDALONE', '0/20 automatic turns']);
+  expect(await activity.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (info.project.name === 'desktop') {
+    const button = (await toggle.boundingBox())!, run = (await summary.boundingBox())!;
+    expect(run.x).toBeGreaterThanOrEqual(button.x + button.width);
+    expect(run.height).toBeLessThanOrEqual(button.height);
+  }
   // The card says which command it owns, so a paused run is recognisable without guessing.
+  await expandActivity(page);
   await expect(page.getByRole('region', { name: 'Who controls the agents' })).toContainText('Codex: “mock:uncertain”');
   await expect(page.locator('#run-panel')).toContainText('Codex'); await expect(page.locator('#run-panel')).toContainText('The controller is paused, not the agents'); await openAccess(page);
   await expect(page.getByRole('button', { name: 'Pause the controller', exact: true })).toHaveCount(0); // already paused: nothing to pause again
@@ -969,13 +1071,13 @@ test('a rejected completion does not label the active pane with an older accepte
     sessionId: 'test-codex', sourceTurnId: `turn-${currentId}`, prompt: execution.wireText,
     settled: true, backgroundState: 'clear', outcome: 'accept_without_improvement', reason: 'Current rejected review.' });
 
-  await openController(page); const active = page.getByRole('region', { name: 'Who controls the agents' });
+  await expandActivity(page); const active = page.getByRole('region', { name: 'Who controls the agents' });
   await expect(active.getByText('Worker instance changed. Reconcile and re-register before continuing.', { exact: true })).toBeVisible();
   await expect(page.getByText('accept_without_improvement: Previous accepted review.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('accept_without_improvement: Current rejected review.', { exact: true })).toHaveCount(0);
 });
 test('unknown Claude background status pauses instead of treating a response as idle', async ({ page, request }) => {
-  await unlock(page); await selectAgent(page, 'Claude Code');
+  await unlock(page); await openCard(page, 'Claude Code');
   await (await readiness(page, 'Ready to send')).check(); await page.getByRole('button', { name: 'Stage-relay review by Claude Code ↗', exact: true }).click();
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('DELIVERED');
   const current = await state(request); const run = current.runs.find((r) => r.status === 'running')!;
@@ -985,7 +1087,8 @@ test('unknown Claude background status pauses instead of treating a response as 
     prompt: current.executions.find((e) => e.commandId === run.currentCommandId)!.wireText, settled: true, backgroundState: 'unknown' };
   await post(request, 'events', { ...lifecycle, event: 'turn_started' });
   await post(request, 'events', { ...lifecycle, event: 'turn_complete', outcome: 'accept_and_improve' });
-  await openController(page); await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Controller paused/ })).toBeVisible();
+  await expandActivity(page);
   await expect(page.getByText('Completion or background-work state is unknown; inspect the workers.', { exact: true })).toBeVisible();
 });
 test('a finished run of forgotten agents leaves the Status headline but stays in Command history', async ({ page, request }) => {
@@ -995,7 +1098,7 @@ test('a finished run of forgotten agents leaves the Status headline but stays in
   const run = (await state(request)).runs.find((r) => r.status === 'running')!;
   await complete(request, run.currentCommandId, 'accept_without_improvement');
   // A finished command is not the console's centre: it sits inside Control access, collapsed until opened.
-  await expect(page.getByRole('button', { name: 'Control access · you', exact: true })).toBeVisible(); await openAccess(page);
+  await expect(page.getByRole('button', { name: 'Access · you', exact: true })).toBeVisible(); await openAccess(page);
   const status = page.getByRole('region', { name: 'Control access', exact: true }).locator('details.latest-run');
   await expect(status).toContainText('COMPLETED · 0/20 automatic turns'); await expect(status).toContainText('Codex ⇄ Claude Code');
   await expect(status).not.toHaveAttribute('open', /.*/);
@@ -1003,7 +1106,7 @@ test('a finished run of forgotten agents leaves the Status headline but stays in
   await post(request, 'workspaces/reset', { repository: '/demo/project', confirmReady: true }); await showSurface(page, 'Terminal');
   await expect(page.getByLabel('demo native output').first()).toBeVisible(); await expect(await worktreeDetails(page)).toContainText('/demo/project');
   await expect(status).toHaveCount(0); await expect(page.locator('details.latest-run')).toHaveCount(0);
-  await expand(page, 'Command history');
+  await openHistory(page);
   await expect(page.locator('details.history')).toContainText('relay');
 });
 test('reset clears saved names and selection without hiding live agents or touching other workspaces', async ({ page, request }) => {
@@ -1064,7 +1167,7 @@ test('checkboxes save solo, pair and larger groups without silently truncating s
   await openTab(page, 'Console');
   await expect(page.getByRole('region', { name: 'Implementation settings' })).toContainText('larger-group execution is not enabled yet');
   await expect(page.getByRole('button', { name: /^Send / })).toHaveCount(0);
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Plan setup' })).toContainText('Your selection is saved');
   await openTab(page, 'Projects');
   await detail.getByLabel('Include Claude Code', { exact: true }).uncheck();
@@ -1094,8 +1197,11 @@ test('two live agents can be changed to solo or an empty selection through real 
   await openTab(page, 'Console');
   await expect(page.getByRole('region', { name: 'Implementation settings' })).toContainText('Select at least one agent');
   await expect(page.getByRole('button', { name: /^Send / })).toHaveCount(0);
-  // No recipient tab or input section: the joined tab body must not leave an empty bordered strip.
-  await expect(page.locator('#altcli-control > .control-body')).toBeHidden();
+  // Empty membership still offers a way to choose agents, with no target, composer or readiness.
+  const control = page.getByRole('region', { name: 'Control', exact: true });
+  await expect(control.getByLabel('Selected agents').getByRole('button', { name: 'Choose agents' })).toBeVisible();
+  await expect(control.getByLabel('First agent')).toHaveCount(0);
+  await expect(control.locator('.pane-actions, textarea, input[type="checkbox"]')).toHaveCount(0);
   const current = await state(request); expect(current.groups.find((group) => group.cwd === '/demo/project')!.members).toEqual([]);
   expect(current.executions).toEqual([]);
   await page.reload(); await page.getByLabel('Host access token').fill(TOKEN); await page.getByRole('button', { name: 'Open console' }).click();
@@ -1138,7 +1244,7 @@ test('the stale-agent warning offers a confirmed workspace reset when no run own
   const access = page.getByRole('region', { name: 'Control access', exact: true });
   await expect(warning).toHaveAttribute('aria-expanded', 'false');
   await expect(warning).toHaveAttribute('aria-controls', 'control-access');
-  const arrow = () => warning.evaluate(button => getComputedStyle(button, '::after').content);
+  const arrow = () => warning.evaluate(button => getComputedStyle(button, '::before').content);
   expect(await arrow()).toContain('▸');
   await warning.click(); await expect(page.locator('#access-item-identity')).toBeFocused();
   await expect(warning).toHaveAttribute('aria-expanded', 'true');
@@ -1155,7 +1261,7 @@ test('the stale-agent warning offers a confirmed workspace reset when no run own
   const reset = (await openAccess(page)).getByRole('group', { name: 'Workspace reset' });
   await reset.getByRole('button', { name: 'Reset workspace…', exact: true }).click();
   await expect(reset).toContainText('Files, commits, running CLIs and command history are kept');
-  await worktreeDetails(page); await openAccess(page);
+  await access.getByRole('button', { name: 'Close', exact: true }).click(); await openAccess(page);
   await expect(reset.getByRole('button', { name: 'Confirm workspace reset' })).toHaveCount(0);
   await reset.getByRole('button', { name: 'Reset workspace…', exact: true }).click();
   await reset.getByRole('button', { name: 'Keep configuration', exact: true }).click(); expect(resets).toHaveLength(0);

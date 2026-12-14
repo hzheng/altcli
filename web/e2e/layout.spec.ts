@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from '@
 import type { Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
 import { THEMES } from '../src/client/themes';
-import { openThemePicker, revealTerminalTools, selectAgent, activeControl, paneTabs, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
+import { openThemePicker, revealTerminalTools, selectAgent, activeControl, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -53,6 +53,7 @@ test('a typed instruction explains the disabled Send and readiness enables it wi
   const group = await post(request, 'groups', { name: 'Send readiness hint', members: ['codex','claude'] });
   await openGroup(page, group);
   const sent = mutations(page), actions = await openCard(page, 'Codex');
+  await actions.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   const draft = actions.getByLabel('Instruction for Codex'), send = actions.getByRole('button', { name: 'Send Codex', exact: true });
   const hint = actions.getByRole('status');
   await expect(hint).toHaveCount(0);
@@ -77,139 +78,159 @@ test('a typed instruction explains the disabled Send and readiness enables it wi
   await expect(page.locator('.topbar').getByRole('img', { name: 'Input: 0 active', exact: true })).toBeVisible();
   expect(sent).toEqual([]);
 });
-test('worktree recovery sits beside its selector while the heading keeps host status', async ({ page }, info) => {
+test('Access sits in the Control bar while the heading keeps host status', async ({ page }, info) => {
   await unlock(page);
   const heading = page.locator('.topbar'), context = page.locator('.context-bar');
-  const entry = context.getByRole('button', { name: /^Control access · / }), keyboard = heading.getByRole('img', { name: /^Input: / });
+  const bar = activeControl(page).locator('.control-heading');
+  const entry = bar.getByRole('button', { name: 'Access · you' }), keyboard = heading.getByRole('img', { name: /^Input: / });
   await expect(entry).toBeVisible(); await expect(keyboard).toBeVisible();
-  await expect(heading.getByRole('button', { name: /^Control access/ })).toHaveCount(0);
+  await expect(heading.locator('[aria-controls="control-access"]')).toHaveCount(0);
+  await expect(context.locator('[aria-controls="control-access"]')).toHaveCount(0);
+  await expect(bar.locator('.panel-alert')).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Run settings' })).toBeVisible();
   for (const width of [1440, 800, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(entry).toBeVisible(); await expect(context.getByRole('combobox', { name: 'Switch worktree' })).toBeVisible();
+    expect(await bar.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await context.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await bar.screenshot({ path: info.outputPath(`control-access-${width}.png`) });
   }
-  await context.screenshot({ path: info.outputPath('worktree-control-access.png') });
+  await bar.getByRole('button', { name: 'Collapse Control' }).click();
+  const access = await openAccess(page);
+  await expect(activeControl(page).locator('.control-heading + #control-access')).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Expand Control' })).toBeVisible();
+  await expect(page.locator('#altcli-control')).toBeHidden();
+  await access.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(entry).toBeFocused();
 });
-test('the Focus picker switches panes and keeps each agent’s view and draft', async ({ page, request }, info) => {
-  const group = await post(request, 'groups', { name: 'Agent selector', members: ['codex','claude'] });
-  await taskBranch(page, 2); await openGroup(page, group); await chooseLayout(page, 'Focus');
-  const sent = mutations(page);
-  const picker = page.getByRole('combobox', { name: 'Focused agent' }), control = activeControl(page);
-  for (const [name, other] of [['Codex', 'Claude'], ['Claude', 'Codex']] as const) {
-    await selectAgent(page, name); await showSurface(page, 'Terminal');
-    await expect(picker.locator('option:checked')).toHaveText(name);
-    await expect(page.getByLabel(`${name} native output`)).toBeVisible(); await expect(page.getByLabel(`${other} native output`)).toBeHidden();
-    // The same selection is the Control recipient; the switch shows Control in place of the terminals.
-    const section = await openCard(page, name);
-    await expect(page.getByLabel(`${name} native output`)).toBeHidden();
-    await expect(control).toHaveAccessibleName('Control');
-    await section.getByLabel(`Instruction for ${name}`).fill(`${name} draft`);
-  }
-  // Control has no recipient picker of its own, and no card offers a separate retarget shortcut.
-  await expect(control.getByRole('navigation')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /in control pane$/ })).toHaveCount(0);
-  await expect((await openCard(page, 'Codex')).getByLabel('Instruction for Codex')).toHaveValue('Codex draft');
-  await expect((await openCard(page, 'Claude')).getByLabel('Instruction for Claude')).toHaveValue('Claude draft');
+for (const layout of ['Focus', 'Parallel'] as const) test(`${layout} keeps one request and an explicit first agent across terminal and phase changes`, async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Shared request', members: ['codex', 'claude'] });
+  await openGroup(page, group); await chooseLayout(page, layout);
+  const sent = mutations(page), control = activeControl(page);
+  await expect(control).toHaveCount(1); await expect(page.locator('article.pane .pane-actions')).toHaveCount(0);
+  await expect(control.locator('.control-people .badge')).toHaveText(['Codex', 'Claude']);
+  const actor = control.getByLabel('First agent'), phases = control.getByRole('group', { name: 'Phase' });
+  await expect(phases.getByRole('button')).toHaveText(['Discuss', 'Plan & Implement', 'Implement']);
+  await actor.selectOption('claude');
+  const draft = control.getByLabel('Instruction for Claude'), ready = await readiness(page);
+  await draft.fill('Compare the options.'); await ready.check();
+  await selectAgent(page, 'Codex'); await selectAgent(page, 'Claude'); await selectAgent(page, 'Codex');
+  await expect(actor).toHaveValue('claude'); await expect(draft).toHaveValue('Compare the options.');
+  await expect(page.getByLabel('Codex native output')).toBeVisible();
+  if (layout === 'Parallel') await expect(page.getByLabel('Claude native output')).toBeVisible();
+  else await expect(page.getByLabel('Claude native output')).toBeHidden();
+  await ready.check(); await draft.fill('Compare two options.'); await expect(ready).not.toBeChecked();
+  await ready.check(); await actor.selectOption('codex'); await expect(ready).not.toBeChecked();
+  await expect(control.getByLabel('Instruction for Codex')).toHaveValue('Compare two options.');
+  await ready.check(); await phases.getByRole('button', { name: 'Discuss' }).press('Enter');
+  await expect(control.getByLabel('Question', { exact: true })).toHaveValue('Compare two options.');
+  await expect(control.getByRole('checkbox', { name: 'Ready to discuss' })).not.toBeChecked();
+  await phases.getByRole('button', { name: 'Plan & Implement' }).press('Enter');
+  await expect(control.getByLabel('Task brief')).toHaveValue('Compare two options.');
+  await expect(control.getByRole('checkbox', { name: 'Ready for planning' })).not.toBeChecked();
+  await phases.getByRole('button', { name: 'Implement', exact: true }).press('Enter');
+  await expect(ready).not.toBeChecked(); await expect(page.getByLabel('Codex native output')).toBeVisible();
   expect(sent).toEqual([]);
-  await control.screenshot({ path: info.outputPath('control-agent.png') });
 });
-for (const mode of ['send', 'stage'] as const) test(`Parallel Control shows both agents with separate drafts and readiness (${mode})`, async ({ page, request }, info) => {
-  const group = await post(request, 'groups', { name: 'Parallel controls', members: ['codex','claude'] });
-  const sent: StandaloneStart[] = [];
-  await page.route('**/api/v1/instructions', async (route) => { sent.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
-  if (mode === 'send') await taskBranch(page);
+
+test('Swap agents remembers panel order, revokes readiness and keeps explicit and fixed roles available', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Panel order', members: ['codex', 'claude'] });
   await openGroup(page, group); await chooseLayout(page, 'Parallel');
-  await openCard(page, 'Codex'); await expect(pane(page, 'Claude').getByLabel('Claude native output')).toBeVisible();
-  await pane(page, 'Claude').getByRole('tablist', { name: 'View for Claude' }).getByRole('tab', { name: 'Control' }).click();
-  const draft = (name: string) => page.getByLabel(`Instruction for ${name}`, { exact: true });
-  const codex = draft('Codex'), claude = draft('Claude');
-  await expect(codex).toBeVisible(); await expect(claude).toBeVisible();
-  const a = (await codex.boundingBox())!, b = (await claude.boundingBox())!;
-  if (info.project.name === 'desktop') { expect(Math.abs(a.y - b.y)).toBeLessThan(3); expect(b.x).toBeGreaterThan(a.x + a.width); }
-  else { expect(b.y).toBeGreaterThan(a.y + a.height); expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0); }
-  await codex.fill('Codex only'); await claude.fill('Claude only');
-  const ready = await readiness(page, mode === 'send' ? 'Ready for implementation' : 'Ready to send');
-  await expect(ready).toHaveCount(1); await ready.check();
-  await expect(page.getByRole('button', { name: 'Send Claude', exact: true })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Send Codex', exact: true })).toBeDisabled();
-  await codex.click(); await expect(ready).not.toBeChecked();
-  await chooseLayout(page, 'Focus');
-  await expect(codex).toBeVisible(); await expect(claude).toBeHidden();
-  await chooseLayout(page, 'Parallel');
-  await expect(codex).toHaveValue('Codex only'); await expect(claude).toHaveValue('Claude only');
+  const sent = mutations(page), control = activeControl(page);
+  const swap = page.getByRole('button', { name: 'Swap agents' });
+  await expect(swap).toHaveText('🔀');
+  await expect(swap).toHaveAccessibleDescription(/Swap the two agent panes/);
+  const names = page.locator('article.pane .pane-name');
+  await expect(names).toHaveText(['Codex', 'Claude']);
+  await control.getByLabel('Instruction for Codex').fill('Keep the draft.');
+  const ready = await readiness(page); await ready.check(); await swap.click();
+  await expect(names).toHaveText(['Claude', 'Codex']);
+  await expect(control.getByLabel('First agent')).toHaveValue('claude');
+  await expect(control.getByLabel('Instruction for Claude')).toHaveValue('Keep the draft.');
+  await expect(ready).not.toBeChecked();
+  await control.getByLabel('First agent').selectOption('codex');
+  await expect(control.getByLabel('Instruction for Codex')).toHaveValue('Keep the draft.');
+  await control.getByRole('button', { name: 'Plan & Implement' }).click();
+  await expect(control.getByLabel('First implementer')).toHaveValue('claude');
+  await expect(control.getByRole('radiogroup', { name: 'After planning' }).getByLabel('Decide at checkpoint')).toBeChecked();
+  await unlock(page);
+  await expect(names).toHaveText(['Claude', 'Codex']);
+  await expect(control.getByLabel('First agent')).toHaveValue('claude');
+  await editSettings(page); await page.getByLabel('Collaboration', { exact: true }).selectOption('worker_reviewer');
+  await swap.click(); await expect(names).toHaveText(['Codex', 'Claude']);
+  await expect(control).toContainText('Claude works · Codex reviews');
   expect(sent).toEqual([]);
-  await page.locator('section.panes').screenshot({ path: info.outputPath(`parallel-${mode}.png`) });
-  await ready.check(); await page.getByRole('button', { name: 'Send Codex', exact: true }).click();
-  await expect(pane(page, 'Codex').getByLabel('Codex native output')).toBeVisible();
-  await expect(claude).toBeVisible(); await backToControl(page);
-  expect(sent).toMatchObject([{ agentId: 'codex', text: 'Codex only' }]);
-  await expect(codex).toHaveValue(''); await expect(claude).toHaveValue('Claude only');
-  await claude.click(); await ready.check(); await page.getByRole('button', { name: 'Send Claude', exact: true }).click(); await backToControl(page);
-  expect(sent).toMatchObject([{ agentId: 'codex', text: 'Codex only' }, { agentId: 'claude', text: 'Claude only' }]);
 });
-test('each Implementation toolbar switches its own pane and preserves the hidden terminal, draft and keyboard focus', async ({ page, request }) => {
-  const group = await post(request, 'groups', { name: 'Independent panes', members: ['codex','claude'] });
-  await taskBranch(page);
-  await openGroup(page, group);
+
+test('larger groups can drag panels and use the keyboard without enabling larger runs', async ({ page, request }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Mouse drag between visible panels');
+  const group = await post(request, 'groups', { name: 'Three panels', members: ['codex', 'claude'] });
+  await page.route('**/api/v1/state', async route => {
+    const data = await (await route.fetch()).json();
+    data.sessions.push({ ...data.sessions[0], id: 'third', registrationId: undefined, label: 'Third' });
+    data.groups.find((g: Group) => g.id === group.id).members.push('third');
+    await route.fulfill({ json: data });
+  });
+  await openGroup(page, group); await chooseLayout(page, 'Parallel');
   const sent = mutations(page);
-  const surface = paneTabs(page);
-  await expect(surface.getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('group', { name: 'Pane layout' })).toBeVisible(); await expect(activeControl(page)).toHaveCount(0);
-  const terminalTab = surface.getByRole('tab', { name: 'Terminal', exact: true });
-  const controlTab = surface.getByRole('tab', { name: 'Control', exact: true });
-  await expect(terminalTab).toHaveText('');
-  await expect(controlTab).toHaveText('');
-  await expect(terminalTab).toHaveAccessibleDescription(/Terminal.*Codex/);
-  await expect(controlTab).toHaveAccessibleDescription(/Control.*Codex/);
-  await terminalTab.scrollIntoViewIfNeeded();
-  const positions = async () => Promise.all([terminalTab.boundingBox(), controlTab.boundingBox()]);
-  const original = await positions();
-  await terminalTab.focus(); await terminalTab.press('ArrowRight');
-  await expect(controlTab).toBeFocused(); await expect(controlTab).toHaveAttribute('tabindex', '0');
-  await expect(terminalTab).toHaveAttribute('tabindex', '-1');
-  const controlPanel = pane(page, 'Codex').getByRole('tabpanel', { name: 'Control', exact: true });
-  await expect(controlPanel).toHaveId((await controlTab.getAttribute('aria-controls'))!);
-  expect(await positions()).toEqual(original);
-  await controlTab.press('Home');
-  await expect(terminalTab).toBeFocused();
-  await expect(pane(page, 'Codex').getByRole('tabpanel', { name: 'Terminal', exact: true })).toHaveId((await terminalTab.getAttribute('aria-controls'))!);
-  expect(await positions()).toEqual(original);
-  await controlTab.click(); await expect(controlPanel).toBeVisible();
-  expect(await positions()).toEqual(original);
-  const codex = pane(page, 'Codex').getByRole('region', { name: 'Actions for Codex', exact: true });
-  // Codex keeps its terminal mounted. Claude keeps showing its own terminal.
-  await expect(page.getByRole('group', { name: 'Pane layout' })).toBeVisible();
-  await expect(pane(page, 'Codex').locator('.xterm-mount')).toBeHidden();
-  await expect(pane(page, 'Claude').getByLabel('Claude native output')).toBeVisible();
-  await expect(surface.getByRole('tab', { name: 'Control' })).toBeFocused();
-  await expect(page.locator('article.pane')).toHaveCount(2);
-  await expect(pane(page, 'Codex').locator('.activity-word')).toBeVisible(); // the selected agent's activity stays on screen
-  await codex.getByLabel('Instruction for Codex').fill('Keep this draft');
-  const ready = await readiness(page); await ready.check();
-  await showSurface(page, 'Terminal'); await expect(ready).toBeHidden();
-  await expect(pane(page, 'Codex').locator('.control-agent')).toBeHidden(); await expect(activeControl(page)).toHaveCount(0);
-  await expect((await openCard(page, 'Codex')).getByLabel('Instruction for Codex')).toHaveValue('Keep this draft');
-  await expect(ready).not.toBeChecked(); // switching surfaces revoked it
-  // Plan keeps its own layout: no switch, and Control follows the stage.
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
-  await expect(surface).toHaveCount(0); await expect(page.getByRole('region', { name: 'Agent output' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Plan setup' })).toBeVisible();
+  const grip = page.getByRole('button', { name: 'Reorder Third' });
+  await grip.dragTo(page.getByRole('button', { name: 'Reorder Codex' }));
+  await expect(page.locator('article.pane .pane-name')).toHaveText(['Third', 'Codex', 'Claude']);
+  await grip.press('ArrowRight');
+  await expect(page.locator('article.pane .pane-name')).toHaveText(['Codex', 'Third', 'Claude']);
+  await expect(activeControl(page).getByLabel('First agent')).toHaveCount(0);
   expect(sent).toEqual([]);
+});
+
+test('Discuss reuses only the selected attributed answer on an explicit new start', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'New topic', members: ['codex', 'claude'] });
+  const id = crypto.randomUUID();
+  const data: WorkflowState = await (await request.get('/api/v1/state', { headers })).json();
+  const participants = data.sessions.filter(s => group.members.includes(s.id));
+  const completed = { id, repository: group.repository, status: 'completed', participants, updatedAt: new Date().toISOString(),
+    discussion: { request: { text: 'What should change?' }, answers: [{ agentId: 'codex', text: 'Keep the parser.' }, { agentId: 'claude', text: 'Replace it.' }] } };
+  await page.route('**/api/v1/state', route => route.fulfill({ json: { ...data, runs: [completed, ...data.runs] } }));
+  const starts: unknown[] = [];
+  await page.route('**/api/v1/discussions', async route => {
+    starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered' } });
+  });
+  await openGroup(page, group);
+  const sent = mutations(page), control = activeControl(page);
+  await control.getByRole('button', { name: 'Discuss', exact: true }).click();
+  await control.getByLabel('Include Codex’s answer').check();
+  await control.getByRole('button', { name: 'Add selected answers to request' }).click();
+  const draft = control.getByLabel('Question', { exact: true });
+  await expect(draft).toHaveValue('Reference from Codex:\nKeep the parser.');
+  await draft.fill('Reference from Codex:\nKeep the parser. Why?');
+  const ready = control.getByRole('checkbox', { name: 'Ready to discuss' });
+  const ask = control.getByRole('button', { name: 'Ask', exact: true });
+  const recipients = control.getByRole('group', { name: 'Agents to ask' });
+  await expect(recipients.getByLabel('Codex')).toBeChecked(); await expect(recipients.getByLabel('Claude')).toBeChecked();
+  await ready.check(); await recipients.getByLabel('Codex').uncheck(); await expect(ready).not.toBeChecked();
+  await recipients.getByLabel('Claude').uncheck(); await expect(ask).toBeDisabled(); await expect(ready).toBeDisabled();
+  await recipients.getByLabel('Claude').check(); await ready.check(); expect(sent).toEqual([]);
+  await ask.click();
+  await expect.poll(() => starts.length).toBe(1);
+  expect(starts[0]).toMatchObject({ text: 'Reference from Codex:\nKeep the parser. Why?', groupId: group.id });
+  expect(Object.keys((starts[0] as { registrations: object }).registrations)).toEqual(['claude']);
+  expect(JSON.stringify(starts[0])).not.toContain('Replace it.');
+  await expect(draft).toHaveValue('');
 });
 test('Control access stays in the worktree console; viewing it sends nothing, and readiness stays beside the action', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Access', members: ['codex','claude'] });
   await taskBranch(page);
   await openGroup(page, group);
   const sent = mutations(page);
-  const entry = page.getByRole('button', { name: /^Control access · / });
-  await expect(entry).toHaveAccessibleName('Control access · you'); await expect(entry).toHaveAttribute('aria-expanded', 'false');
+  const entry = activeControl(page).getByRole('button', { name: /^Access · / });
+  await expect(entry).toHaveAccessibleName('Access · you'); await expect(entry).toHaveAttribute('aria-expanded', 'false');
   const access = await openAccess(page); await expect(access).toBeFocused();
-  // Control access explains holds; it hosts no readiness check. With the terminals shown it offers Show Control, itself a view change.
+  // Control access explains holds; it hosts no readiness check. Back to action returns to Control.
   await expect(access.getByRole('checkbox')).toHaveCount(0);
   await expect(access.getByRole('button', { name: 'Back to action' })).toBeVisible();
   await access.getByRole('button', { name: 'Back to action', exact: true }).click();
   const codex = page.getByRole('region', { name: 'Actions for Codex', exact: true });
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await codex.getByLabel('Instruction for Codex').fill('Explain the change.');
   // The composer's one check, with what it authorizes, is beside its Send.
   const ready = codex.getByLabel('Ready for implementation', { exact: true });
@@ -231,20 +252,20 @@ test('Control access stays in the worktree console; viewing it sends nothing, an
   await expect(access).toBeVisible(); await expect(codex).toBeVisible(); await expect(ready).not.toBeChecked();
   expect(sent).toEqual([]);
 });
-test('per-agent Control keeps per-target drafts; After send maps to a plain Send, work with commit, or work with commit and relay', async ({ page, request }) => {
+test('one Control targets either peer; After send maps to a plain Send, work with commit, or work with commit and relay', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Card actions', members: ['codex','claude'] });
   await taskBranch(page, 2);
   const starts: ImplementationStart[] = []; const sent: StandaloneStart[] = [];
   await page.route('**/api/v1/implementation', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await page.route('**/api/v1/instructions', async (route) => { sent.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group);
-  // Each agent keeps a mounted composer inside its pane. Both start on Terminal.
-  await expect(page.locator('article.pane .control-agent')).toHaveCount(2); await expect(activeControl(page)).toHaveCount(0);
-  await expect(page.locator('article.pane .pane-actions:visible')).toHaveCount(0);
+  // The worktree has one composer outside the terminals.
+  await expect(page.locator('article.pane .control-agent')).toHaveCount(0); await expect(activeControl(page)).toHaveCount(1);
+  await expect(activeControl(page).locator('.pane-actions:visible')).toHaveCount(1);
   const claude = await openCard(page, 'Claude');
   await expect(activeControl(page)).toHaveCount(1);
   await claude.getByLabel('Instruction for Claude').fill('Fix the parser.');
-  await claude.getByLabel('After send').selectOption('commit');
+  await claude.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check();
   const sendCommit = claude.getByRole('button', { name: 'Send & commit Claude', exact: true });
   await expect(claude.locator('.pane-line')).toContainText('including the 2 uncommitted paths already present');
   await (await readiness(page)).check(); await sendCommit.click();
@@ -255,7 +276,7 @@ test('per-agent Control keeps per-target drafts; After send maps to a plain Send
   await backToControl(page); await expect(claude.getByLabel('Instruction for Claude')).toHaveValue(''); // a started instruction clears only its own draft
   const codex = await openCard(page, 'Codex');
   await codex.getByLabel('Instruction for Codex').fill('Add the retry.');
-  await codex.getByLabel('After send').selectOption('commit_relay');
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit_relay"]').check();
   await codex.getByLabel('Relay note for Claude').fill('Check the retry path first.');
   // New work is reviewed from the pre-send HEAD; no existing-commit baseline is attached to it.
   await expect(codex.getByLabel('Review baseline')).toBeHidden();
@@ -266,19 +287,19 @@ test('per-agent Control keeps per-target drafts; After send maps to a plain Send
   expect(starts[1]).toMatchObject({ agentId: 'codex', kind: 'work', text: 'Add the retry.', handoff: true, autoContinue: true, policy: 'peer', reviewNote: 'Check the retry path first.' });
   expect(starts[1]).not.toHaveProperty('reviewBase');
   await backToControl(page); await expect(codex.getByLabel('Relay note for Claude')).toHaveValue(''); // consumed with the start
-  await codex.getByLabel('Instruction for Codex').fill('Only explain.'); await codex.getByLabel('After send').selectOption('nothing');
+  await codex.getByLabel('Instruction for Codex').fill('Only explain.'); await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await (await readiness(page)).check(); await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toMatchObject({ agentId: 'codex', text: 'Only explain.', policy: 'peer' }); expect(sent[0]).not.toHaveProperty('branch');
-  // Fixed roles: only the worker's card sends; the reviewer's card only reviews.
+  // Dirty input must go to the fixed worker. No existing-commit review is available here.
   await editSettings(page); await page.getByLabel('Collaboration', { exact: true }).selectOption('worker_reviewer');
   await page.getByLabel('Worker', { exact: true }).selectOption('claude');
   await page.getByLabel('Automatic collaboration after the initial review').uncheck();
-  const reviewer = await openCard(page, 'Codex');
-  await expect(reviewer.getByLabel('After send')).toHaveCount(0); await expect(reviewer.getByRole('button', { name: /^Send / })).toHaveCount(0);
-  await expect(reviewer).toContainText('Reviewer: reviews without editing project files');
+  await expect(activeControl(page)).toContainText('Claude works · Codex reviews');
+  await expect(activeControl(page).getByRole('region', { name: 'Actions for Codex' })).toHaveCount(0);
+  await expect(activeControl(page).getByRole('button', { name: /Review existing changes/ })).toHaveCount(0);
   const worker = await openCard(page, 'Claude');
-  await worker.getByLabel('Instruction for Claude').fill('Implement the fix.'); await worker.getByLabel('After send').selectOption('commit_relay');
+  await worker.getByLabel('Instruction for Claude').fill('Implement the fix.'); await worker.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit_relay"]').check();
   await (await readiness(page)).check(); await worker.getByRole('button', { name: 'Send & commit Claude → relay Codex', exact: true }).click();
   await expect.poll(() => starts.length).toBe(3);
   expect(starts[2]).toMatchObject({ agentId: 'claude', workerId: 'claude', policy: 'worker_reviewer', kind: 'work', handoff: true, autoContinue: false });
@@ -291,20 +312,20 @@ test('on main After send offers only Nothing and Stage relay, and the settings o
   await openGroup(page, group);
   const codex = await openCard(page, 'Codex'); const ready = (await readiness(page));
   await codex.getByLabel('Instruction for Codex').fill('Start the task.');
-  const after = codex.getByLabel('After send');
-  await expect(after.locator('option')).toHaveText(['Nothing', 'Stage relay']);
-  await after.selectOption('stage_relay'); await ready.check();
+  const after = codex.getByRole('radiogroup', { name: 'After send' });
+  await expect(after.locator('label')).toHaveText(['Nothing', 'Stage relay']);
+  await after.locator('input[value="stage_relay"]').check(); await ready.check();
   await expect(codex.getByRole('button', { name: 'Send Codex & stage-relay to Claude', exact: true })).toBeEnabled();
   // The Settings toggle stays where it is when the editor opens below the summary row.
   const toggle = page.getByRole('region', { name: 'Implementation settings' }).getByRole('button', { name: 'Run settings', exact: true });
   const place = () => toggle.evaluate((element) => { const box = element.getBoundingClientRect(); return [Math.round(box.left + window.scrollX), Math.round(box.top + window.scrollY)]; });
   const before = await place(); await toggle.click(); await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(await place()).toEqual(before); await toggle.click(); await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await after.selectOption('nothing'); await expect(ready).not.toBeChecked();
+  await after.locator('input[value="nothing"]').check(); await expect(ready).not.toBeChecked();
   await ready.check(); await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeEnabled();
   await toggle.click();
-  await expect(page.getByLabel('Implementation branch')).toHaveCount(0); await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage');
-  await expect(after.locator('option')).toHaveText(['Nothing', 'Stage relay']);
+  await expect(page.getByLabel('Implementation branch')).toHaveCount(0); await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('peer');
+  await expect(after.locator('label')).toHaveText(['Nothing', 'Stage relay']);
   await ready.check(); await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect.poll(() => sent).toBe(1); expect(starts).toEqual([]);
 });
@@ -314,14 +335,15 @@ test('readiness is one slot, revoked by After send, view switches and runs, and 
   await openGroup(page, group); await chooseLayout(page, 'Parallel');
   await openCard(page, 'Codex'); const ready = await readiness(page);
   await expect(ready).toHaveCount(1); await ready.check();
-  // Both composers are mounted, but only the selected agent's card shows its check; choosing another agent revokes it.
+  // Choosing a new first agent revokes the confirmation.
   const claude = await openCard(page, 'Claude');
   await expect(ready).toHaveCount(1); await expect(ready).not.toBeChecked();
   await ready.check();
-  await claude.getByLabel('After send').selectOption('commit'); await expect(ready).not.toBeChecked();
-  await claude.getByLabel('After send').selectOption('nothing'); await expect(ready).not.toBeChecked();
-  // The Terminal/Control switch is a view change, and the check is offered only while Control shows its action.
-  await ready.check(); await showSurface(page, 'Terminal'); await expect(ready).toBeHidden();
+  await claude.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check(); await expect(ready).not.toBeChecked();
+  await claude.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check(); await expect(ready).not.toBeChecked();
+  // Editing a confirmed request revokes readiness even when it returns to the old value.
+  await ready.check(); await claude.getByLabel('Instruction for Claude').fill('Changed');
+  await claude.getByLabel('Instruction for Claude').fill(''); await expect(ready).not.toBeChecked();
   await (await openAccess(page)).getByRole('button', { name: 'Back to action', exact: true }).click();
   await expect(ready).not.toBeChecked(); await ready.check();
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects', exact: true }).click();
@@ -344,12 +366,12 @@ test('drafts, choices and disclosures survive tab, layout, phase, section and wo
   const sent = mutations(page);
   await openGroup(page, group);
   const codex = await openCard(page, 'Codex');
-  await codex.getByLabel('Instruction for Codex').fill('Codex draft'); await codex.getByLabel('After send').selectOption('commit');
+  await codex.getByLabel('Instruction for Codex').fill('Codex draft'); await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check();
   await expand(codex, 'Committed review'); await codex.getByLabel('Review context for Codex (optional)').fill('Check the parser.');
   const claude = await openCard(page, 'Claude'); await claude.getByLabel('Instruction for Claude').fill('Claude draft');
   await editSettings(page); await page.getByLabel('Implementation branch').selectOption('new'); await page.getByLabel('New branch name').fill('task/draft');
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click(); await page.getByLabel('Shared task brief').fill('Plan draft');
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implementation', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click(); await page.getByLabel('Task brief').fill('Plan draft');
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implement', exact: true }).click();
   await showSurface(page, 'Terminal'); await chooseLayout(page, 'Focus'); await openCard(page, 'Codex');
   await showSurface(page, 'Terminal'); await chooseLayout(page, 'Parallel');
   // Visit another workspace and come back: each keeps its own drafts, never another's.
@@ -359,11 +381,11 @@ test('drafts, choices and disclosures survive tab, layout, phase, section and wo
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Project project', exact: true }).click(); await expandWorktree(page, 'project'); await page.getByRole('button', { name: 'Open project', exact: true }).click();
   const back = await openCard(page, 'Codex');
-  await expect(back.getByLabel('Instruction for Codex')).toHaveValue('Codex draft'); await expect(back.getByLabel('After send')).toHaveValue('commit');
+  await expect(back.getByLabel('Instruction for Codex')).toHaveValue('Plan draft'); await expect(back.getByRole('radiogroup', { name: 'After send' }).locator('input:checked')).toHaveValue('commit');
   await expect(back.getByLabel('Review context for Codex (optional)')).toBeVisible(); await expect(back.getByLabel('Review context for Codex (optional)')).toHaveValue('Check the parser.');
-  await expect((await openCard(page, 'Claude')).getByLabel('Instruction for Claude')).toHaveValue('Claude draft');
+  await expect((await openCard(page, 'Claude')).getByLabel('Instruction for Claude')).toHaveValue('Plan draft');
   await expect(page.getByLabel('New branch name')).toBeVisible(); await expect(page.getByLabel('New branch name')).toHaveValue('task/draft');
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click(); await expect(page.getByLabel('Shared task brief')).toHaveValue('Plan draft');
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click(); await expect(page.getByLabel('Task brief')).toHaveValue('Plan draft');
   // Projects keeps its own selection and creation draft across a Console round trip.
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects', exact: true }).click();
   await page.getByRole('button', { name: 'Project other', exact: true }).click();
@@ -383,14 +405,14 @@ test('Lock forgets drafts and page settings within the same document, keeps save
   // Collaboration settings are saved for the project on the host, as one explicit write per change.
   await page.getByLabel('Pause on a reviewer objection').check(); await expect.poll(() => sent).toEqual(['POST /api/v1/projects/preferences']);
   const codex = await openCard(page, 'Codex');
-  await codex.getByLabel('Instruction for Codex').fill('Secret draft'); await codex.getByLabel('After send').selectOption('commit');
+  await codex.getByLabel('Instruction for Codex').fill('Secret draft'); await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check();
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   // Unlock in the same document, without navigating or reloading: hooks that stay mounted must not keep the old values.
   await page.getByLabel('Host access token').fill('a'.repeat(64)); await page.getByRole('button', { name: 'Open console' }).click();
-  // Lock also forgets the Terminal/Control choice: the frame starts on Terminal again.
-  await expect(paneTabs(page).getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  // Unlock starts a fresh worktree editor alongside the terminals.
+  await expect(activeControl(page)).toHaveCount(1); await expect(page.getByLabel('Codex native output')).toBeVisible();
   const back = await openCard(page, 'Codex');
-  await expect(back.getByLabel('Instruction for Codex')).toHaveValue(''); await expect(back.getByLabel('After send')).toHaveValue('nothing');
+  await expect(back.getByLabel('Instruction for Codex')).toHaveValue(''); await expect(back.getByRole('radiogroup', { name: 'After send' }).locator('input:checked')).toHaveValue('commit_relay');
   await editSettings(page);
   await expect(page.getByLabel('Implementation branch')).toHaveValue('stay'); await expect(page.getByLabel('New branch name')).toHaveCount(0);
   await expect(page.getByLabel('Pause on a reviewer objection')).toBeChecked();
@@ -509,7 +531,7 @@ test('Settings shows the effective host configuration and the console preference
   await expect(helper.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await helper.getByRole('button', { name: 'Guide', exact: true }).click();
   await expect(page.getByRole('region', { name: 'How this works' })).toContainText('Switching views never sends a command');
-  await expect(page.getByRole('button', { name: /^Control access/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^(Access|Control access) · / })).toHaveCount(0);
   await sections.getByRole('button', { name: 'Console', exact: true }).click(); await showSurface(page, 'Control');
   await expect(page.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeVisible(); // main's Stage relay action in the card
 });
@@ -571,6 +593,7 @@ test('a double click starts once, and a refused start stays in its own card with
   });
   await openGroup(page, group);
   const codex = await openCard(page, 'Codex');
+  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
   await codex.getByLabel('Instruction for Codex').fill('Do it once.'); await (await readiness(page)).check();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).dblclick();
   await expect(codex.getByRole('alert')).toHaveText('REJECTED: Another turn is starting.'); expect(calls).toBe(1);
@@ -581,7 +604,7 @@ test('every field ID is unique and every label points to exactly one control', a
   const group = await post(request, 'groups', { name: 'Unique IDs', members: ['codex','claude'] });
   await taskBranch(page, 1);
   await openGroup(page, group); await editSettings(page);
-  for (const name of ['Codex', 'Claude']) await (await openCard(page, name)).getByLabel('After send').selectOption('commit_relay');
+  for (const name of ['Codex', 'Claude']) await (await openCard(page, name)).getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit_relay"]').check();
   const problems = await page.evaluate(() => {
     const ids = [...document.querySelectorAll('[id]')].map((element) => element.id);
     const duplicates = ids.filter((id, index) => ids.indexOf(id) !== index);
@@ -590,16 +613,17 @@ test('every field ID is unique and every label points to exactly one control', a
   });
   expect(problems).toEqual({ duplicates: [], orphans: [] });
 });
-test('each agent has a Send control in its own pane', async ({ page, request }, info) => {
-  test.skip(info.project.name !== 'desktop', 'The two-card viewport target applies to a desktop window.');
+test('either agent can be targeted from the same Send control', async ({ page, request }, info) => {
+  test.skip(info.project.name !== 'desktop', 'The shared control viewport target applies to a desktop window.');
   await page.setViewportSize({ width: 1440, height: 900 });
   const group = await post(request, 'groups', { name: 'Viewport', members: ['codex','claude'] });
   await openGroup(page, group);
   for (const name of ['Codex', 'Claude']) {
-    const send = (await openCard(page, name)).getByRole('button', { name: `Send ${name}`, exact: true });
-    await send.scrollIntoViewIfNeeded();
+    const actions = await openCard(page, name); await actions.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+    const send = actions.getByRole('button', { name: `Send ${name}`, exact: true });
+    await send.evaluate(button => button.scrollIntoView({ block: 'center' }));
     await expect(send).toBeInViewport({ ratio: 1 });
-    await expect(pane(page, name).getByRole('region', { name: `Actions for ${name}` })).toBeVisible();
+    await expect(activeControl(page).getByRole('region', { name: `Actions for ${name}` })).toBeVisible();
     // A safety margin, so added chrome above the panes fails here before it clips a Send button.
     const box = (await send.boundingBox())!;
     expect(900 - (box.y + box.height), `${name} Send margin`).toBeGreaterThanOrEqual(16);
@@ -614,7 +638,7 @@ test('terminal captures grow with the window and stand apart from settings and c
   const height = (name: string) => page.getByLabel(`${name} output`).evaluate((el) => el.clientHeight);
   const background = (element: Locator) => element.evaluate((el) => getComputedStyle(el).backgroundColor);
   const stage = page.locator('.terminal-stage');
-  await expect(stage.getByRole('heading', { name: 'Terminals', exact: true })).toHaveCount(1); // named for assistive technology; the toolbar above carries the controls
+  await expect(stage.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
   await expect(stage.locator('.pane-name')).toHaveText(['Codex', 'Claude']);
   // Guards only: the watch, command and settings surfaces differ; exact colours are a design choice.
   expect(await background(stage)).not.toBe(await background(page.getByRole('region', { name: 'Implementation settings' })));
@@ -700,11 +724,12 @@ test('Plan setup sits below the terminal stage as the command zone', async ({ pa
   test.skip(info.project.name !== 'desktop', 'The Plan screenshot is taken on a desktop window.');
   await page.setViewportSize({ width: 1440, height: 900 });
   const group = await post(request, 'groups', { name: 'Plan divider', members: ['codex','claude'] });
-  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const setup = page.getByRole('region', { name: 'Plan setup' });
   await expect(setup).toBeVisible();
   // Plan setup is the one control addressed to the whole group, whichever agent is selected.
-  await expect(page.locator('.control-heading h2')).toHaveText('Control · All agents');
+  await expect(activeControl(page).locator('.control-heading h2')).toHaveText(/^Control(?: [▾▸])?$/);
+  await expect(activeControl(page).locator('.control-people .badge')).toHaveText(['Codex', 'Claude']);
   expect(await setup.evaluate((el) => ({
     outside: !el.closest('.terminal-stage'),
     after: !!(document.querySelector('.terminal-stage')!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -712,29 +737,30 @@ test('Plan setup sits below the terminal stage as the command zone', async ({ pa
   }))).toEqual({ outside: true, after: true, zone: true });
   await page.screenshot({ path: info.outputPath('console-plan-1440x900.png') });
 });
-test('the settings row wraps inside its panel at intermediate widths, with the Settings toggle reachable', async ({ page, request }, info) => {
+test('the panel headers keep Status and Run settings reachable at intermediate widths', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'Intermediate widths are resized from the desktop project.');
   // One agent on the integration branch: Stage relay needs two, so with no implementation branch chosen the row carries its warning badge.
   const group = await post(request, 'groups', { name: 'Narrow desktop', members: ['codex'] });
-  await openGroup(page, group); await showSurface(page, 'Control');
+  await openGroup(page, group);
   const settings = page.getByRole('region', { name: 'Implementation settings' });
   await expect(settings.getByRole('button', { name: 'Check branch settings' })).toHaveAttribute('title', /Choose the implementation branch/);
   for (const width of [1100, 900, 800, 761]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), { message: `overflow at ${width}` }).toBeLessThanOrEqual(0);
-    // The checkout row keeps both local toggles reachable as its summary wraps.
-    await expect(page.getByRole('button', { name: /^Control access · / })).toBeInViewport({ ratio: 1 });
-    for (const name of ['Agents (2)', 'Run settings']) {
-      const toggle = settings.getByRole('button', { name, exact: true });
+    await page.evaluate(() => scrollTo(0, 0));
+    for (const [header, name] of [['.terminal-stage', 'Status (2)'], ['.control-pane', 'Access · you'], ['.control-pane', 'Run settings']] as const) {
+      const bar = page.locator(`${header} > .control-heading`);
+      const toggle = bar.getByRole('button', { name, exact: true });
+      await toggle.scrollIntoViewIfNeeded();
       await expect(toggle).toBeInViewport({ ratio: 1 });
-      const box = (await toggle.boundingBox())!; const panel = (await settings.boundingBox())!;
+      const box = (await toggle.boundingBox())!; const panel = (await bar.boundingBox())!;
       expect(box.x + box.width, `${String(name)} inside the panel at ${width}`).toBeLessThanOrEqual(panel.x + panel.width);
     }
     await settings.getByRole('button', { name: 'Run settings', exact: true }).click();
     await expect(page.getByLabel('Implementation branch')).toBeVisible(); await settings.getByRole('button', { name: 'Run settings', exact: true }).click();
   }
 });
-test('the console starts on a working agent; in Focus the terminal and Control follow the next agent that starts working', async ({ page, request }) => {
+test('the console starts on a working agent; in Focus the terminal follows the next agent that starts working', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Start on working', members: ['codex','claude'] });
   let busy = 'claude';
   await page.route('**/api/v1/state', async (route) => {
@@ -746,12 +772,12 @@ test('the console starts on a working agent; in Focus the terminal and Control f
   const sent = mutations(page);
   const picker = page.getByRole('combobox', { name: 'Focused agent' });
   await expect(picker.locator('option:checked')).toHaveText('Claude'); await expect(page.getByLabel('Claude native output')).toBeVisible();
-  await expect(pane(page, 'Claude').locator('.pane-tabs [aria-selected=true]')).toHaveAccessibleName('Terminal');
-  // No click was made: Codex starting work shows its terminal and retargets Control, on whichever surface is shown.
+  await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
+  // A newly busy agent changes terminal focus without choosing a first actor.
   await showSurface(page, 'Control'); await expect(page.getByRole('group', { name: 'Pane layout' })).toBeVisible();
   busy = 'codex'; await recheckConsole(page);
   await expect(picker.locator('option:checked')).toHaveText('Codex');
-  await expect(paneTabs(page).getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   await showSurface(page, 'Terminal');
   await expect(page.getByLabel('Codex native output')).toBeVisible(); await expect(page.getByLabel('Claude native output')).toBeHidden();
   // A click holds until the working agent changes again.
@@ -774,7 +800,7 @@ test('Focus follows a new worker while its peer remains busy, and a completion d
   await showSurface(page, 'Control');
   working = ['codex','claude']; await recheckConsole(page);
   await expect(picker.locator('option:checked')).toHaveText('Claude');
-  await expect(pane(page, 'Claude').locator('.pane-tabs [aria-selected=true]')).toHaveAccessibleName('Terminal');
+  await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   await showSurface(page, 'Terminal'); await expect(page.getByLabel('Claude native output')).toBeVisible();
   await selectAgent(page, 'Codex');
   working = ['claude']; await recheckConsole(page);
@@ -791,11 +817,11 @@ test('in Parallel a newly working agent never takes the chosen agent away', asyn
     await route.fulfill({ json: data });
   });
   await openGroup(page, group); await chooseLayout(page, 'Parallel');
-  await openCard(page, 'Claude'); await expect(page.getByRole('region', { name: 'Actions for Claude' })).toBeVisible();
+  await selectAgent(page, 'Claude'); await openCard(page, 'Claude'); await expect(page.getByRole('region', { name: 'Actions for Claude' })).toBeVisible();
   working = true; await recheckConsole(page);
   await expect(pane(page, 'Codex').locator('.activity-word')).toHaveText('working');
-  // Neither the selection nor the Terminal/Control switch follows the newly working agent.
-  await expect(paneTabs(page).getByRole('tab', { name: 'Control', exact: true })).toHaveAttribute('aria-selected', 'true');
+  // Neither the terminal selection nor the first agent follows new activity.
+  await expect(activeControl(page).getByLabel('First agent')).toHaveValue('claude');
   await expect(page.getByRole('region', { name: 'Actions for Claude' })).toBeVisible();
   await showSurface(page, 'Terminal');
   await expect(pane(page, 'Claude')).toHaveClass(/\bactive\b/); await expect(pane(page, 'Codex')).not.toHaveClass(/\bactive\b/);
@@ -806,17 +832,17 @@ test('an accepted command from Control shows the recipient terminal again; a ref
   let status = 'rejected';
   await page.route('**/api/v1/instructions', async (route) => { await route.fulfill({ json: { status, error: status === 'rejected' ? 'Refused for this test.' : null } }); });
   await taskBranch(page); await openGroup(page, group); await chooseLayout(page, 'Focus');
-  const surface = paneTabs(page);
-  const codex = await openCard(page, 'Codex'); await codex.getByLabel('Instruction for Codex').fill('Show me the terminal');
+  const surface = activeControl(page);
+  const codex = await openCard(page, 'Codex'); await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check(); await codex.getByLabel('Instruction for Codex').fill('Show me the terminal');
   const ready = await readiness(page); await ready.check();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect(codex.getByRole('alert')).toContainText('REJECTED: Refused for this test.');
-  await expect(surface.getByRole('tab', { name: 'Control', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(surface.getByLabel('Instruction for Codex')).toHaveValue('Show me the terminal');
   status = 'delivered'; await ready.check(); await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
-  await expect(surface.getByRole('tab', { name: 'Terminal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(surface.getByLabel('Instruction for Codex')).toHaveValue('');
   await expect(page.getByLabel('Codex native output')).toBeVisible(); await expect(pane(page, 'Codex').locator('.control-agent')).toBeHidden();
 });
-test('Agents sits left of local Settings, including Stage relay, and lists this checkout with home paths as ~', async ({ page, request }, info) => {
+test('Status and Run settings open under their own headers and preserve checkout paths and Stage relay settings', async ({ page, request }, info) => {
   const group = await post(request, 'groups', { name: 'Agents tab', members: ['codex','claude'] });
   // Only the home directory is simulated, so the mock checkout /demo/project lies under it.
   await page.route('**/api/v1/config', async (route) => { const response = await route.fetch(); await route.fulfill({ json: { ...(await response.json()), homeDir: '/demo' } }); });
@@ -825,23 +851,26 @@ test('Agents sits left of local Settings, including Stage relay, and lists this 
   await expect(sections.getByRole('button')).toHaveText(['Console', 'Projects', 'Agents', 'Settings']);
   const path = (await worktreeDetails(page)).locator('.path');
   await expect(path).toHaveText('~/project'); await expect(path).toHaveAttribute('title', '/demo/project');
-  const sent = mutations(page), local = page.getByRole('region', { name: 'Implementation settings', exact: true });
-  const toggle = local.getByRole('button', { name: /^Agents \(/ }), settings = local.getByRole('button', { name: 'Run settings', exact: true });
-  await expect(local.locator('.row-toggles button')).toHaveText(['Agents (2)', 'Run settings']);
-  expect((await toggle.boundingBox())!.x).toBeLessThan((await settings.boundingBox())!.x);
+  const sent = mutations(page), stage = page.locator('.terminal-stage'), control = activeControl(page);
+  const toggle = stage.getByRole('button', { name: 'Status (2)', exact: true });
+  const settings = control.locator('.control-heading').getByRole('button', { name: 'Run settings', exact: true });
+  await expect(page.locator('.context-bar').getByRole('button', { name: /^(Status \(|Run settings)/ })).toHaveCount(0);
   // On main the settings are Stage relay's: the summary names it and the editor offers its continuation and turn limit only.
-  await expect(local).not.toContainText('Stage relay on main'); await settings.click(); await expect(page.locator('.settings-facts:visible')).toContainText('Stage relay on main');
-  await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('stage'); await expect(page.getByLabel('Implementation branch')).toHaveCount(0);
+  await expect(control.locator('.settings-facts')).toBeHidden(); await settings.click();
+  await expect(control.locator('.settings-facts:visible')).toContainText('Stage relay on main');
+  await expect(page.getByLabel('Collaboration', { exact: true })).toHaveValue('peer'); await expect(page.getByLabel('Implementation branch')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Collaboration settings', exact: true })).toBeVisible();
   await settings.click();
   await expect(page.getByRole('heading', { name: 'Agents in this checkout' })).toHaveCount(0);
   await toggle.click();
-  const agents = page.getByRole('region', { name: 'Agents in this checkout' });
+  const agents = stage.getByRole('region', { name: 'Agents in this checkout' });
   await expect(agents).toContainText('~/project');
   for (const name of [/^Codex\b/, /^Claude\b/]) await expect(agents.getByRole('cell', { name })).toBeVisible();
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await agents.getByRole('button', { name: 'Close' }).click();
+  await expect(toggle).toBeFocused(); await toggle.click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const plan = page.getByRole('region', { name: 'Plan settings', exact: true });
-  await expect(plan.getByRole('button', { name: /^Agents \(/ })).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await plan.getByRole('button', { name: 'Run settings', exact: true }).click();
   await expect(page.getByLabel('After planning: collaboration')).toBeVisible();
   await expect(agents).toBeHidden();
@@ -853,7 +882,7 @@ test('the console has no horizontal overflow at phone widths', async ({ page, re
   const group = await post(request, 'groups', { name: 'Narrow', members: ['codex','claude'] });
   await taskBranch(page, 1);
   await openGroup(page, group); await editSettings(page);
-  const codex = await openCard(page, 'Codex'); await codex.getByLabel('After send').selectOption('commit_relay');
+  const codex = await openCard(page, 'Codex'); await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit_relay"]').check();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
@@ -864,7 +893,7 @@ test('the console has no horizontal overflow at phone widths', async ({ page, re
   await page.screenshot({ path: info.outputPath('console-320.png'), fullPage: true });
 });
 
-test('in Parallel, clicking a card heading selects that agent for the terminal and Control and sends nothing', async ({ page, request }, info) => {
+test('in Parallel, clicking a card heading selects that agent for the terminal only and sends nothing', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'Parallel cards sit side by side in a desktop window.');
   await unlock(page);
   const commands = async () => ((await (await request.get('/api/v1/state', { headers })).json()) as WorkflowState).commands.length;
@@ -875,58 +904,297 @@ test('in Parallel, clicking a card heading selects that agent for the terminal a
   await expect(pane(page, 'Claude')).toHaveClass(/\bactive\b/); await expect(pane(page, 'Codex')).not.toHaveClass(/\bactive\b/);
   await expect(page.getByRole('button', { name: 'Claude', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await showSurface(page, 'Control');
-  await expect(pane(page, 'Claude').getByRole('tabpanel', { name: 'Control', exact: true })).toBeVisible();
+  await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   await expect(pane(page, 'Codex').getByLabel('Codex native output')).toBeVisible();
   await expect(activeControl(page)).toHaveCount(1);
   expect(await commands()).toBe(before);
+  await unlock(page);
+  await expect(page.getByRole('button', { name: 'Side by side' })).toHaveAttribute('aria-pressed', 'true');
 });
-test('in Plan on wide screens the one control pane can sit beside the stage; the choice is remembered and narrower windows stack it', async ({ page }, info) => {
+test('Activity and Control move one row at a time without losing history or the request', async ({ page }) => {
+  await unlock(page);
+  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const down = activity.getByRole('button', { name: 'Move Activity down' });
+  const up = activity.getByRole('button', { name: 'Move Activity up' });
+  const controlUp = activeControl(page).getByRole('button', { name: 'Move Control up' });
+  const controlDown = activeControl(page).getByRole('button', { name: 'Move Control down' });
+  const order = page.locator('.workbench > * > .control-heading > h2');
+  const terminal = page.getByLabel('Codex native output');
+  const draft = (await openCard(page, 'Codex')).getByLabel('Instruction for Codex');
+  await draft.fill('Keep this draft.');
+  const original = await terminal.elementHandle(), writes = mutations(page);
+  await expect(order).toHaveText([/^Activity/, /^Agents/, /^Control/]);
+  await expect(up).toBeVisible(); await expect(up).toBeDisabled();
+  await expect(controlDown).toBeVisible(); await expect(controlDown).toBeDisabled();
+  await expect(down).toHaveAccessibleDescription('Move Activity below Agents.');
+  await activity.getByRole('button', { name: 'Expand Activity' }).click();
+  await activity.locator('details.history > summary').click();
+  await down.press('Enter');
+  await expect(order).toHaveText([/^Agents/, /^Activity/, /^Control/]);
+  await expect(up).toBeEnabled(); await expect(down).toBeFocused();
+  await expect(down).toHaveAccessibleDescription('Move Activity below Control.');
+  await down.press('Enter');
+  await expect(order).toHaveText([/^Agents/, /^Control/, /^Activity/]);
+  await expect(down).toBeDisabled();
+  await expect(up).toBeFocused();
+  await expect(up).toBeInViewport();
+  await expect(activity.getByRole('region', { name: 'Command history entries' })).toBeVisible();
+  await expect(draft).toHaveValue('Keep this draft.');
+  expect(await terminal.evaluate((element, saved) => element === saved, original)).toBe(true);
+  await controlDown.click();
+  await expect(order).toHaveText([/^Agents/, /^Activity/, /^Control/]);
+  await expect(controlDown).toBeDisabled();
+  await expect(controlUp).toBeFocused();
+  expect(writes).toEqual([]);
+  await unlock(page);
+  await expect(order).toHaveText([/^Agents/, /^Activity/, /^Control/]);
+  await expect(up).toHaveAccessibleDescription('Move Activity above Agents.');
+  await up.click();
+  await expect(order).toHaveText([/^Activity/, /^Agents/, /^Control/]);
+  await expect(down).toBeFocused();
+  await expect(activity.getByRole('button', { name: 'Expand Activity' })).toHaveAttribute('aria-expanded', 'false');
+  await controlUp.click();
+  await expect(order).toHaveText([/^Activity/, /^Control/, /^Agents/]);
+  await controlUp.click();
+  await expect(order).toHaveText([/^Control/, /^Activity/, /^Agents/]);
+  await expect(controlUp).toBeDisabled();
+  await expect(controlDown).toBeFocused();
+  await down.click();
+  await expect(order).toHaveText([/^Control/, /^Agents/, /^Activity/]);
+  await expect(down).toBeDisabled();
+});
+test('Agents collapses independently of Control and keeps the same terminals and request', async ({ page }) => {
+  await unlock(page);
+  const stage = page.locator('.terminal-stage'), control = activeControl(page);
+  const terminal = page.getByLabel('Codex native output');
+  await expect(terminal).toBeVisible();
+  const original = await terminal.elementHandle(), writes = mutations(page);
+  const draft = (await openCard(page, 'Codex')).getByLabel('Instruction for Codex');
+  await draft.fill('Keep this request.');
+  const ready = await readiness(page); await ready.check();
+  const collapse = stage.getByRole('button', { name: 'Collapse Agents' });
+  await expect(collapse).toHaveText('Agents ▾'); await collapse.press('Enter');
+  await expect(terminal).toBeHidden(); await expect(draft).toBeVisible(); await expect(ready).not.toBeChecked();
+  const expandAgents = stage.getByRole('button', { name: 'Expand Agents' });
+  await expect(expandAgents).toHaveAttribute('aria-expanded', 'false');
+  await expect(expandAgents).toHaveText('Agents ▸'); await expandAgents.click();
+  await expect(terminal).toBeVisible();
+  await control.getByRole('button', { name: 'Collapse Control' }).click();
+  await collapse.click();
+  await stage.getByRole('button', { name: 'Stacked' }).click();
+  await expect(draft).toBeHidden();
+  const first = (await pane(page, 'Codex').boundingBox())!, second = (await pane(page, 'Claude').boundingBox())!;
+  expect(second.x).toBe(first.x); expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+  await expect(stage.getByRole('button', { name: 'Stacked' })).toHaveAttribute('aria-pressed', 'true');
+  await control.getByRole('button', { name: 'Expand Control' }).click();
+  await expect(draft).toHaveValue('Keep this request.');
+  expect(await terminal.evaluate((element, saved) => element === saved, original)).toBe(true);
+  expect(writes).toEqual([]);
+  await unlock(page);
+  await expect(stage.getByRole('button', { name: 'Stacked' })).toHaveAttribute('aria-pressed', 'true');
+});
+test('Control moves above the terminals and toggles without losing the draft or sending anything', async ({ page }, info) => {
+  await unlock(page);
+  const control = activeControl(page), stage = page.locator('.terminal-stage');
+  const up = control.getByRole('button', { name: 'Move Control up', exact: true });
+  const down = control.getByRole('button', { name: 'Move Control down', exact: true });
+  const placement = control.getByRole('group', { name: 'Control pane placement' });
+  const terminal = page.getByLabel('Codex native output');
+  await expect(terminal).toBeVisible();
+  await expect(placement.getByRole('button')).toHaveText(['⬅️', '➡️', '⬆️', '⬇️']);
+  for (const [direction, arrow] of [['up', up], ['down', down]] as const) {
+    const move = (await page.getByRole('button', { name: `Move Activity ${direction}` }).boundingBox())!;
+    const target = (await arrow.boundingBox())!;
+    expect(Math.abs(move.x + move.width / 2 - target.x - target.width / 2)).toBeLessThan(2);
+  }
+  // Once the terminals have taken their space, put the arrows at the bottom edge.
+  if (info.project.name === 'desktop') await placement.evaluate(el => el.scrollIntoView({ block: 'end' }));
+  for (const [name, help] of [['Move Control up', 'Move Control above Agents.'], ['Move Control down', 'Already at the bottom.'],
+    ['Control left', 'Place Control to the left of the Agents panel.'], ['Control right', 'Place Control to the right of the Agents panel.']] as const) {
+    const button = placement.getByRole('button', { name, exact: true });
+    await expect(button).toHaveAccessibleDescription(new RegExp(help));
+    if (info.project.name === 'desktop') {
+      await button.hover();
+      await expect(placement.getByRole('tooltip').filter({ hasText: help })).toBeInViewport({ ratio: 1 });
+    }
+  }
+  const draft = (await openCard(page, 'Codex')).getByLabel('Instruction for Codex');
+  const originalTerminal = await terminal.elementHandle(), originalDraft = await draft.elementHandle();
+  const writes = mutations(page);
+  await draft.fill('Keep this request.');
+  await expect(down).toBeDisabled();
+  await up.click();
+  await expect(up).toBeFocused();
+  const isAbove = async () => { const c = (await control.boundingBox())!; return c.y + c.height <= (await stage.boundingBox())!.y; };
+  await expect.poll(isAbove).toBe(true);
+  await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+  await page.screenshot({ path: info.outputPath('control-above.png'), scale: 'css', fullPage: true });
+  const ready = control.getByLabel('Ready to send', { exact: true });
+  await ready.check();
+  const collapse = control.getByRole('button', { name: 'Collapse Control' });
+  await expect(collapse).toHaveText('Control ▾'); await collapse.click();
+  await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+  await expect(page.locator('#altcli-control')).toBeHidden();
+  await expect(terminal).toBeVisible();
+  const expandControl = control.getByRole('button', { name: 'Expand Control' });
+  await expect(expandControl).toHaveText('Control ▸');
+  await expect(expandControl).toHaveAttribute('aria-expanded', 'false');
+  await expandControl.click();
+  await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+  await expect.poll(isAbove).toBe(true);
+  await expect(draft).toHaveValue('Keep this request.');
+  await expect(ready).not.toBeChecked();
+  await down.click();
+  const isBelow = async () => { const s = (await stage.boundingBox())!; return s.y + s.height <= (await control.boundingBox())!.y; };
+  await expect.poll(isBelow).toBe(true);
+  await collapse.press('Enter');
+  await expect(draft).toBeHidden();
+  await expect.poll(isBelow).toBe(true);
+  await expect(down).toBeDisabled();
+  await expandControl.press('Enter');
+  await expect(draft).toBeVisible();
+  await expect.poll(isBelow).toBe(true);
+  await collapse.click();
+  await (await openAccess(page)).getByRole('button', { name: 'Back to action' }).click();
+  await expect(control).toBeFocused();
+  await expect(draft).toHaveValue('Keep this request.');
+  await expect(down).toBeDisabled();
+  expect(await draft.evaluate((element, original) => element === original, originalDraft)).toBe(true);
+  expect(await terminal.evaluate((element, original) => element === original, originalTerminal)).toBe(true);
+  expect(writes).toEqual([]);
+  await collapse.click();
+  await unlock(page);
+  await expect(down).toBeDisabled();
+  await expect(expandControl).toBeVisible();
+  await up.click();
+  await expect(expandControl).toBeVisible();
+  await expandControl.click();
+  await unlock(page);
+  await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+  await expect(collapse).toBeVisible();
+  await expect.poll(isAbove).toBe(true);
+});
+test('in Plan the one control pane fits on the left or right and returns to the chosen side after resizing', async ({ page }, info) => {
   test.skip(info.project.name !== 'desktop', 'The side placement applies from 1280 CSS pixels.');
   await page.setViewportSize({ width: 1440, height: 900 }); await unlock(page);
   const stage = page.locator('.terminal-stage'), control = page.getByRole('region', { name: 'Control', exact: true });
   const placement = page.getByRole('group', { name: 'Control pane placement' });
-  const plan = () => page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
-  // Outside Plan the switch replaces the placements.
-  await expect(placement).toHaveCount(0); await plan();
-  await placement.getByRole('button', { name: 'Control beside', exact: true }).click();
-  const beside = async () => { const s = (await stage.boundingBox())!, c = (await control.boundingBox())!; return c.x >= s.x + s.width && c.y < s.y + s.height; };
-  await expect.poll(beside).toBe(true);
+  const plan = () => page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
+  await expect(placement).toBeVisible(); await plan();
+  const left = placement.getByRole('button', { name: 'Control left', exact: true });
+  const right = placement.getByRole('button', { name: 'Control right', exact: true });
+  const up = placement.getByRole('button', { name: 'Move Control up' });
+  const down = placement.getByRole('button', { name: 'Move Control down' });
+  const activityUp = page.getByRole('button', { name: 'Move Activity up' });
+  const activityDown = page.getByRole('button', { name: 'Move Activity down' });
+  const heading = control.getByRole('heading', { name: 'Control', exact: true });
+  const side = async () => {
+    const s = (await stage.boundingBox())!, c = (await control.boundingBox())!;
+    if (c.y >= s.y + s.height || s.y >= c.y + c.height) return 'stacked';
+    return c.x >= s.x + s.width ? 'right' : s.x >= c.x + c.width ? 'left' : 'overlap';
+  };
+  const draft = control.getByLabel('Task brief');
+  await draft.fill('Keep this draft.');
+  for (const [button, position] of [[right, 'right'], [left, 'left']] as const) {
+    await button.click(); await expect.poll(side).toBe(position);
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleDescription(`Control is already to the ${position} of Agents.`);
+    await expect(position === 'right' ? left : right).toBeFocused();
+    await expect(heading).toHaveText('Control'); await expect(heading.getByRole('button')).toHaveCount(0);
+    await expect(activityUp).toBeDisabled();
+    await expect(up).toBeEnabled(); await expect(down).toBeEnabled();
+    await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+    await down.click();
+    await expect.poll(side).toBe('stacked');
+    await expect(page.locator('.activity-panel + .terminal-stage + .control-pane')).toBeVisible();
+    await expect(down).toBeDisabled();
+
+    await button.click();
+    await activityDown.click();
+    await expect.poll(side).toBe(position);
+    await expect(activityDown).toBeDisabled();
+    await expect(up).toBeEnabled(); await expect(down).toBeEnabled();
+    await expect(up).toHaveAccessibleDescription('Move Control above Agents.');
+    await up.click();
+    await expect.poll(side).toBe('stacked');
+    await expect(page.locator('.control-pane + .terminal-stage + .activity-panel')).toBeVisible();
+    await expect(up).toBeDisabled();
+
+    await button.click();
+    await activityUp.click();
+    await expect(page.locator('.workbench > .activity-panel:first-child')).toBeVisible();
+    await expect.poll(side).toBe(position);
+    await expect(draft).toHaveValue('Keep this draft.');
+  }
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await expect(control).toHaveCount(1);
   await unlock(page); await plan();
-  await expect(placement.getByRole('button', { name: 'Control beside', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(beside).toBe(true);
+  await expect(left).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(side).toBe('left');
+  const width = (await stage.boundingBox())!.width;
+  await expect(left).toBeDisabled();
+  await up.click();
+  await expect.poll(side).toBe('stacked');
+  await control.getByRole('button', { name: 'Collapse Control' }).click();
+  await expect.poll(async () => (await stage.boundingBox())!.width).toBeGreaterThan(width);
+  await expect(control.getByRole('button', { name: 'Expand Control' })).toBeVisible();
+  await expect.poll(async () => (await control.boundingBox())!.y < (await stage.boundingBox())!.y).toBe(true);
+  await expect(down).toHaveAccessibleDescription('Move Control below Agents.');
+  await right.click(); await expect.poll(side).toBe('right');
+  await expect(draft).toBeVisible(); await expect(heading.getByRole('button')).toHaveCount(0);
   await page.setViewportSize({ width: 1000, height: 900 });
-  await expect(placement).toBeHidden();
+  await expect(left).toBeDisabled(); await expect(right).toBeDisabled();
+  await expect(left).toHaveAccessibleDescription(/left of the Agents panel.*1280 pixels/);
+  await expect(right).toHaveAccessibleDescription(/right of the Agents panel.*1280 pixels/);
+  await expect(down).toBeDisabled();
   await expect.poll(async () => (await control.boundingBox())!.y >= (await stage.boundingBox())!.y + (await stage.boundingBox())!.height).toBe(true);
+  await control.getByRole('button', { name: 'Collapse Control' }).click();
+  await expect(draft).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect.poll(side).toBe('right');
+  await expect(right).toBeDisabled(); await expect(left).toBeEnabled();
+  await expect(draft).toBeVisible(); await expect(heading.getByRole('button')).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem('altcli.controlPlacement', 'side'));
+  await unlock(page);
+  await expect(right).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(side).toBe('right');
 });
 test('in Plan on phones the one control pane opens as a bottom drawer and returns focus to its toggle', async ({ page }, info) => {
   test.skip(info.project.name !== 'iphone', 'The drawer placement applies at phone widths.');
   await unlock(page);
-  // Outside Plan the switch replaces the drawer.
-  await expect(page.getByRole('button', { name: 'Open control drawer', exact: true })).toHaveCount(0);
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Open control drawer', exact: true })).toBeVisible();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const control = page.getByRole('region', { name: 'Control', exact: true });
   await page.getByRole('button', { name: 'Open control drawer', exact: true }).click();
   await expect(control).toBeFocused();
   expect(await control.evaluate((el) => getComputedStyle(el).position)).toBe('fixed');
-  await expect(control.getByRole('heading', { name: /^Control · / })).toBeInViewport();
-  await expect(control).toHaveCount(1); await expect(page.getByRole('textbox', { name: 'Shared task brief' })).toHaveCount(1);
+  await expect(control.getByRole('heading', { name: 'Control', exact: true })).toBeInViewport();
+  await expect(control.getByRole('button', { name: 'Collapse Control' })).toHaveCount(0);
+  for (const direction of ['up', 'down']) {
+    const button = control.getByRole('button', { name: `Move Control ${direction}` });
+    await expect(button).toBeVisible(); await expect(button).toBeDisabled();
+  }
+  await expect(control).toHaveCount(1); await expect(page.getByRole('textbox', { name: 'Task brief' })).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Open control drawer', exact: true })).toBeFocused();
   expect(await control.evaluate((el) => getComputedStyle(el).position)).not.toBe('fixed');
+  await control.getByRole('button', { name: 'Collapse Control' }).click();
+  await expect(control.getByLabel('Task brief')).toBeHidden();
   await page.getByRole('button', { name: 'Open control drawer', exact: true }).click();
+  await expect(control).toBeFocused();
+  await expect(control.getByLabel('Task brief')).toBeVisible();
   await control.getByRole('button', { name: 'Close drawer', exact: true }).click();
+  await expect(control).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open control drawer', exact: true })).toBeFocused();
 });
 test('Plan drawer can open Control access without covering the readiness check beside Start Plan', async ({ page }, info) => {
   test.skip(info.project.name !== 'iphone', 'The drawer applies at phone widths.');
   await unlock(page);
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   await page.getByRole('button', { name: 'Open control drawer', exact: true }).click();
   const control = page.getByRole('region', { name: 'Control', exact: true });
-  await control.getByLabel('Shared task brief').fill('Plan the drawer flow.');
-  await page.locator('.context-bar').getByRole('button', { name: /^Control access · / }).click();
+  await control.getByLabel('Task brief').fill('Plan the drawer flow.');
+  await control.getByRole('button', { name: /^Access · / }).click();
   expect(await control.evaluate((el) => getComputedStyle(el).position)).not.toBe('fixed');
   const access = page.getByRole('region', { name: 'Control access', exact: true });
   await expect(access.getByRole('checkbox')).toHaveCount(0);
@@ -949,13 +1217,46 @@ test('console layers keep space for output and navigation preserves server state
   const terminal = pane(page, 'Codex').locator('.xterm-mount');
   await expect(terminal).toBeVisible(); await page.evaluate(() => document.fonts.ready);
   const phase = page.getByRole('group', { name: 'Phase' });
+  await expect(page.getByRole('button', { name: 'Expand Activity' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: 'Collapse Agents' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('button', { name: 'Collapse Control' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('button', { name: 'Stacked' })).toHaveAttribute('aria-pressed', 'true');
+  const top = (await pane(page, 'Codex').boundingBox())!, bottom = (await pane(page, 'Claude').boundingBox())!;
+  expect(bottom.x).toBe(top.x); expect(bottom.y).toBeGreaterThanOrEqual(top.y + top.height);
+  await chooseLayout(page, 'Parallel');
   for (const width of info.project.name === 'desktop' ? [1440, 900] : [390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const shot = async (name: string) => {
       await page.evaluate(() => scrollTo(0, 0));
       await page.screenshot({ path: info.outputPath(`${width}-${name}.png`) });
     };
-    const layout = page.getByRole('group', { name: 'Pane layout' });
+    const stage = page.locator('.terminal-stage');
+    const layout = stage.getByRole('group', { name: 'Pane layout' });
+    const focus = layout.getByRole('button', { name: 'Focus mode', exact: true });
+    const side = layout.getByRole('button', { name: 'Side by side', exact: true });
+    const stacked = layout.getByRole('button', { name: 'Stacked', exact: true });
+    const swap = layout.getByRole('button', { name: 'Swap agents', exact: true });
+    await expect(page.locator('.context-bar .pane-layout')).toHaveCount(0);
+    await expect(focus.locator('rect')).toHaveCount(1);
+    await expect(side.locator('rect')).toHaveCount(2); await expect(stacked.locator('rect')).toHaveCount(2);
+    await expect(focus).toHaveAccessibleDescription(/Show one agent/);
+    await expect(width < 761 ? stacked : side).toHaveAttribute('aria-pressed', 'true');
+    if (width < 761) await expect(side).toBeDisabled();
+    for (const bar of [stage, activeControl(page)]) {
+      const header = bar.locator('.control-heading'), frame = (await header.boundingBox())!;
+      const heading = (await header.locator('h2').boundingBox())!;
+      const toggle = (await header.locator('.settings-toggle').boundingBox())!;
+      const icons = (await header.getByRole('group').boundingBox())!;
+      expect(toggle.x).toBeGreaterThan(heading.x + heading.width);
+      expect(Math.abs(heading.y + heading.height / 2 - toggle.y - toggle.height / 2)).toBeLessThan(4);
+      if (width >= 761) {
+        expect(Math.abs(heading.y - icons.y)).toBeLessThan(4);
+        expect(icons.x - toggle.x - toggle.width).toBeGreaterThan(16);
+      } else if (icons.y > toggle.y + toggle.height / 2) {
+        expect(icons.y).toBeGreaterThanOrEqual(toggle.y + toggle.height);
+      }
+      expect(Math.abs(frame.x + frame.width - icons.x - icons.width)).toBeLessThan(2);
+    }
     await expect(page.locator('.stage-target')).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Agent', exact: true })).toHaveCount(0);
     await expect(page.locator('.settings-facts:visible')).toHaveCount(0);
@@ -966,16 +1267,21 @@ test('console layers keep space for output and navigation preserves server state
     if (width === 1440) {
       // Same two-agent mock fixture, fonts and viewport; baseline output y=305.33, heading height=44.05.
       expect((await terminal.boundingBox())!.y).toBeLessThanOrEqual(305.33 - 44.05);
-      const checkout = (await page.locator('.tree-select').boundingBox())!, settings = (await phase.boundingBox())!;
-      expect(Math.abs(checkout.y - settings.y)).toBeLessThan(14);
-
+      const entry = (await activeControl(page).getByRole('button', { name: /^Access · / }).boundingBox())!;
+      const settings = (await activeControl(page).getByRole('button', { name: 'Run settings' }).boundingBox())!;
+      expect(Math.abs(settings.y - entry.y)).toBeLessThan(4);
+      expect(entry.x + entry.width).toBeLessThanOrEqual(settings.x);
+      const first = (await pane(page, 'Codex').boundingBox())!, second = (await pane(page, 'Claude').boundingBox())!;
+      expect(second.y).toBe(first.y); expect(second.x).toBeGreaterThanOrEqual(first.x + first.width);
     }
-    const phaseBox = (await phase.boundingBox())!, layoutBox = (await layout.boundingBox())!;
-    expect(layoutBox.x).toBeGreaterThanOrEqual(phaseBox.x + phaseBox.width);
-    expect(Math.abs(phaseBox.y - layoutBox.y)).toBeLessThan(8);
+    // Layout controls stay with the terminal toolbar. The phase belongs to the worktree request.
+    const phaseBox = (await phase.boundingBox())!, controlBox = (await activeControl(page).boundingBox())!;
+    expect(phaseBox.x).toBeGreaterThanOrEqual(controlBox.x);
+    expect(phaseBox.x + phaseBox.width).toBeLessThanOrEqual(controlBox.x + controlBox.width);
+    expect(phaseBox.y).toBeGreaterThan((await terminal.boundingBox())!.y);
     if (width < 761) {
       const box = (await clear.boundingBox())!; expect(box.width).toBeGreaterThanOrEqual(44); expect(box.height).toBeGreaterThanOrEqual(44);
-      expect((await layout.getByRole('button', { name: 'Focus' }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      for (const button of [focus, side, stacked, swap]) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     await shot('terminal');
@@ -984,29 +1290,40 @@ test('console layers keep space for output and navigation preserves server state
     await expect(agents).toContainText('Fixture group'); await expect(agents.locator('#agent-detail-codex')).toBeFocused();
     await expect(agents.locator('#agent-detail-codex')).toContainText(detail); await expect(agents).toContainText('Not driven by the controller');
     await agents.getByRole('button', { name: 'Close' }).click(); await expect(activity).toBeFocused();
-    await worktreeDetails(page); await editSettings(page); await expect(page.locator('#worktree-details')).toHaveCount(0);
+    await editSettings(page);
+    const help = (await (await worktreeDetails(page)).boundingBox())!;
+    expect(help.x + help.width).toBeLessThanOrEqual(width);
+    await page.getByRole('status', { name: 'Worktree details' }).click();
+    await expect(page.getByRole('region', { name: 'Worktree details' })).toHaveCount(0);
     await expect(page.locator('.settings-facts:visible')).toBeVisible();
-    await page.getByRole('button', { name: 'Run settings', exact: true }).click();
+    const editor = page.getByRole('region', { name: 'Run settings', exact: true });
+    await editor.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(editor).toBeHidden();
+    const entry = page.locator('#run-settings-entry');
+    await expect(entry).toBeFocused(); await expect(entry).toHaveAttribute('aria-expanded', 'false');
     await layout.scrollIntoViewIfNeeded();
-    for (const name of ['Parallel', 'Focus']) {
-      const option = layout.getByRole('button', { name, exact: true });
+    for (const option of [focus, side, stacked, swap]) {
       await expect(option).toBeInViewport({ ratio: 1 });
       expect(await option.evaluate(el => {
         const { left, right, top, height } = el.getBoundingClientRect();
         return [left + 2, right - 2].every(x => el.contains(document.elementFromPoint(x, top + height / 2)));
       })).toBe(true);
     }
-    await chooseLayout(page, 'Focus'); await chooseLayout(page, 'Parallel');
+    await focus.press('Enter');
+    await expect(focus).toHaveAttribute('aria-pressed', 'true');
+    await expect(stage.locator('article.pane:visible')).toHaveCount(1);
+    await expect(layout.getByRole('tooltip').filter({ hasText: 'Show one agent' })).toBeInViewport({ ratio: 1 });
+    await chooseLayout(page, 'Parallel');
     await openCard(page, 'Claude'); const card = await openCard(page, 'Codex');
     await expect(layout).toBeVisible(); await expect(page.getByRole('button', { name: 'Show Codex terminal' })).toHaveCount(0);
     await shot('control'); await card.getByLabel('Instruction for Codex').fill('Review the current changes');
     await shot('blocked'); await card.getByLabel('Instruction for Codex').fill('');
-    await showSurface(page, 'Terminal'); await phase.getByRole('button', { name: 'Plan', exact: true }).click();
+    await showSurface(page, 'Terminal'); await phase.getByRole('button', { name: 'Plan & Implement', exact: true }).click();
     const drawer = page.getByRole('button', { name: 'Open control drawer' });
     if (width < 761) await drawer.click();
     await expect(page.getByRole('checkbox', { name: 'Ready for planning' })).toBeVisible(); await shot('plan');
     if (width < 761) { await page.getByRole('button', { name: 'Close drawer' }).click(); await expect(drawer).toBeFocused(); }
-    await phase.getByRole('button', { name: 'Implementation', exact: true }).click();
+    await phase.getByRole('button', { name: 'Implement', exact: true }).click();
   }
   expect(writes).toEqual([]);
   const after = await state(); expect(after.runs).toEqual(before.runs); expect(after.commands).toEqual(before.commands);
@@ -1029,13 +1346,9 @@ test('snapshot-only workspace pane keeps its reset and capture time', async ({ p
   await expect(pane(page, 'Claude').locator('.clear-context')).toHaveCount(0);
   await expect(card.locator('.xterm-mount')).toHaveCount(0);
   await expect(card.getByRole('button', { name: /Display mode|Terminal mode/ })).toHaveCount(0);
-  const tabs = card.getByRole('tablist', { name: 'View for Codex' });
-  await tabs.scrollIntoViewIfNeeded(); const original = await tabs.boundingBox();
-  await tabs.getByRole('tab', { name: 'Control' }).click();
-  await expect(card.getByRole('tabpanel', { name: 'Control' })).toBeVisible();
-  expect(await tabs.boundingBox()).toEqual(original);
-  await tabs.getByRole('tab', { name: 'Terminal' }).click();
-  await expect(card.getByRole('tabpanel', { name: 'Terminal' }).getByLabel('Codex output')).toBeVisible();
+  await expect(card.getByRole('tablist')).toHaveCount(0);
+  await showSurface(page, 'Control'); await expect(activeControl(page)).toBeVisible();
+  await expect(card.getByLabel('Codex output')).toBeVisible();
   const clear = card.getByRole('button', { name: 'Clear context…' }); await expect(clear).toHaveCount(1);
   await clear.click(); const confirm = card.getByRole('region', { name: 'Clear context for Codex' });
   await expect(confirm).toContainText('/clear'); await confirm.getByRole('button', { name: 'Cancel' }).click(); await expect(clear).toBeFocused();
@@ -1054,9 +1367,14 @@ test('a checkout keeps its run and recovery when its live agents disappear', asy
     await route.fulfill({ response, json: state });
   });
   await expect(page.getByRole('heading', { name: 'No eligible agents here yet' })).toBeVisible();
-  await run.getByRole('button', { name: 'Run details' }).click();
-  await expect(page.getByRole('region', { name: 'Who controls the agents' })).toContainText('Preserve this run.');
+  await expect(page.getByRole('button', { name: 'Move Activity up' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Move Activity down' })).toBeDisabled();
+  await expect(page.locator('.context-bar').getByRole('button', { name: /^Control access · system/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand Activity' }).click();
+  const details = page.getByRole('region', { name: 'Who controls the agents' });
+  await expect(details).toBeVisible(); await expect(details).toContainText('Preserve this run.');
   const access = await openAccess(page);
+  await expect(details).toBeVisible();
   await expect(access.getByRole('button', { name: 'Take control…' })).toBeEnabled();
   const state: WorkflowState = await (await request.get('/api/v1/state', { headers })).json();
   expect(state.runs.find(run => run.currentCommandId === command.id)?.status).toBe('running');

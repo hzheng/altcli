@@ -225,7 +225,7 @@ function run(more: Partial<RelayRun>): RelayRun {
 function plan(more: Partial<PlanningRun> = {}, request: Partial<PlanningRun['request']> = {}): PlanningRun {
   return { step: 'checkpoint', next: null, briefRevision: 1, epoch: 1, policyRevision: 1, required: ['codex'], objections: {}, endorsements: { codex: 1 },
     current: { text: 'plan', hash: 'h', path: '/p', revision: 1, briefRevision: 1, author: 'codex', commandId: 'c' },
-    request: { requireApproval: true, implementation: { branch: { mode: 'existing' } }, ...request }, ...more } as PlanningRun;
+    request: { requireApproval: true, implementation: { relay: 'commit', branch: { mode: 'existing' } }, ...request }, ...more } as PlanningRun;
 }
 test('derivation classifies typed blockers and plan needs without reading reason text', () => {
   const execution = (status: Execution['status']) => ({ commandId: 'c', status }) as Execution;
@@ -247,7 +247,8 @@ test('derivation classifies typed blockers and plan needs without reading reason
   const waiting = (p: PlanningRun, autoContinue = true) => runAttention(run({ status: 'waiting', planning: p, autoContinue }), undefined, undefined);
   assert.deepEqual(waiting(plan())!.facets, ['approval']);
   assert.deepEqual(waiting(plan({ objections: { codex: 'No.' }, endorsements: {} }))!.facets, ['disagreement']);
-  assert.deepEqual(waiting(plan({}, { requireApproval: false, implementation: { branch: null } } as never))!.facets, ['branch']);
+  assert.deepEqual(waiting(plan({}, { requireApproval: false, implementation: { relay: 'commit', branch: null } } as never))!.facets, ['branch']);
+  assert.deepEqual(waiting(plan({}, { requireApproval: false, implementation: { relay: null, branch: null } } as never))!.facets, ['relay']);
   assert.deepEqual(waiting(plan({}, { requireApproval: false }), false)!.facets, ['continuation']);
   assert.equal(waiting(plan({}, { requireApproval: false })), null); // the authorized automatic transition is the controller's
   assert.equal(waiting(plan({ next: { agentId: 'codex', action: 'review' }, step: 'refinement' })), null);

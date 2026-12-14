@@ -8,14 +8,15 @@ This documentation-only change does not enable the described features.
 
 Relationship: The implementation-only task model; this is additive and does not rewrite the legacy skill.
 
-> **December 13, 2026 · Accepted design (D60).** [Plan → Implement](#implementation-policy-and-scope)
-> will offer Stage and Commit wherever eligible. The current transition uses Commit.
+> **December 13, 2026 · D60 implemented locally.** [Plan & Implement](#implementation-policy-and-scope)
+> offers Stage and Commit wherever eligible. Omitting the handoff waits for a checkpoint decision.
 
 ## Local implementation update — September 19, 2026
 
-Source now supports one/two required planners with concurrency one, N-shaped
-assignments, a full-roster draft barrier, sequential synthesis/review, and exact
-text-version endorsements. Solo promotes its captured draft in storage without a
+**December 13, 2026 update.** One or two planners receive independent initial
+assignments at Start. Every selected prompt must be empty. With two planners, synthesis waits for both
+verified drafts, then reviews and revisions proceed one turn at a time.
+Agreement requires endorsements of the exact same version. Solo promotes its captured draft in storage without a
 fake peer or a second model call; `plan.md` is created only if refinement needs it.
 API starts use POST `/api/v1/planning`; checkpoint decisions use
 `/api/v1/planning/decision`. The JSON-only planning contracts and OpenAPI define
@@ -35,7 +36,7 @@ and assigns a specific planner. Initial drafts are preserved and labeled as
 belonging to an earlier brief when applicable.
 
 Mid-turn guidance, membership replacement/retry reconciliation, native plan-mode
-adapter integration, larger enabled groups, parallel drafts and cleanup remain
+adapter integration, larger enabled groups and cleanup remain
 deferred. Frozen artifacts are protected throughout Implementation. Tests use
 real disposable Git/files/SQLite and simulated terminals; installed-host
 acceptance is separate. The broader target decision below retains those limits.
@@ -100,7 +101,7 @@ Keeping documents outside the checkout is not a read restriction; withholding pe
 
 #### Step A: independent drafts with a complete-roster barrier
 
-The controller creates all selected assignments from the frozen brief, baseline, group/roster revision, and epoch, after checking the enabled member-count limit. `maxConcurrentDrafts` separately limits active execution and begins at 1 during rollout. Initially select N=1 or N=2 even if more candidates are discovered; later support larger rosters without changing this assignment model. Each eligible assignment receives only its designated output path and common inputs.
+The controller creates all selected assignments from the frozen brief, baseline, group/roster revision, and epoch, after checking the enabled member-count limit. The local limit is two. Even in manual mode, both initial assignments start together. The first planner synthesizes the verified drafts. With automatic collaboration on, the second draft still counts against the shared turn budget. Each eligible assignment receives only its designated output path and common inputs.
 
 ```text
 Read the shared task brief and existing project code.

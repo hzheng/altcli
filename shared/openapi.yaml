@@ -175,10 +175,30 @@ paths:
     post: {"operationId":"sendTerminalInput","description":"Literal input to the exact current worker; delivery is not completion. Unknown transport is never replayed.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionInput"}}}},"responses":{"200":{"description":"Recorded decision or delivery","content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionRecord"}}}},"409":{"description":"Stale, uncertain or unsafe state; inspect without retrying input","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/checkpoints:
     post: {"operationId":"reconcileCheckpoint","description":"Review delivered input only after its original valid result, or restore a previously settled checkpoint after exact external settlement. Restore sends nothing.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckpointInput"}}}},"responses":{"200":{"description":"Recorded decision or delivery","content":{"application/json":{"schema":{"type":"object","properties":{"reconciled":{"const":true}},"required":["reconciled"],"additionalProperties":false}}}},"409":{"description":"Stale, uncertain or unsafe state; inspect without retrying input","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
+  /api/v1/discussions:
+    post:
+      operationId: startDiscussion
+      description: Ask one or two checked group members concurrently under one worktree reservation. Wait for each outcome and pause for inspection on any failure. No project or Git writes, synthesis or automatic follow-up.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DiscussionStart'}
+      responses:
+        "200":
+          description: First delivery recorded. See the run for validated answers.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CommandRecord'}
+        "409":
+          description: Checkout, ownership, identity or readiness conflict.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
   /api/v1/planning:
     post: {"operationId":"startPlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanStart"}}}},"responses":{"200":{"description":"Planning delivery recorded; not plan completion","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CommandRecord"}}}},"409":{"description":"Planning readiness, ignore, ownership or identity conflict","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/planning/decision:
-    post: {"operationId":"decidePlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanDecision"}}}},"responses":{"200":{"description":"Exact-version decision recorded, or an exact repeat of the decision that won (same checkpoint, version, branch consent, override reason and authority) acknowledged without a second transition","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Ok"}}}},"409":{"description":"Stale version, missing consent, a supplied branch that differs from consent recorded at Start, a different or unverifiable decision on a run already in Implementation, unsafe state or unauthorized override","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
+    post: {"operationId":"decidePlan","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlanDecision"}}}},"responses":{"200":{"description":"Exact-version decision recorded, or an exact repeat of the decision that won (same checkpoint, version, relay, branch consent, override reason and authority) acknowledged without a second transition","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Ok"}}}},"409":{"description":"Stale version, missing consent, a supplied branch that differs from consent recorded at Start, a different or unverifiable decision on a run already in Implementation, unsafe state or unauthorized override","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/instructions:
     post:
       operationId: sendStandaloneInstruction
@@ -1475,7 +1495,7 @@ components:
     GlobalAIPreview: {"type":"object","properties":{"id":{"type":"string","format":"uuid"},"digest":{"type":"string"},"expiresAt":{"type":"string","format":"date-time"},"profile":{"$ref":"#/components/schemas/LaunchProfile"},"executable":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"directory":{"type":"string"},"sessionName":{"type":"string"},"executableSource":{"$ref":"#/components/schemas/ExecutableSource"}},"additionalProperties":false,"required":["id","digest","expiresAt","profile","executable","args","directory","sessionName"]}
     GlobalAIView: {"type":"object","properties":{"instance":{"oneOf":[{"$ref":"#/components/schemas/GlobalAIInstance"},{"type":"null"}]},"toolsEnabled":{"type":"boolean"},"toolsExpireAt":{"type":["string","null"],"format":"date-time"},"observedModel":{"type":"null"},"nativeState":{"enum":["unverified","alive","exited","unavailable"]},"nativeMessage":{"type":"string"},"enabled":{"type":"boolean"}},"required":["instance","toolsEnabled","toolsExpireAt","observedModel","nativeState","nativeMessage","enabled"],"additionalProperties":false}
     GlobalAIObservation: {"type":"object","properties":{"instance":{"oneOf":[{"$ref":"#/components/schemas/GlobalAIInstance"},{"type":"null"}]},"toolsEnabled":{"type":"boolean"},"toolsExpireAt":{"type":["string","null"],"format":"date-time"},"observedModel":{"type":"null"},"nativeState":{"enum":["unverified","alive","exited","unavailable"]},"nativeMessage":{"type":"string"},"enabled":{"type":"boolean"},"profiles":{"type":"array","items":{"$ref":"#/components/schemas/LaunchProfile"}},"fallback":{"type":"string"},"capturedAt":{"type":"string","format":"date-time"},"manualHeld":{"type":"boolean"}},"required":["instance","toolsEnabled","toolsExpireAt","observedModel","nativeState","nativeMessage","enabled","profiles","fallback","capturedAt","manualHeld"],"additionalProperties":false}
-    AttentionItem: {"type":"object","properties":{"id":{"type":"string","format":"uuid"},"key":{"type":"string","description":"The underlying issue, such as run:<id>; at most one open item has a key."},"kind":{"enum":["run","plan","launch","upgrade"]},"facets":{"type":"array","items":{"type":"string"},"description":"Typed facets: run blockers (delivery_uncertain, interrupted, completion_gate, input_review, restart, paused), the plan decision needed (approval, disagreement, branch, continuation) or start_uncertain/cleanup_uncertain."},"subject":{"type":"object","description":"run: runId, repository, phase, participants, commandId; launch: launchId, projectId, worktreeId, repository, sessionName, profileLabel; helper: instanceId, sessionName, profileLabel. upgrade: operationId and cli."},"title":{"type":"string"},"detail":{"type":"string","description":"Recorded facts such as the controller's reason, flattened and bounded. Not an instruction."},"destination":{"type":"object","description":"The existing surface: control-access (repository, runId), launch (projectId, worktreeId, repository, launchId) or helper-session (instanceId). Opening it is navigation only. cli-installations opens the CLI settings."},"revision":{"type":"integer","minimum":1},"sourceVersion":{"type":"integer","minimum":0},"status":{"enum":["open","resolved"]},"openedAt":{"type":"string","format":"date-time"},"updatedAt":{"type":"string","format":"date-time"},"resolvedAt":{"type":["string","null"],"format":"date-time"},"resolution":{"type":["string","null"],"description":"Deterministic disposition; never a claim of task success."},"seenRevision":{"type":["integer","null"]},"stale":{"type":"boolean","description":"The record could not be read at the last reconciliation; kept open, never resolved by absence."}},"required":["id","key","kind","facets","subject","title","detail","destination","revision","sourceVersion","status","openedAt","updatedAt","resolvedAt","resolution","seenRevision","stale"],"additionalProperties":false}
+    AttentionItem: {"type":"object","properties":{"id":{"type":"string","format":"uuid"},"key":{"type":"string","description":"The underlying issue, such as run:<id>; at most one open item has a key."},"kind":{"enum":["run","plan","launch","upgrade"]},"facets":{"type":"array","items":{"type":"string"},"description":"Typed facets: run blockers (delivery_uncertain, interrupted, completion_gate, input_review, restart, paused), the plan decision needed (approval, disagreement, relay, branch, continuation) or start_uncertain/cleanup_uncertain."},"subject":{"type":"object","description":"run: runId, repository, phase, participants, commandId; launch: launchId, projectId, worktreeId, repository, sessionName, profileLabel; helper: instanceId, sessionName, profileLabel. upgrade: operationId and cli."},"title":{"type":"string"},"detail":{"type":"string","description":"Recorded facts such as the controller's reason, flattened and bounded. Not an instruction."},"destination":{"type":"object","description":"The existing surface: control-access (repository, runId), launch (projectId, worktreeId, repository, launchId) or helper-session (instanceId). Opening it is navigation only. cli-installations opens the CLI settings."},"revision":{"type":"integer","minimum":1},"sourceVersion":{"type":"integer","minimum":0},"status":{"enum":["open","resolved"]},"openedAt":{"type":"string","format":"date-time"},"updatedAt":{"type":"string","format":"date-time"},"resolvedAt":{"type":["string","null"],"format":"date-time"},"resolution":{"type":["string","null"],"description":"Deterministic disposition; never a claim of task success."},"seenRevision":{"type":["integer","null"]},"stale":{"type":"boolean","description":"The record could not be read at the last reconciliation; kept open, never resolved by absence."}},"required":["id","key","kind","facets","subject","title","detail","destination","revision","sourceVersion","status","openedAt","updatedAt","resolvedAt","resolution","seenRevision","stale"],"additionalProperties":false}
     AttentionFeed: {"type":"object","properties":{"open":{"type":"integer"},"unseen":{"type":"integer"},"items":{"type":"array","items":{"$ref":"#/components/schemas/AttentionItem"},"maxItems":20},"recent":{"type":"array","items":{"$ref":"#/components/schemas/AttentionItem"},"maxItems":10},"truncated":{"type":"boolean"},"observedAt":{"type":"string","format":"date-time"},"revision":{"type":"string","description":"Changes whenever any open item opens, resolves, changes or is marked seen. A client holding every page shows that copy only while its pages' revision equals the feed's."}},"required":["open","unseen","items","recent","truncated","revision","observedAt"],"additionalProperties":false}
     AttentionPage: {"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/AttentionItem"},"maxItems":50},"next":{"type":["string","null"]},"observedAt":{"type":"string","format":"date-time"},"revision":{"type":"string","description":"The open set's revision when this page was read. Pages that disagree were read across a change; read them again."}},"required":["items","next","revision","observedAt"],"additionalProperties":false}
     AttentionSeenInput: {"type":"object","properties":{"action":{"const":"mark-seen"},"itemId":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1}},"required":["action","itemId","revision"],"additionalProperties":false}
@@ -3227,6 +3247,8 @@ components:
         updatedAt: {"type":"string"}
         implementation: {"$ref":"#/components/schemas/ImplementationRun"}
         planning: {"$ref":"#/components/schemas/PlanningRun"}
+        stageBrief: {type: string, description: Original text supplied as context on automatic Stage reviews.}
+        discussion: {$ref: '#/components/schemas/DiscussionRun'}
         standalone: {"$ref":"#/components/schemas/StandaloneStart"}
         attachments: {"type":"array","items":{"$ref":"#/components/schemas/AttachmentDescriptor"},"description":"Images frozen and pinned at admission; never expired automatically."}
         stage: {"$ref":"#/components/schemas/StageBinding","description":"Stage relay binding. A staging run without it predates branch-scoped Stage relay and dispatches nothing more."}
@@ -3266,6 +3288,55 @@ components:
       properties:
         ok: { const: true }
       required: [ok]
+    DiscussionStart:
+      type: object
+      properties:
+        requestId: {type: string, format: uuid}
+        groupId: {$ref: '#/components/schemas/AgentId'}
+        groupRevision: {type: integer, minimum: 1}
+        registrations: {type: object, minProperties: 1, maxProperties: 2, additionalProperties: {type: string, format: uuid}}
+        text: {type: string, minLength: 1, maxLength: 2000, description: "Up to 2,000 UTF-8 bytes."}
+        baseline: {$ref: '#/components/schemas/PlanBaseline'}
+        confirmReady: {const: true}
+      required: [requestId, groupId, groupRevision, registrations, text, baseline, confirmReady]
+      additionalProperties: false
+    DiscussionRun:
+      type: object
+      properties:
+        request: {$ref: '#/components/schemas/DiscussionStart'}
+        group: {$ref: '#/components/schemas/Group'}
+        fingerprint: {type: string}
+        turns:
+          description: One independent command per selected registration. Older sequential discussions omit this field.
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: object
+            properties:
+              agentId: {$ref: '#/components/schemas/AgentId'}
+              commandId: {type: string, format: uuid}
+              error: {type: string}
+            required: [agentId, commandId]
+            additionalProperties: false
+        answers:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            properties:
+              runId: {type: string, format: uuid}
+              commandId: {type: string, format: uuid}
+              agentId: {$ref: '#/components/schemas/AgentId'}
+              registrationId: {type: string, format: uuid}
+              briefHash: {type: string}
+              sessionId: {type: string}
+              sourceTurnId: {type: string}
+              text: {type: string, minLength: 1, maxLength: 16384}
+            required: [runId, commandId, agentId, registrationId, briefHash, sessionId, sourceTurnId, text]
+            additionalProperties: false
+      required: [request, group, fingerprint, answers]
+      additionalProperties: false
     PlanBaseline:
       type: object
       properties:
@@ -3276,6 +3347,7 @@ components:
     PlannedImplementation:
       type: object
       properties:
+        relay: {"enum":["stage","commit",null],"description":"Explicit post-plan handoff. Null or absent waits for confirmation. Stage requires two peers, text only and the existing branch and HEAD."}
         groupId: {"$ref":"#/components/schemas/AgentId"}
         groupRevision: {"type":"integer","minimum":1}
         registrations: {"type":"object","additionalProperties":{"type":"string","format":"uuid"}}
@@ -3294,6 +3366,7 @@ components:
         groupId: {"$ref":"#/components/schemas/AgentId"}
         groupRevision: {"type":"integer","minimum":1}
         registrations: {"type":"object","additionalProperties":{"type":"string","format":"uuid"}}
+        firstPlannerId: {"$ref":"#/components/schemas/AgentId","description":"Receives the first dispatch and synthesizes the drafts. Defaults to the first group member. Both initial drafts run concurrently, then all turns are sequential."}
         text: {"type":"string","minLength":1,"maxLength":2000}
         baseline: {"$ref":"#/components/schemas/PlanBaseline"}
         autoContinue: {"type":"boolean"}
@@ -3315,6 +3388,7 @@ components:
         expectedBriefRevision: {"type":"integer","minimum":1}
         expectedPolicyRevision: {"type":"integer","minimum":1}
         action: {"enum":["approve","changes"]}
+        relay: {"enum":["stage","commit"],"description":"Approval may confirm a deferred handoff. Cannot replace a recorded choice."}
         text: {"type":"string"}
         agentId: {"$ref":"#/components/schemas/AgentId"}
         overrideReason: {"type":"string"}

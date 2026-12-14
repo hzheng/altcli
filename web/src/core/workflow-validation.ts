@@ -1,7 +1,21 @@
 import { AppError } from './errors.ts';
-import { object, parseCommand, parseEvent, requestId, agentId } from './validation.ts';
-import type { ActivityReset, HookEvent, RunAction, StageBinding, StartInput, WorkspaceReset } from '../contracts/workflow.ts';
+import { object, parseCommand, parseEvent, promptText, requestId, agentId } from './validation.ts';
+import type { ActivityReset, DiscussionStart, HookEvent, RunAction, StageBinding, StartInput, WorkspaceReset } from '../contracts/workflow.ts';
 import { sha } from './implementation-validation.ts';
+
+export function parseDiscussion(value: unknown): DiscussionStart {
+  const b = object(value);
+  if (Object.keys(b).some(k => !['requestId','groupId','groupRevision','registrations','text','baseline','confirmReady'].includes(k)) ||
+    !Number.isSafeInteger(b.groupRevision) || Number(b.groupRevision) < 1 || b.confirmReady !== true)
+    throw new AppError('INVALID_DISCUSSION', 'Confirm the current group and readiness. Discuss accepts only text.');
+  const baseline = object(b.baseline);
+  if (Object.keys(baseline).sort().join(',') !== 'branch,head' || (baseline.branch !== null && (typeof baseline.branch !== 'string' || !baseline.branch)))
+    throw new AppError('INVALID_DISCUSSION', 'Confirm the displayed branch and commit.');
+  const registrations = Object.fromEntries(Object.entries(object(b.registrations)).map(([id, generation]) => [agentId(id), requestId(generation)]));
+  if (![1, 2].includes(Object.keys(registrations).length)) throw new AppError('INVALID_DISCUSSION', 'Choose one or two agents.');
+  return { requestId: requestId(b.requestId), groupId: agentId(b.groupId), groupRevision: Number(b.groupRevision), registrations,
+    text: promptText(b.text), baseline: { branch: baseline.branch, head: sha(baseline.head) }, confirmReady: true };
+}
 
 export function parseStart(value: unknown): StartInput {
   const { pairId, autoContinue, turnLimit, stage, registrations, ...command } = object(value);

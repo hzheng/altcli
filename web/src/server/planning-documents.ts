@@ -42,15 +42,15 @@ export async function validatePlanPaths(plan: PlanningRun): Promise<void> {
   const root = dirname(plan.directory); await assertPlanRoot(root, plan.worktree.root);
   for (const path of [...Object.values(plan.drafts).map((d) => d.path), plan.planPath]) await safePath(root, relative(root, path));
 }
-/** Concurrency is one: every nonassigned task artifact must match its captured bytes. */
-export async function assertPlanArtifacts(plan: PlanningRun, allowedOutput?: string): Promise<void> {
+/** Only the outputs of active assignments may change. Path and directory checks always cover every file. */
+export async function assertPlanArtifacts(plan: PlanningRun, ...allowedOutputs: string[]): Promise<void> {
   await validatePlanPaths(plan);
   const expected = new Map<string, PlanDocument | null>(Object.values(plan.drafts).map((d) => [d.path, d.document]));
   expected.set(plan.planPath, plan.current?.path === plan.planPath ? plan.current : null);
   const names = await readdir(plan.directory).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'ENOENT') throw e; return []; });
   for (const name of names) if (!expected.has(join(plan.directory, name))) fail(`Unexpected planning artifact: ${join(plan.directory, name)}. Reconcile it; no file was removed.`);
   for (const [path, document] of expected) {
-    if (path === allowedOutput) continue;
+    if (allowedOutputs.includes(path)) continue;
     const text = await readBounded(path, MAX_DOCUMENT);
     if (text !== (document?.text ?? null)) fail(`Protected planning artifact changed: ${path}. Reconcile the writers.`);
   }
@@ -62,9 +62,9 @@ export async function assertPlanBaseline(plan: PlanningRun): Promise<void> {
     throw new AppError('PLAN_BASELINE', `Planning must preserve its clean branch and code baseline. ${paths || (error instanceof Error ? error.message : 'Recheck the checkout.')}`, 409);
   }
 }
-export async function capturePlanResult(plan: PlanningRun, turn: PlanTurn): Promise<CapturedPlanResult> {
+export async function capturePlanResult(plan: PlanningRun, turn: PlanTurn, activePeers: string[] = []): Promise<CapturedPlanResult> {
   await assertPlanBaseline(plan);
-  await assertPlanArtifacts(plan, turn.identity.outputPath);
+  await assertPlanArtifacts(plan, turn.identity.outputPath, ...activePeers);
   const raw = await readBounded(turn.resultPath, 32 * 1024);
   if (!raw) fail('The assigned planning result was not published before completion. Inspect the planner; nothing was inferred from a draft file.');
   let result: PlanResult;
@@ -79,7 +79,7 @@ export async function capturePlanResult(plan: PlanningRun, turn: PlanTurn): Prom
   if (result.outputHash !== (document?.hash ?? null) || (result.outcome !== 'blocked' && !text?.trim())) fail('Planning result hash does not identify a complete, nonempty output.');
   if (result.outcome === 'object' && document?.hash !== turn.identity.inputHash) fail('An objecting planner must not edit the shared plan. Preserve the evidence and reconcile.');
   await assertPlanBaseline(plan);
-  await assertPlanArtifacts(plan, turn.identity.outputPath);
+  await assertPlanArtifacts(plan, turn.identity.outputPath, ...activePeers);
   if (await readBounded(path, MAX_DOCUMENT) !== text || await readBounded(turn.resultPath, 32 * 1024) !== raw) fail('Planning output changed during capture; ownership was not transferred.');
   return { result, document };
 }

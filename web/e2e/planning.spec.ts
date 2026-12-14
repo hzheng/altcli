@@ -4,7 +4,7 @@ import type { Group, ImplementationRun } from '../src/contracts/implementation';
 import type { PlanDecision, PlanStart } from '../src/contracts/planning';
 import type { RelayRun, WorkflowState } from '../src/contracts/workflow';
 import { newPlanning } from '../src/server/planning-state';
-import { paneTabs, recheckConsole, observationTransport, expandWorktree, editSettings, openController, readiness, resetPreferences } from './ui';
+import { activeControl, recheckConsole, observationTransport, expandWorktree, editSettings, openAccess, readiness, resetPreferences, chooseLayout } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -30,14 +30,14 @@ test('Plan and Implementation are explicit readonly choices; Plan collects indep
   const starts: PlanStart[] = [];
   await page.route('**/api/v1/planning', async (route) => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group);
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Plan setup' })).toBeVisible();
   await expect(page.getByLabel('Require my approval before implementation')).toBeChecked();
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implementation', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implement', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Implementation settings' })).toBeVisible(); expect(starts).toHaveLength(0);
-  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   await expect(page.getByLabel('After planning: implementation group')).toHaveCount(0);
-  await page.getByLabel('Shared task brief').fill('Plan a scoped feature with verifiable acceptance checks.');
+  await page.getByLabel('Task brief').fill('Plan a scoped feature with verifiable acceptance checks.');
   await editSettings(page); // the settings editor is collapsed until opened; Collaboration settings inside it is always shown
   await page.getByLabel('Automatic collaboration across both phases').uncheck();
   await expect(page.getByLabel('Require my approval before implementation')).toBeChecked();
@@ -60,13 +60,13 @@ test('Plan and Implementation are explicit readonly choices; Plan collects indep
 test('Start Plan explains why it is disabled, including a confirmation cleared by editing the brief', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Planners', members: ['codex','claude'] }); let starts = 0;
   await page.route('**/api/v1/planning', async (route) => { starts++; await route.fulfill({ json: { status: 'delivered', error: null } }); });
-  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const start = page.getByRole('button', { name: 'Start Plan', exact: true }); const ready = (await readiness(page, 'Ready for planning'));
   const reason = page.getByRole('region', { name: 'Plan setup' }).getByRole('status');
-  await expect(start).toBeDisabled(); await expect(reason).toHaveText('Enter the shared task brief.');
-  await expect(start).toHaveAccessibleDescription('Enter the shared task brief.');
+  await expect(start).toBeDisabled(); await expect(reason).toHaveText('Enter the task brief.');
+  await expect(start).toHaveAccessibleDescription('Enter the task brief.');
   // Ticking Ready first and typing afterwards is the sequence that used to fail silently.
-  await ready.check(); await page.getByLabel('Shared task brief').fill('Plan a scoped feature.');
+  await ready.check(); await page.getByLabel('Task brief').fill('Plan a scoped feature.');
   await expect(ready).not.toBeChecked(); await expect(start).toBeDisabled();
   await expect(reason).toHaveText(/Check Ready for planning above\. Changing the brief, a setting or the checkout clears an earlier confirmation\./);
   await expect(start).toHaveAccessibleDescription(/Check Ready for planning above/); await expect(start).toHaveAttribute('title', /Check Ready for planning above.*Start document-only planning\./);
@@ -79,9 +79,9 @@ test('Start Plan explains why it is disabled, including a confirmation cleared b
 test('a refused Start Plan shows the server reason beside its button and Recheck clears it', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Planners', members: ['codex','claude'] }); let starts = 0;
   await page.route('**/api/v1/planning', async (route) => { starts++; await route.fulfill({ status: 409, json: { error: { message: 'Planning must preserve its clean branch and code baseline.' } } }); });
-  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const setup = page.getByRole('region', { name: 'Plan setup' });
-  await page.getByLabel('Shared task brief').fill('Plan a scoped feature.'); await (await readiness(page, 'Ready for planning')).check();
+  await page.getByLabel('Task brief').fill('Plan a scoped feature.'); await (await readiness(page, 'Ready for planning')).check();
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click(); await expect.poll(() => starts).toBe(1);
   // The refusal appears beside Start Plan, not only in the console message below the history.
   await expect(setup.getByRole('alert')).toHaveText('Planning must preserve its clean branch and code baseline.');
@@ -95,8 +95,8 @@ test('an unconfirmed Plan start reports the failure once and keeps the host erro
     ids.push(route.request().postDataJSON().requestId);
     await route.fulfill({ status: 503, json: { error: { message: 'The host lost contact with tmux.' } } });
   });
-  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
-  await page.getByLabel('Shared task brief').fill('Plan this feature.'); await (await readiness(page, 'Ready for planning')).check();
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
+  await page.getByLabel('Task brief').fill('Plan this feature.'); await (await readiness(page, 'Ready for planning')).check();
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   const warning = page.getByRole('alert').filter({ hasText: 'Request delivery uncertain' });
   await expect(warning).toBeInViewport();
@@ -111,8 +111,9 @@ test('solo Plan can preauthorize automatic Implementation without creating a sec
   await post(request, 'sessions', { paneId: '%3', label: 'Solo worker' });
   const group = await post(request, 'groups', { name: 'Solo plan', members: ['solo-worker'] }); let start: PlanStart | null = null;
   await page.route('**/api/v1/planning', async (route) => { start = route.request().postDataJSON(); await route.fulfill({ json: { status: 'delivered', error: null } }); });
-  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan', exact: true }).click();
-  await page.getByLabel('Shared task brief').fill('Plan first, then implement.');
+  await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'After planning' }).locator('input[value="commit"]').check();
+  await page.getByLabel('Task brief').fill('Plan first, then implement.');
   await editSettings(page); await page.getByLabel('Require my approval before implementation').uncheck();
   await page.getByLabel('Pause on a reviewer objection').check();
   await page.getByLabel('Implementation branch', { exact: true }).selectOption('new'); await page.getByLabel('New branch name').fill('task/after-plan');
@@ -130,7 +131,7 @@ async function checkpoint(page: Page, request: APIRequestContext, consent: 'upfr
   const registrations = Object.fromEntries(participants.map((p) => [p.id, p.registrationId]));
   const input: PlanStart = { requestId: id, groupId: group.id, groupRevision: 1, registrations, text: 'Plan the feature.', baseline, autoContinue: true, requireApproval: true, turnLimit: 20,
     // main is an integration branch, so recorded consent is always a new task branch; deferred consent is collected at the checkpoint.
-    implementation: { groupId: group.id, groupRevision: 1, registrations, agentId: 'codex', policy: 'peer', handoff: true, branch: consent === 'upfront' ? { ...baseline, newBranch: 'task/planned' } : null }, confirmReady: true };
+    implementation: { groupId: group.id, groupRevision: 1, registrations, agentId: 'codex', policy: 'peer', handoff: true, relay: consent === 'upfront' ? 'commit' : null, branch: consent === 'upfront' ? { ...baseline, newBranch: 'task/planned' } : null }, confirmReady: true };
   const plan = newPlanning(input, group, participants, participants, '/demo/project', '/demo/data/plans');
   plan.current = { text: '# Shared plan\nImplement the scoped feature and test recovery.\n', hash: 'b'.repeat(64), path: plan.planPath, revision: 1, briefRevision: 1, author: 'codex', commandId: id };
   for (const member of group.members) { plan.drafts[member]!.status = 'finalized'; plan.drafts[member]!.document = { text: `Initial ${member} approach`, hash: 'c'.repeat(64) }; }
@@ -139,12 +140,52 @@ async function checkpoint(page: Page, request: APIRequestContext, consent: 'upfr
     autoContinue: true, pauseOnObjection: false, pauseRequested: false, currentCommandId: id, automaticTurns: 3, turnLimit: 20, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   await page.route('**/api/v1/state', async (route) => { const response = await route.fetch(); const data = await response.json(); await route.fulfill({ json: { ...data, runs: [run], executions: [] } }); });
   await openGroup(page, group);
-  // The checkpoint sits on the controller's card; its toggle announces that the controller is waiting for the human.
-  await expect(page.getByRole('button', { name: /^Control access · system · waiting for you/ })).toBeVisible(); await openController(page); return run;
+  await expect(page.getByRole('button', { name: /^Access · system · waiting for you/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Review plan', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Plan progress' })).toBeVisible();
+  return run;
 }
-test('deferred checkpoint consent on an integration branch offers only a new task branch', async ({ page, request }) => {
+test('Plan can preauthorize Stage for the chosen peer independently of the focused terminal', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Peer plan', members: ['codex','claude'] });
+  const starts: PlanStart[] = [];
+  await page.route('**/api/v1/planning', async route => { starts.push(route.request().postDataJSON()); await route.fulfill({ json: { status: 'delivered' } }); });
+  await openGroup(page, group);
+  await activeControl(page).getByRole('button', { name: 'Plan & Implement' }).click();
+  const setup = page.getByRole('region', { name: 'Plan setup' });
+  await expect(setup).toContainText('Both draft at the same time, then take turns refining one plan.');
+  await expect(setup).toContainText('every planner’s prompt is empty');
+  await page.getByLabel('Task brief').fill('Plan the small change.');
+  await page.getByRole('button', { name: 'Swap agents' }).click();
+  await expect(page.getByRole('combobox', { name: 'First implementer' })).toHaveValue('claude');
+  await page.getByRole('combobox', { name: 'First implementer' }).selectOption('claude');
+  await page.getByLabel('Require my approval before implementation').uncheck();
+  const ready = await readiness(page, 'Ready for planning');
+  await ready.check();
+  await page.getByRole('radiogroup', { name: 'After planning' }).locator('input[value="stage"]').check();
+  await expect(ready).not.toBeChecked(); await expect(page.getByLabel('Attach image to brief')).toHaveCount(0);
+  await ready.check(); await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  expect(starts[0]).toMatchObject({ firstPlannerId: 'claude', requireApproval: false, autoContinue: true, implementation: { relay: 'stage', agentId: 'claude', branch: { branch: 'main', head: 'a'.repeat(40) } } });
+});
+
+test('a deferred Stage choice at the checkpoint confirms the existing checkout without new branch setup', async ({ page, request }) => {
+  await checkpoint(page, request, 'deferred');
+  const decisions: PlanDecision[] = [];
+  await page.route('**/api/v1/planning/decision', async route => { decisions.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); });
+  const ready = page.getByLabel('Ready for plan decision'), approve = page.getByRole('button', { name: 'Approve & implement' });
+  await ready.check(); await expect(approve).toBeDisabled();
+  await page.getByLabel('Implementation handoff').selectOption('stage');
+  await expect(ready).not.toBeChecked(); await expect(page.getByLabel('Implementation branch consent')).toHaveCount(0);
+  await ready.check(); await approve.click();
+  await expect.poll(() => decisions.length).toBe(1);
+  expect(decisions[0]).toMatchObject({ action: 'approve', relay: 'stage', branch: { branch: 'main', head: 'a'.repeat(40) } });
+  expect(decisions[0]!.branch).not.toHaveProperty('newBranch');
+});
+
+test('deferred Commit consent on an integration branch offers only a new task branch', async ({ page, request }) => {
   await checkpoint(page, request, 'deferred'); const decisions: PlanDecision[] = [];
   await page.route('**/api/v1/planning/decision', async (route) => { decisions.push(route.request().postDataJSON()); await route.fulfill({ json: { ok: true } }); });
+  await page.getByLabel('Implementation handoff').selectOption('commit');
   const consent = page.getByLabel('Implementation branch consent', { exact: true });
   await expect(consent.locator('option[value="stay"]')).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Plan progress' })).toContainText('main is an integration branch');
@@ -156,16 +197,21 @@ test('deferred checkpoint consent on an integration branch offers only a new tas
   await page.getByRole('button', { name: 'Approve & implement', exact: true }).click();
   await expect.poll(() => decisions.length).toBe(1); expect(decisions[0]).toMatchObject({ action: 'approve', branch: { branch: 'main', head: 'a'.repeat(40), newBranch: 'task/after-checkpoint' } });
 });
-test('the toolbar names a settled Plan and opens its decision; the shared brief is shown and closing the Run panel clears the confirmation', async ({ page, request }) => {
+test('Review plan opens Activity and collapsing it or opening Control access clears the plan confirmation', async ({ page, request }) => {
   await checkpoint(page, request);
   const status = page.getByRole('group', { name: 'Controller run' }), progress = page.getByRole('region', { name: 'Plan progress' });
   await expect(status.getByRole('heading', { level: 2 })).toHaveText('Plan agreed · v1 — waiting for your decision');
   // The approval covers the scope agents will receive: the shared brief with its revision.
-  await expect(progress).toContainText('Shared brief · v1'); await expect(page.getByLabel('Shared brief', { exact: true })).toHaveText('Plan the feature.');
+  await expect(progress).toContainText('Task brief · v1'); await expect(page.getByLabel('Task brief', { exact: true })).toHaveText('Plan the feature.');
   const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
   const ready = page.getByLabel('Ready for plan decision'); await ready.check();
-  await status.getByRole('button', { name: 'Run details', exact: true }).click(); await expect(progress).toBeHidden();
-  await status.getByRole('button', { name: 'Review plan', exact: true }).click(); await expect(progress).toBeVisible();
+  await page.getByRole('button', { name: 'Collapse Activity' }).click();
+  await expect(progress).toBeHidden(); await expect(status).toBeVisible();
+  await status.getByRole('button', { name: 'Review plan', exact: true }).click();
+  await expect(page.locator('#run-panel')).toBeFocused();
+  await expect(progress).toBeVisible();
+  await expect(ready).not.toBeChecked(); await ready.check();
+  await openAccess(page); await expect(progress).toBeVisible();
   await expect(ready).not.toBeChecked(); expect(posts).toEqual([]);
 });
 test('a refused approval is shown beside the decision', async ({ page, request }) => {
@@ -190,7 +236,7 @@ test('after approval the retained Plan shows the winning decision: frozen brief,
   await expect(progress).toContainText('Frozen v1 · authorized by human approval');
   await expect(progress).toContainText('Branch: new branch task/after-checkpoint from main @ aaaaaaa · authorized; setup pending.');
   await expect(progress).not.toContainText('branch consent still required');
-  await expect(progress).toContainText('Shared brief · v2 (frozen)'); await expect(page.getByLabel('Shared brief', { exact: true })).toContainText('Include failure recovery.');
+  await expect(progress).toContainText('Task brief · v2 (frozen)'); await expect(page.getByLabel('Task brief', { exact: true })).toContainText('Include failure recovery.');
   await expect(page.getByRole('group', { name: 'Controller run' })).toContainText('IMPLEMENTATION');
 });
 test('checkpoint shows the captured version; a changed version revokes UI confirmation before approval', async ({ page, request }, info) => {
@@ -240,16 +286,15 @@ test('an owned run shows its phase in place of the selector, which then starts f
   await page.route('**/api/v1/state', async (route) => { const response = await route.fetch(); const data = await response.json(); await route.fulfill({ json: { ...data, runs: [current], executions: [] } }); });
   await openGroup(page, group);
   const phase = page.getByRole('group', { name: 'Phase' }), status = page.getByRole('group', { name: 'Controller run' });
-  const planButton = phase.getByRole('button', { name: 'Plan', exact: true }), implementationButton = phase.getByRole('button', { name: 'Implementation', exact: true });
+  const planButton = phase.getByRole('button', { name: 'Plan & Implement', exact: true }), implementationButton = phase.getByRole('button', { name: 'Implement', exact: true });
   // While the run owns the checkout its status replaces the next-run phase switch, and the layout follows the run's actual phase.
-  const surface = paneTabs(page);
-  await expect(status).toContainText('PLAN'); await expect(phase).toHaveCount(0); await expect(surface).toHaveCount(0);
+  const surface = activeControl(page);
+  await expect(status).toContainText('PLAN'); await expect(phase).toHaveCount(0); await expect(surface).toHaveCount(1);
   // Following the phase is view state only: it sends nothing.
   const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
-  const layout = page.getByRole('group', { name: 'Pane layout' });
-  await layout.getByRole('button', { name: 'Focus' }).click();
+  await chooseLayout(page, 'Focus');
   await expect(page.getByRole('combobox', { name: 'Focused agent' })).toBeVisible();
-  await layout.getByRole('button', { name: 'Parallel' }).click();
+  await chooseLayout(page, 'Parallel');
   current = implementing;
   await expect(status).toContainText('IMPLEMENTATION'); await expect(surface).toBeVisible();
   // Once nothing owns the checkout, the next run starts from the phase the run reached, and a later deliberate choice is not overridden.

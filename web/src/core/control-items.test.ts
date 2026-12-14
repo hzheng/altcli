@@ -29,7 +29,7 @@ describe('controlItems', () => {
   it('puts server-wide keyboard and manual holds first and names their affected scope', () => {
     const held = controlItems({ ...base, run: { status: 'paused' }, keyboard: { kind: 'other-browser', label: 'another browser' },
       manual: [{ live: true, runs: 1 }, { live: false, runs: 2 }], otherWorktrees: ['/demo/other'] });
-    expect(held.summary).toBe('system · manual input unresolved · 2 affected runs');
+    expect(held.summary).toBe('system · manual input unresolved · 2 affected runs · typing in another browser');
     expect(held.items.map((item) => [item.id, item.scope])).toEqual([['keyboard', 'server'], ['manual', 'server'], ['scope', 'server'], ['workflow', 'checkout']]);
     expect(held.items.find((item) => item.id === 'scope')!.text).toContain('/demo/other');
     expect(held.items.find((item) => item.id === 'keyboard')).toMatchObject({ takeControl: false, text: expect.stringContaining('Every terminal can type at the same time') });

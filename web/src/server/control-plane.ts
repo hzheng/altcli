@@ -8,13 +8,14 @@ import { CliInstallations, type InstallationUse } from './cli-installations.ts';
 import type { LaunchProfile } from '../contracts/launches.ts';
 import { launchEnvironment, usesInstalledDefault } from './launches.ts';
 import { describeConfig } from './config.ts';
-import type { ActivityReset, BackgroundEvidence, Execution, HookEvent, HookReceipt, InstanceState, ManagedSession, ProcessRecord, RunAction, StartInput, WorkflowState, WorkspaceDiscovery, WorkspaceReset, WorkspaceResetResult } from '../contracts/workflow.ts';
+import type { ActivityReset, BackgroundEvidence, DiscussionRun, DiscussionStart, Execution, HookEvent, HookReceipt, InstanceState, ManagedSession, ProcessRecord, RunAction, StartInput, WorkflowState, WorkspaceDiscovery, WorkspaceReset, WorkspaceResetResult } from '../contracts/workflow.ts';
 import { backgroundAuthorization, decisionActor } from './background/action-context.ts';
 import { AppError } from '../core/errors.ts';
 import { object, singleLine, slugify } from '../core/validation.ts';
 import { assertAgentCommand, assertIdentity, suggestAgentType } from '../core/policy.ts';
 import { Controller } from './controller.ts';
-import { WorkflowStore, wireText } from './workflow-store.ts';
+import { readBounded } from './bounded-read.ts';
+import { WorkflowStore, stageReviewContext, wireText, type AnswerCapture } from './workflow-store.ts';
 import { currentBranch, resolveWorktree, sameWorktree, worktreeFingerprint } from './worktree.ts';
 import { assertExternalDataDir, isWithin } from './paths.ts';
 import { isCodexHelper } from './processes.ts';
@@ -91,7 +92,8 @@ export class ControlPlane {
   private lifecycleRevision = 0;
   private lifecycleObservations = 0;
   /** Claude's Stop blocks its CLI until our HTTP response returns and the reporting hook exits. */
-  private readonly completingHooks = new Map<string, { commandId: string; reporters: Set<string> }>();
+  private readonly completingHooks = new Map<string, Map<string, Set<string>>>();
+  private readonly draftCompletions = new Map<string, Promise<HookReceipt>>();
   /** Ephemeral identity proposals. Discovery never writes registrations or starts work. */
   private readonly discovered = new Map<string, ManagedSession>();
   private readonly stateObservation = new ObservedRead<WorkflowState>(2000);
@@ -99,7 +101,7 @@ export class ControlPlane {
   private readonly workspaceObservation = new ObservedRead<WorkspaceDiscovery>(5000);
   /** Stored generation replaced by an idle discovery candidate; checked again before an explicit action binds it. */
   private readonly renewalBases = new Map<string, string>();
-  /** Read-only worktree digest. Mock mode has no repository, so its digest never changes unless a test supplies one. */
+  /** Only simulated /demo checkouts lack a Git worktree. */
   private readonly readWorktree: (root: string) => Promise<string>;
   constructor(transport: Controller, readWorktree?: (root: string) => Promise<string>) {
     this.transport = transport;
@@ -107,7 +109,7 @@ export class ControlPlane {
       autoRecovery: this.config.autoRecovery ?? true, legacyEnabled: this.config.legacyEnabled ?? true,
     }));
     this.activity = new AgentActivityTracker(this.adapter,undefined,this.store.db);
-    this.readWorktree = readWorktree ?? (transport.config.mode === 'mock' ? async () => 'mock-worktree' : worktreeFingerprint);
+    this.readWorktree = readWorktree ?? (transport.config.mode === 'mock' ? async root => mockCheckout(root) ? 'mock-worktree' : worktreeFingerprint(root) : worktreeFingerprint);
     this.workflow = new WorkflowStore(this.store, join(this.config.dataDir, 'assignments'));
     this.interactions = new InteractionStore(this.store);
     this.interactions.recover();
@@ -165,7 +167,9 @@ export class ControlPlane {
     this.finish = new FinishCoordinator({ config: this.config, store: this.store, projects: this.projects, launches: this.launches, authority: this.authority,
       host: tmuxFinishHost(this.config, () => this.adapter.listPanes()),
       owner: (indexPath) => { const id = this.workflow.owner(indexPath); const run = id ? this.workflow.run(id) : undefined;
-        return run ? { id: run.id, status: run.status, execution: this.workflow.execution(run.currentCommandId)?.status ?? null } : null; },
+        if (!run) return null;
+        const pending = this.workflow.executionsFor(run).find(t => ['planned', 'dispatching', 'uncertain'].includes(t.status));
+        return { id: run.id, status: run.status, execution: pending?.status ?? this.workflow.execution(run.currentCommandId)?.status ?? null }; },
       delivery: (root) => !!this.store.activeFor(root),
       agents: async () => Promise.all((await this.checkoutSessions()).map(async (s) => ({ paneId: s.identity.paneId, socketPath: s.identity.socketPath, label: s.label,
         state: (await this.instance(s)).status === 'current' ? this.activity.read(s).state : 'unknown' as const }))),
@@ -869,8 +873,8 @@ export class ControlPlane {
       const stored = this.store.groups().find((group) => group.repository === workspace.worktree.root &&
         (group.cwd ?? sessions.find((session) => session.id === group.members[0])?.cwd ?? group.repository) === workspace.cwd);
       const owned = this.workflow.runs().find((run) => ['running', 'waiting', 'paused'].includes(run.status) &&
-        (run.implementation?.cwd ?? run.planning?.cwd) === workspace.cwd);
-      const frozen = owned?.implementation?.group ?? owned?.planning?.group;
+        (run.implementation?.cwd ?? run.planning?.cwd ?? run.discussion?.group.cwd) === workspace.cwd);
+      const frozen = owned?.implementation?.group ?? owned?.planning?.group ?? owned?.discussion?.group;
       if (frozen) return frozen;
       // Temporary input modes must not remove a verified CLI from its group or close its terminal.
       const available = [...new Set(workspace.agents.flatMap((agent) => !agent.external && agent.session ? [agent.session.id] : []))];
@@ -1122,7 +1126,7 @@ export class ControlPlane {
     if (pair && !sameWorktree(participants[0]!.worktree, participants[1]!.worktree)) throw new AppError('DIFFERENT_WORKTREE', 'Pair participants must share a verified worktree and index.', 409);
     if (this.store.get(input.requestId) && !this.workflow.execution(input.requestId)) throw new AppError('ID_CONFLICT', 'This request ID belongs to an older transport command.', 409);
     if (fresh) await this.assertStageStart(input, participants[0]!.worktree?.root ?? session.repository);
-    if (input.autoContinue || input.handoff) for (const participant of participants) wireText({ ...input, kind: 'relay', text: undefined }, participant);
+    if (input.autoContinue || input.handoff) for (const participant of participants) wireText({ ...input, kind: 'relay', text: stageReviewContext(input.text) }, participant);
     // Discovery is read-only; an explicit Start validates and binds any newly discovered or renewed members, but only the exact
     // instances the human confirmed. Repeated requests keep the original run's identities and never rebind or redeliver them.
     const unbound = participants.some((member) => !stored.some((saved) => saved.id === member.id && saved.registrationId === member.registrationId));
@@ -1151,7 +1155,7 @@ export class ControlPlane {
     if (!this.config.legacyEnabled) throw new AppError('STAGE_RELAY_DISABLED', 'Stage relay is disabled in Settings → Host configuration.', 409);
   }
   /** A new Stage relay start requires the exact eligible branch and commit the server reads now. */
-  private async assertStageStart(input: StartInput, root: string): Promise<void> {
+  private async assertStageStart(input: Pick<StartInput, 'stage'>, root: string): Promise<void> {
     const checkout = await this.stageCheckout(root);
     const eligibility = stageRelayEligibility(checkout.branch, checkout.primary, this.config.integrationBranches);
     if (!eligibility.eligible) throw new AppError(checkout.branch ? 'STAGE_BRANCH' : 'STAGE_BRANCH_DETACHED', eligibility.reason!, 409);
@@ -1170,7 +1174,11 @@ export class ControlPlane {
   private async stageObservation(turn: Execution): Promise<Pick<BranchState, 'branch' | 'head'> | null> {
     const run = this.workflow.run(turn.runId);
     if (!run?.stage) return null;
-    try { const { branch, head } = await this.stageCheckout(run.repository); return { branch, head }; } catch { return null; }
+    try {
+      if (run.planning) await assertPlanArtifacts(run.planning);
+      const { branch, head } = await this.stageCheckout(run.repository);
+      return { branch, head };
+    } catch { return null; }
   }
   /** Resolves ordered attachment IDs for an admission: each recipient must be a CLI whose image reading was verified, and each image
    * must be a complete, unchanged upload for this workspace. Pinning happens atomically with run admission. */
@@ -1192,7 +1200,7 @@ export class ControlPlane {
     }
     if (this.store.get(input.requestId)) throw new AppError('ID_CONFLICT', 'This request ID belongs to an older command.', 409);
     this.assertKeyboardSettlement(input);
-    const { group, participants } = await this.implementationGroup({ ...input, kind: 'work', handoff: false, autoContinue: false });
+    const { group, participants } = await this.executionGroup({ ...input, kind: 'work', handoff: false, autoContinue: false });
     // Validate length before persisting registrations. Plain Send carries only the user's instruction and correlation marker,
     // or, with images, only the path of its immutable input manifest.
     const command = { requestId: input.requestId, agentId: input.agentId, kind: 'instruction' as const, text: input.text, ...(input.replaceDraft !== undefined ? { replaceDraft: input.replaceDraft } : {}), confirmReady: true as const };
@@ -1237,22 +1245,26 @@ export class ControlPlane {
     if (!receipt) throw new AppError('RUN_PAUSED', 'Setup or delivery is pending or paused. Inspect the run; nothing was replayed.', 409);
     return receipt;
   }
-  private async implementationGroup(input: Pick<ImplementationStart, 'groupId' | 'groupRevision' | 'registrations' | 'agentId' | 'policy' | 'workerId' | 'kind' | 'handoff' | 'autoContinue'>) {
+  private async executionGroup(input: Pick<ImplementationStart, 'groupId' | 'groupRevision' | 'registrations' | 'agentId' | 'policy' | 'workerId' | 'kind' | 'handoff' | 'autoContinue'> | DiscussionStart) {
     const discovery = await this.workspaces();
     const group = this.workspaceGroups(discovery).find((g) => g.id === input.groupId);
-    if (!group || !group.members.includes(input.agentId)) throw new AppError('INVALID_GROUP', 'The selected group is unavailable or no longer shares the same canonical current directory. Recheck its members.', 409);
+    const discuss = !('policy' in input);
+    if (!group || (!discuss && !group.members.includes(input.agentId))) throw new AppError('INVALID_GROUP', 'The selected group is unavailable or no longer shares the same canonical current directory. Recheck its members.', 409);
     if (group.revision !== input.groupRevision) throw new AppError('GROUP_CHANGED', 'The selected group changed after confirmation. Recheck its membership and canonical current directory.', 409);
-    if ((group.members.length === 1) !== (input.policy === 'solo') || group.members.length > 2 || (input.policy === 'solo' && (input.handoff || input.kind === 'review' || input.autoContinue))) throw new AppError('INVALID_POLICY', 'Solo implementation performs one work turn. Collaboration requires two distinct members.', 409);
-    if (input.policy === 'worker_reviewer' && (!input.workerId || !group.members.includes(input.workerId) || (input.kind !== 'review' ? input.agentId !== input.workerId : input.agentId === input.workerId))) throw new AppError('INVALID_ROLE', 'Work targets the assigned worker; review targets the other group member.', 409);
+    if (!discuss && ((group.members.length === 1) !== (input.policy === 'solo') || group.members.length > 2 || (input.policy === 'solo' && (input.handoff || input.kind === 'review' || input.autoContinue)))) throw new AppError('INVALID_POLICY', 'Solo implementation performs one work turn. Collaboration requires two distinct members.', 409);
+    if (!discuss && input.policy === 'worker_reviewer' && (!input.workerId || !group.members.includes(input.workerId) || (input.kind !== 'review' ? input.agentId !== input.workerId : input.agentId === input.workerId))) throw new AppError('INVALID_ROLE', 'Work targets the assigned worker; review targets the other group member.', 409);
     const sessions = this.workspaceSessions(discovery);
-    const participants = group.members.map((id) => sessions.find((s) => s.id === id)) as ManagedSession[];
+    const ids = discuss ? Object.keys(input.registrations) : group.members;
+    if (discuss && (group.members.length > 2 || !ids.length || ids.some(id => !group.members.includes(id))))
+      throw new AppError('INVALID_GROUP', 'Choose one or two agents from the current one- or two-member group.', 409);
+    const participants = ids.map((id) => sessions.find((s) => s.id === id)) as ManagedSession[];
     if (participants.some((p) => !p?.registrationId)) throw new AppError('REGISTRATION_REQUIRED', 'Re-register the group members.', 409);
-    if (group.revision !== input.groupRevision || Object.keys(input.registrations).length !== participants.length || participants.some((p) => input.registrations[p.id] !== p.registrationId)) throw new AppError('GROUP_CHANGED', 'The selected group or registered instance changed after confirmation. Refresh and inspect the current agents.', 409);
+    if (Object.keys(input.registrations).length !== participants.length || participants.some((p) => input.registrations[p.id] !== p.registrationId)) throw new AppError('GROUP_CHANGED', 'The selected group or registered instance changed after confirmation. Refresh and inspect the current agents.', 409);
     const cwd = await this.validateMembers(participants, group.cwd ?? undefined, true);
     return { group, participants, cwd };
   }
   private async prepareImplementation(input: ImplementationStart) {
-    const { group, participants, cwd } = await this.implementationGroup(input);
+    const { group, participants, cwd } = await this.executionGroup(input);
     const worktree = participants[0]!.worktree!;
     await access(resolve(process.cwd(), '../skills/commit-handoff/SKILL.md')).catch(() => { throw new AppError('SKILL_MISSING', 'Start the host from web/ with the repository commit-handoff skill present.', 409); });
     const state = input.kind !== 'review' ? await branchState(worktree.root) : await assertClean(worktree.root, input.branch.branch, input.branch.head);
@@ -1311,6 +1323,85 @@ export class ControlPlane {
       } catch (error) { this.workflow.setupResult(runId, false, messageOf(error)); throw error; }
     }
   }
+  async submitDiscussion(input: DiscussionStart): Promise<CommandRecord> {
+    return this.authority.automated(async () => {
+      if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
+      const existing = this.workflow.execution(input.requestId);
+      const receipt = this.store.get(input.requestId);
+      if (existing || receipt) {
+        if (!existing || !isDeepStrictEqual(this.workflow.run(existing.runId)?.discussion?.request, input))
+          throw new AppError('ID_CONFLICT', 'This request ID belongs to another command.', 409);
+        if (!receipt) throw new AppError('RUN_PAUSED', 'Inspect the existing discussion. Nothing was replayed.', 409);
+        return receipt;
+      }
+      const { group, participants, cwd } = await this.executionGroup(input);
+      const fingerprint = await this.discussionBaseline(group.repository, input.baseline);
+      this.bindMembers(participants);
+      const turn = this.workflow.start({ requestId: input.requestId, agentId: participants[0]!.id, kind: 'instruction', text: input.text,
+        turnLimit: 1, confirmReady: true }, participants, null, undefined, undefined, undefined, [],
+        { request: input, group: { ...group, cwd }, fingerprint, answers: [] });
+      await this.dispatchInitial(turn);
+      const record = this.store.get(turn.commandId);
+      if (!record) throw new AppError('RUN_PAUSED', 'Discussion delivery is pending or paused. Inspect the run.', 409);
+      return record;
+    }, await this.groupScopes(input.groupId));
+  }
+  /** Start owns the initial assignments. Reserve the transport once per pane without waiting for a peer's answer or draft. */
+  private async dispatchInitial(first: Execution): Promise<void> {
+    const run = this.workflow.run(first.runId)!;
+    if (run.currentCommandId !== first.commandId) return;
+    for (const { commandId } of this.workflow.executionsFor(run)) {
+      const next = this.workflow.claim(commandId);
+      if (!next) break;
+      await this.dispatch(next);
+    }
+  }
+  private async discussionBaseline(root: string, baseline: DiscussionStart['baseline'], expected?: string) {
+    const fingerprint = await this.readWorktree(root);
+    const checkout = await this.stageCheckout(root);
+    if (!fingerprint || (expected !== undefined && fingerprint !== expected) || checkout.branch !== baseline.branch || checkout.head !== baseline.head)
+      throw new AppError('DISCUSSION_CHANGED', 'Discuss requires an unchanged worktree, branch and commit. Inspect the checkout.', 409);
+    return fingerprint;
+  }
+  private answerAssignment(discussion: DiscussionRun, turn: Execution) {
+    const { commandId, runId, agentId } = turn;
+    const { text: brief, registrations } = discussion.request;
+    const identity = { commandId, runId, agentId, registrationId: registrations[agentId]!, briefHash: createHash('sha256').update(brief).digest('hex') };
+    return { identity, brief, resultPath: join(this.workflow.assignmentDirectory, `${commandId}.result.json`) };
+  }
+  private async captureAnswer(turn: Execution, input: HookEvent): Promise<AnswerCapture | null> {
+    if (input.event !== 'turn_complete' || turn.status !== 'delivered') return null;
+    const run = this.workflow.run(turn.runId);
+    if (!run?.discussion) return null;
+    const discussion = run.discussion;
+    try {
+      const { identity, resultPath } = this.answerAssignment(discussion, turn);
+      const read = () => readBounded(resultPath, 32 * 1024, message => { throw new AppError('DISCUSSION_RESULT', message, 409); }, 'Discussion answer');
+      const raw = await read();
+      await this.validateMembers([run.participants.find(p => p.id === turn.agentId)!], discussion.group.cwd!, false, 'observe');
+      await this.discussionBaseline(run.repository, discussion.request.baseline, discussion.fingerprint);
+      if (input.outcome || !raw || await read() !== raw) return { error: 'Expected a stable, independent discussion answer.' };
+      const answer = object(JSON.parse(raw));
+      if (Object.keys(answer).sort().join(',') !== 'identity,text' || !isDeepStrictEqual(answer.identity, identity) ||
+        typeof answer.text !== 'string' || !answer.text.trim() || Buffer.byteLength(answer.text) > 16 * 1024)
+        return { error: 'Discussion answer or identity does not match this assignment.' };
+      return { identity, text: answer.text };
+    } catch (error) { return { error: `Could not verify the discussion answer. ${messageOf(error)}` }; }
+  }
+  private async plannedStage(input: ImplementationStart, participants: ManagedSession[], images: boolean) {
+    const { branch, head, newBranch, taskBase } = input.branch;
+    if (participants.length !== 2 || input.policy !== 'peer' || !input.handoff || input.workerId || input.logPath || images)
+      throw new AppError('STAGE_PLAN', 'Stage requires two peers, a text-only brief and no committed relay log.', 409);
+    if (!branch || newBranch || taskBase) throw new AppError('STAGE_BRANCH', 'Confirm the existing branch and HEAD for Stage without branch setup.', 409);
+    const stage = { branch, head };
+    await this.assertStageStart({ stage }, participants[0]!.worktree!.root);
+    // Check the complete wire prompts before any member gets an implementation turn.
+    for (const member of participants) for (const kind of ['instruction', 'relay'] as const) {
+      wireText({ requestId: input.requestId, agentId: member.id, kind, text: this.workflow.stagePlanText(input.requestId, kind), confirmReady: true }, member);
+    }
+    this.assertStageEnabled();
+    return stage;
+  }
   async submitPlan(input: PlanStart): Promise<CommandRecord> { return this.authority.automated(() => this.submitPlanAdmitted(input), await this.groupScopes(input.groupId)); }
   private async submitPlanAdmitted(input: PlanStart): Promise<CommandRecord> {
     if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
@@ -1325,12 +1416,15 @@ export class ControlPlane {
     const discovery = await this.workspaces();
     const group = this.workspaceGroups(discovery).find((g) => g.id === input.groupId);
     if (!group || group.members.length < 1 || group.members.length > 2 || new Set(group.members).size !== group.members.length) throw new AppError('INVALID_GROUP', 'Select one or two distinct planners.', 409);
+    const first = input.firstPlannerId ?? group.members[0]!;
+    if (!group.members.includes(first)) throw new AppError('INVALID_GROUP', 'The first planner must belong to the selected group.', 409);
     const sessions = this.workspaceSessions(discovery);
-    const participants = group.members.map((id) => sessions.find((s) => s.id === id)) as ManagedSession[];
+    const participants = [first, ...group.members.filter(id => id !== first)].map(id => sessions.find(s => s.id === id)) as ManagedSession[];
     if (group.revision !== input.groupRevision || Object.keys(input.registrations).length !== participants.length || participants.some((p) => !p?.registrationId || input.registrations[p.id] !== p.registrationId)) throw new AppError('GROUP_CHANGED', 'The planning group or registration generation changed after confirmation.', 409);
     const cwd = await this.validateMembers(participants, group.cwd ?? undefined, true);
-    const implementationInput: ImplementationStart = { ...input.implementation, branch: input.implementation.branch ?? input.baseline, requestId: input.requestId, kind: 'work', text: input.text, autoContinue: false, turnLimit: input.turnLimit, confirmReady: true };
-    const implementation = await this.implementationGroup(implementationInput);
+    const { relay, ...settings } = input.implementation;
+    const implementationInput: ImplementationStart = { ...settings, branch: input.implementation.branch ?? input.baseline, requestId: input.requestId, kind: 'work', text: input.text, autoContinue: false, turnLimit: input.turnLimit, confirmReady: true };
+    const implementation = await this.executionGroup(implementationInput);
     if (implementation.cwd !== cwd || !sameWorktree(implementation.participants[0]!.worktree, participants[0]!.worktree)) throw new AppError('DIFFERENT_WORKTREE', 'Both phases must use the same prepared workspace.', 409);
     // Plan documents belong to AltCLI, not the project: they live beside the assignments, outside every checkout.
     const plan = newPlanning(input, group, participants, implementation.participants, cwd, await planRoot(this.config.dataDir, participants[0]!.worktree!.root));
@@ -1339,12 +1433,17 @@ export class ControlPlane {
     // Consent may be absent until the checkpoint, but any supplied choice must match this planning baseline.
     if (input.implementation.branch) {
       if (input.implementation.branch.branch !== input.baseline.branch || input.implementation.branch.head !== input.baseline.head) throw new AppError('BRANCH_CHANGED', 'Branch consent must match the planning baseline.', 409);
-      await this.prepareImplementation(implementationInput);
     }
+    if (relay === 'stage') await this.plannedStage(implementationInput, implementation.participants, !!input.attachments?.length);
+    else if (relay === 'commit' && input.implementation.branch) await this.prepareImplementation(implementationInput);
     // Shared brief images reach every planner and the approved implementation members.
     const attachments = await this.admitAttachments(input.attachments, participants[0]!.worktree!.root, [...participants, ...implementation.participants]);
     this.bindMembers([...participants, ...implementation.participants]);
-    const turn = this.workflow.start({ requestId: input.requestId, agentId: group.members[0]!, kind: 'instruction', text: input.text, autoContinue: input.autoContinue, turnLimit: input.turnLimit, pauseOnObjection: input.pauseOnObjection === true, confirmReady: true }, participants, null, undefined, plan, undefined, attachments);
+    const turn = this.workflow.start({ requestId: input.requestId, agentId: first, kind: 'instruction', text: input.text, autoContinue: input.autoContinue, turnLimit: input.turnLimit, pauseOnObjection: input.pauseOnObjection === true, confirmReady: true }, participants, null, undefined, plan, undefined, attachments);
+    if (participants.length > 1) {
+      await this.dispatchInitial(turn);
+      await this.captureCheckpoint(turn.runId);
+    }
     await this.pump(turn.runId);
     const receipt = this.store.get(turn.commandId);
     if (!receipt) throw new AppError('RUN_PAUSED', 'Planning delivery is pending or paused. Inspect the run; nothing was replayed.', 409);
@@ -1356,7 +1455,7 @@ export class ControlPlane {
     const run = this.workflow.run(input.runId); const plan = run?.planning;
     if (!run || !plan) throw new AppError('NOT_FOUND', 'Planning run not found.', 404);
     // Only an exact repeat of the decision that won is acknowledged; any other decision conflicts and leaves that record intact.
-    if (run.implementation) {
+    if (run.implementation || run.stage) {
       if (this.repeatsFrozenApproval(input, authority)) return;
       throw new AppError('PLAN_CHANGED', 'This run already entered Implementation with a different or unverifiable decision. Inspect the run.', 409);
     }
@@ -1368,6 +1467,10 @@ export class ControlPlane {
       await this.validateMembers(plan.participants, plan.cwd);
       await assertPlanBaseline(plan); await assertPlanArtifacts(plan);
       if (input.action === 'changes') { this.workflow.requestPlanChanges(input); await this.pump(run.id); return; }
+      const { relay: recorded, ...settings } = plan.request.implementation;
+      if (recorded && input.relay && recorded !== input.relay) throw new AppError('RELAY_CHANGED', 'The recorded handoff cannot be replaced at approval.', 409);
+      const relay = recorded ?? input.relay;
+      if (!relay || (authority === 'automatic' && !recorded)) throw new AppError('RELAY_REQUIRED', 'Confirm Stage or Commit before implementation.', 409);
       // A supplied branch fills consent deferred at Start; it never replaces consent recorded there.
       if (input.branch && plan.request.implementation.branch && !sameConsent(input.branch, plan.request.implementation.branch))
         throw new AppError('BRANCH_CHANGED', 'Branch consent was recorded at Start; an approval cannot replace it.', 409);
@@ -1375,18 +1478,25 @@ export class ControlPlane {
       if (!branch) throw new AppError('BRANCH_REQUIRED', 'The plan is ready. Confirm the Implementation branch separately before continuing.', 409);
       if (branch.branch !== plan.request.baseline.branch || branch.head !== plan.request.baseline.head) throw new AppError('BRANCH_CHANGED', 'The branch choice must match the unchanged planning baseline.', 409);
       const nextId = randomUUID();
-      const implInput: ImplementationStart = { ...plan.request.implementation, branch, requestId: nextId, kind: 'work', text: plan.request.text,
+      const implInput: ImplementationStart = { ...settings, branch, requestId: nextId, kind: 'work', text: plan.request.text,
         autoContinue: plan.request.implementation.policy !== 'solo' && run.autoContinue, turnLimit: run.turnLimit, confirmReady: true };
-      const { implementation } = await this.prepareImplementation(implInput);
-      turn = this.workflow.beginImplementation(input, implementation, authority);
+      if (relay === 'stage') {
+        const { participants } = await this.executionGroup(implInput);
+        const stage = await this.plannedStage(implInput, participants, !!run.attachments?.length);
+        turn = this.workflow.beginImplementation(input, { stage, commandId: nextId }, authority);
+      } else {
+        const { implementation } = await this.prepareImplementation(implInput);
+        turn = this.workflow.beginImplementation(input, implementation, authority);
+      }
     } catch (error) { if (this.repeatsFrozenApproval(input, authority)) return; throw error; }
-    await this.setupImplementation(turn.runId); await this.pump(turn.runId);
+    if (turn.implementation) await this.setupImplementation(turn.runId);
+    await this.pump(turn.runId);
   }
   /** Whether the run entered Implementation through exactly this decision, with the authority `beginImplementation` would record. */
   private repeatsFrozenApproval(input: PlanDecision, authority: 'human' | 'automatic'): boolean {
     const run = this.workflow.run(input.runId); const plan = run?.planning;
     const effective = backgroundAuthorization()?.decision === 'policy' ? 'background' : authority;
-    return !!run?.implementation && !!plan?.frozen && repeatsApproval(plan.frozen, input, plan.request.implementation.branch, effective);
+    return !!plan?.frozen && repeatsApproval(plan.frozen, input, plan.request.implementation, effective);
   }
   /** Exactly one caller can claim a planned turn; browsers never create continuation commands. */
   private async pump(runId: string): Promise<void> {
@@ -1395,27 +1505,28 @@ export class ControlPlane {
   }
   private async pumpAdmitted(runId: string): Promise<void> {
     if (this.completingHooks.has(runId)) return;
-    const run = this.workflow.run(runId); if (!run) return;
-    if (run.planning && !run.implementation && run.status === 'waiting' && !run.restoredCheckpoint && !run.planning.next && run.autoContinue && !run.planning.request.requireApproval && planAgreed(run.planning)) {
+    const run = this.workflow.run(runId); if (!run || run.discussion || (run.planning?.step === 'drafts' && run.planning.required.length > 1)) return;
+    if (run.planning && !run.implementation && !run.stage && run.status === 'waiting' && !run.restoredCheckpoint && !run.planning.next && run.autoContinue && !run.planning.request.requireApproval && planAgreed(run.planning)) {
       const plan = run.planning;
-      if (!plan.request.implementation.branch) return; // Approval waiver never supplies branch consent.
+      if (!plan.request.implementation.relay || !plan.request.implementation.branch) return;
       try { await this.decidePlan({ runId, expectedCommandId: run.currentCommandId, expectedRevision: plan.current!.revision, expectedHash: plan.current!.hash,
         expectedBriefRevision: plan.briefRevision, expectedPolicyRevision: plan.policyRevision, action: 'approve', confirmReady: true }, 'automatic'); }
-      catch (error) { if (!this.workflow.run(runId)?.implementation) this.workflow.pause(runId, `Plan-to-Implementation validation stopped: ${messageOf(error)}`); }
+      catch (error) { if (!this.workflow.run(runId)?.planning?.frozen) this.workflow.pause(runId, `Plan-to-Implementation validation stopped: ${messageOf(error)}`); }
       return;
     }
     const turn = this.workflow.claim(run.currentCommandId); if (!turn) return;
+    await this.dispatch(turn);
+    await this.captureCheckpoint(runId);
+    const next = this.workflow.run(runId);
+    if (next && (next.currentCommandId !== turn.commandId || (next.planning && next.status === 'waiting'))) await this.pump(runId);
+  }
+  private async dispatch(turn: Execution): Promise<void> {
     await this.deliver(turn);
     for (const pending of this.workflow.pendingEvents(turn.commandId)) {
       const delivered = this.workflow.execution(turn.commandId)!;
       const evidence = pending.event === 'turn_complete' && pending.backgroundState === 'unknown' ? await this.evidence(delivered, pending.reporterPid) : null;
-      const receipt = this.workflow.receive(pending, evidence, pending.event === 'turn_complete' ? await this.worktreeDigest(delivered) : null, await this.publication(delivered, pending), await this.planCapture(delivered, pending),
-        pending.event === 'turn_complete' ? await this.stageObservation(delivered) : null);
-      this.deferClaudeHook(delivered, pending, receipt);
+      await this.receiveTurn(delivered, pending, evidence, pending.event === 'turn_complete' ? await this.worktreeDigest(delivered) : null);
     }
-    await this.captureCheckpoint(runId);
-    const next = this.workflow.run(runId);
-    if (next && (next.currentCommandId !== turn.commandId || (next.planning && next.status === 'waiting'))) await this.pump(runId);
   }
   private async deliver(turn: Execution): Promise<void> {
     const run = this.workflow.run(turn.runId)!;
@@ -1425,7 +1536,29 @@ export class ControlPlane {
       // A handoff owns the recipient's unsent draft. Initial deliveries keep the consent recorded at Start.
       const input = turn.continuation ? { ...turn.input, replaceDraft: true } : turn.input;
       const record = await this.transport.submit(input, { wireText: turn.wireText, beforeSend: async () => {
-        if (!run.implementation && !run.planning && !run.standalone) await this.assertStageBinding(run);
+        if (run.discussion) {
+          const discussion = run.discussion;
+          await this.validateMembers([participant], discussion.group.cwd!, false, 'observe');
+          await this.discussionBaseline(run.repository, discussion.request.baseline, discussion.fingerprint);
+          const assignment = this.answerAssignment(discussion, turn);
+          await mkdir(this.workflow.assignmentDirectory, { recursive: true, mode: 0o700 });
+          if (this.config.mode === 'tmux') assertExternalDataDir(this.workflow.assignmentDirectory, run.repository);
+          await writeFile(join(this.workflow.assignmentDirectory, `${turn.commandId}.json`), JSON.stringify(assignment, null, 2), { flag: 'wx', mode: 0o600 });
+        } else if (run.stage || (!run.implementation && !run.planning && !run.standalone)) await this.assertStageBinding(run);
+        if (run.stage && run.planning) {
+          const plan = run.planning;
+          await this.validateMembers(run.participants, plan.cwd, false, 'observe');
+          if (turn.commandId === plan.frozen!.transitionId) {
+            this.assertStageEnabled();
+            await assertPlanBaseline(plan);
+          }
+          await assertPlanArtifacts(plan);
+          await mkdir(this.workflow.assignmentDirectory, { recursive: true, mode: 0o700 });
+          if (this.config.mode === 'tmux') assertExternalDataDir(this.workflow.assignmentDirectory, run.repository);
+          await writeFile(join(this.workflow.assignmentDirectory, `${turn.commandId}.json`), JSON.stringify({
+            commandId: turn.commandId, branch: run.stage.branch, head: run.stage.head, brief: plan.frozen!.brief, plan: plan.frozen!.plan,
+          }, null, 2), { flag: 'wx', mode: 0o600 });
+        }
         if (run.standalone) await this.validateMembers(run.participants);
         // Frozen images must be unchanged at every dispatch; missing or changed bytes refuse delivery. A refused plain Send ends its run;
         // any other run pauses with ownership retained.
@@ -1458,7 +1591,10 @@ export class ControlPlane {
         }
         if (run.planning && turn.planning) {
           const plan = run.planning;
-          await this.validateMembers(run.participants, plan.cwd, false, 'observe'); await assertPlanBaseline(plan); await assertPlanArtifacts(plan);
+          await this.validateMembers(run.participants, plan.cwd, false, 'observe'); await assertPlanBaseline(plan);
+          // The other draft may have finalized while this delivery was checking the checkout.
+          const latest = this.workflow.run(run.id)!;
+          await assertPlanArtifacts(latest.planning!, ...this.otherDraftOutputs(latest, turn));
           const assignment: PlanningAssignment = { identity: turn.planning.identity, root: run.repository, cwd: plan.cwd, branch: plan.request.baseline.branch,
             brief: plan.brief, resultPath: turn.planning.resultPath,
             ...(turn.planning.identity.action !== 'draft' ? { drafts: plan.required.map((id) => ({ agentId: id, document: plan.drafts[id]!.document! })),
@@ -1482,7 +1618,7 @@ export class ControlPlane {
         if (this.handsOff(turn)) worktree = await this.readWorktree(participant.worktree!.root).catch(() => null);
         if (run.standalone) this.assertKeyboardSettlement(run.standalone);
         if (run.implementation?.request.requestId === turn.commandId) this.assertKeyboardSettlement(run.implementation.request);
-        if ((run.implementation || run.planning || run.standalone) && this.workflow.run(run.id)?.status !== 'running') throw new AppError('RUN_PAUSED', 'Run paused before dispatch.', 409);
+        if ((run.implementation || run.planning || run.standalone || run.discussion) && this.workflow.run(run.id)?.status !== 'running') throw new AppError('RUN_PAUSED', 'Run paused before dispatch.', 409);
         this.launches.assertDispatchComponents(participant);
       } });
       this.workflow.delivered(record.id, record, baseline, worktree);
@@ -1513,13 +1649,19 @@ export class ControlPlane {
       return await readPublication(run.implementation!, turn.implementation, input.outcome);
     } catch (error) { return { error: messageOf(error) }; }
   }
+  private otherDraftOutputs(run: RelayRun, turn: Execution): string[] {
+    if (run.planning?.step !== 'drafts' || turn.planning?.identity.action !== 'draft') return [];
+    return this.workflow.executionsFor(run).filter(t => t.commandId !== turn.commandId && t.planning?.identity.action === 'draft'
+      && (t.status === 'delivered' || t.status === 'dispatching')).map(t => t.planning!.identity.outputPath);
+  }
   private async planCapture(turn: Execution, input: HookEvent): Promise<PlanCapture | null> {
     if (!turn.planning || input.event !== 'turn_complete' || !['delivered','dispatching'].includes(turn.status)) return null;
-    const plan = this.workflow.run(turn.runId)!.planning!;
+    const run = this.workflow.run(turn.runId)!;
+    const plan = run.planning!;
     try {
       await this.validateMembers(plan.participants, plan.cwd, false, 'observe');
       if (input.outcome) throw new AppError('PLAN_PROTOCOL', 'A legacy relay outcome cannot certify a Plan assignment.', 409);
-      return { captured: await capturePlanResult(plan, turn.planning) };
+      return { captured: await capturePlanResult(plan, turn.planning, this.otherDraftOutputs(run, turn)) };
     } catch (error) { return { error: messageOf(error) }; }
   }
   /** The worktree digest at completion of a handoff instruction, so the store can tell a result from a question or a no-op. Null when unreadable. */
@@ -1563,12 +1705,12 @@ export class ControlPlane {
       const session = observed;
       // Input holds can apply a saved disposition when preflight rejects, even before a checkpoint exists.
       // Revoke them and blocked handoffs; other pauses keep their reason and recovery path.
-      for (const run of this.workflow.runs().filter((r) => (r.implementation || r.planning) && (
+      for (const run of this.workflow.runs().filter((r) => (r.implementation || r.planning || r.discussion) && (
         ['running','waiting'].includes(r.status) ||
         (r.status === 'paused' && (r.blockedHandoff || (r.interaction?.active && !r.interaction.fault)))
       ))) {
         const previous = input.commandId ? this.workflow.execution(input.commandId) : undefined;
-        if (session?.worktree?.indexPath === run.lockKey && input.commandId !== run.currentCommandId && previous?.status !== 'finished') this.workflow.pause(run.id, 'Another prompt started on this checkout outside its current assignment. Reconcile all writers.');
+        if (session?.worktree?.indexPath === run.lockKey && (!input.commandId || !this.workflow.assigned(run, input.commandId)) && previous?.status !== 'finished') this.workflow.pause(run.id, 'Another prompt started on this checkout outside its current assignment. Reconcile all writers.');
       }
     }
     // A person or the CLI itself can submit a prompt outside the controller.
@@ -1582,29 +1724,44 @@ export class ControlPlane {
     const turn = input.commandId ? this.workflow.execution(input.commandId) : undefined;
     const evidence = turn && input.event === 'turn_complete' && input.backgroundState === 'unknown' ? await this.evidence(turn, input.reporterPid) : null;
     const worktree = turn && input.event === 'turn_complete' ? await this.worktreeDigest(turn) : null;
-    const receipt = this.workflow.receive(input, evidence, worktree, turn ? await this.publication(turn, input) : null, turn ? await this.planCapture(turn, input) : null,
-      turn && input.event === 'turn_complete' ? await this.stageObservation(turn) : null);
-    if (turn) this.deferClaudeHook(turn, input, receipt);
+    const receipt = turn ? await this.receiveTurn(turn, input, evidence, worktree) : this.workflow.receive(input);
     if (turn) { await this.captureCheckpoint(turn.runId); await this.pump(turn.runId); }
     // A held run's checkpoint needs settled activity from every checkout agent; later evidence from any of them may complete it.
     for (const held of this.ownedRuns()) if (held.id !== turn?.runId && held.interaction?.active && !held.interaction.fault && held.interaction.disposition) await this.captureCheckpoint(held.id);
     return receipt;
   }
+  private async receiveTurn(turn: Execution, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null): Promise<HookReceipt> {
+    const receive = async () => {
+      const receipt = this.workflow.receive(input, evidence, worktree, await this.publication(turn, input), await this.planCapture(turn, input),
+        input.event === 'turn_complete' ? await this.stageObservation(turn) : null, await this.captureAnswer(turn, input));
+      this.deferClaudeHook(turn, input, receipt);
+      return receipt;
+    };
+    if (input.event !== 'turn_complete' || turn.planning?.identity.action !== 'draft') return receive();
+    // Serialize only the final captures. The last one must recheck every finalized peer, even for simultaneous hooks.
+    const previous = this.draftCompletions.get(turn.runId);
+    const pending = previous ? previous.then(receive, receive) : receive();
+    this.draftCompletions.set(turn.runId, pending);
+    try { return await pending; }
+    finally { if (this.draftCompletions.get(turn.runId) === pending) this.draftCompletions.delete(turn.runId); }
+  }
   private deferClaudeHook(turn: Execution, input: HookEvent, receipt: HookReceipt): void {
     if (input.source !== 'claude' || input.event !== 'turn_complete' || !input.reporterPid || !receipt.accepted || receipt.completion !== 'finished' ||
       this.workflow.execution(turn.commandId)?.status !== 'finished') return;
-    const pending = this.completingHooks.get(turn.runId);
-    if (pending) { if (pending.commandId === turn.commandId) pending.reporters.add(input.reporterPid); return; }
+    const pending = this.completingHooks.get(turn.runId) ?? new Map<string, Set<string>>();
+    const reporters = pending.get(turn.commandId);
+    if (reporters) { reporters.add(input.reporterPid); return; }
     // A late duplicate must not create a new wait or pump a later assignment.
     if (turn.status === 'finished') return;
     const run = this.workflow.run(turn.runId)!;
-    if (!['running', 'waiting', 'paused'].includes(run.status)) return;
+    if (run.discussion || !['running', 'waiting', 'paused'].includes(run.status)) return;
     const member = run.participants.find(s => s.id === turn.agentId)!;
-    const barrier = { commandId: turn.commandId, reporters: new Set([input.reporterPid]) };
-    this.completingHooks.set(run.id, barrier);
-    void this.waitForClaudeHooks(run.id, member, barrier);
+    const barrier = new Set([input.reporterPid]);
+    pending.set(turn.commandId, barrier);
+    this.completingHooks.set(run.id, pending);
+    void this.waitForClaudeHooks(run.id, member, turn.commandId, barrier);
   }
-  private async waitForClaudeHooks(runId: string, member: ManagedSession, barrier: { commandId: string; reporters: Set<string> }): Promise<void> {
+  private async waitForClaudeHooks(runId: string, member: ManagedSession, commandId: string, barrier: Set<string>): Promise<void> {
     try {
       const deadline = Date.now() + 5000;
       for (;;) {
@@ -1618,18 +1775,25 @@ export class ControlPlane {
         // Observing exit cannot type into the pane; copy mode or synchronized input must not turn a scrolled pane into a pause.
         assertIdentity(member, { ...pane, inMode: false, synchronized: false });
         if (!member.cliPid || await this.adapter.foreground(member) !== member.cliPid) throw new Error('The reporting CLI changed.');
-        const reporters = [...barrier.reporters];
+        const reporters = [...barrier];
         const live = await this.adapter.processes(member);
         // A duplicate reported during inspection needs a new snapshot that can include its process.
-        if (reporters.length === barrier.reporters.size && !reporters.some(pid => live.some(p => p.pid === pid))) break;
+        if (reporters.length === barrier.size && !reporters.some(pid => live.some(p => p.pid === pid))) break;
         if (Date.now() >= deadline) throw new Error('The reporting Stop hook did not exit.');
       }
+      const pending = this.completingHooks.get(runId)!;
+      pending.delete(commandId);
+      if (pending.size) return;
       this.completingHooks.delete(runId);
       await this.captureCheckpoint(runId); await this.pump(runId);
     } catch (error) {
       if (this.store.db.open) this.workflow.pause(runId, `Claude hook exit could not be verified. ${messageOf(error)} Inspect the worker and take over; no command was replayed.`);
     } finally {
-      if (this.completingHooks.get(runId) === barrier) this.completingHooks.delete(runId);
+      const pending = this.completingHooks.get(runId);
+      if (pending?.get(commandId) === barrier) {
+        pending.delete(commandId);
+        if (!pending.size) this.completingHooks.delete(runId);
+      }
     }
   }
   async submitInteraction(value: InteractionInput): Promise<InteractionRecord> { return this.authority.automated(() => this.submitInteractionAdmitted(value), this.runScopes(value.runId)); }

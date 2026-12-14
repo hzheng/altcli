@@ -1,7 +1,7 @@
 # ADR-0020: Native terminal transport and shared keyboard authority
 
-> **December 13, 2026 · Accepted design (D58).** [One worktree Control pane](ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree)
-> will replace the per-pane composers and separate Plan controls below. Watching
+> **December 13, 2026 · D58 implemented locally.** [One worktree Control pane](ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree)
+> replaces the per-pane composers and separate Plan controls. Watching
 > another terminal, including automatic Focus changes, keeps the same task draft,
 > recipients and first actor. Native keyboards remain bound to their own panes.
 > Keep the existing manual-input barriers and prompt replacement confirmations.
@@ -67,19 +67,17 @@ sequence. Viewing a queued handoff never resumes it.
 The browser records its fixed acknowledgement wording as that note when the user takes control;
 neither a checkbox nor a typed note is required (September 27 update below).
 
-The selected agent (the terminal shown and the control recipient, chosen together),
-keyboard focus and writer are independent.
+The terminal shown, Control recipients, keyboard focus and writer are independent.
 Copy mode and synchronized input block automated dispatch without removing a live,
 verified CLI from its workspace group or unmounting its terminal. Keep the reason
 visible so the owner can use the native keyboard to leave copy mode. Process,
 instance and directory checks still apply; observation is not readiness.
-Each Implementation pane has Terminal and Control tabs in its toolbar and retains
-its own draft and terminal connection. Parallel shows the panes together and holds
-selection. Focus shows one and follows the next working agent. A successful send
-returns only the recipient’s pane to Terminal.
-Parallel and Focus are available beside the phase switch. Select the active recipient
-from the pane heading or composer in Parallel and from the pane heading’s agent
-picker in Focus. Selection revokes readiness and sends nothing. Plan setup addresses the whole group.
+Each terminal keeps its own connection when Agents collapses. Side by side
+and Stacked show the panes together.
+Focus shows one and follows the next working agent. Changing views keeps
+the worktree’s draft and recipients. The browser remembers pane order per
+worktree. The first pane sets the default first peer for new requests.
+An explicit first-agent choice or fixed worker assignment takes precedence.
 
 ## October 2 amendment: confirmed replacement of unsent prompt text
 
@@ -322,6 +320,9 @@ hidden on Projects, Settings and Helper. Opening is remembered per worktree; tak
 checkout and a changed worktree revokes the confirmation. Recovery remains reachable when that
 worktree has no agents. This changes presentation, not ownership: runs and delivery holds remain
 scoped to their exact checkout, while unresolved server-wide manual input is still identified.
+
+December 13 update. The Control bar now hosts **Access**. The worktree toolbar
+keeps recovery reachable when Control is absent or an urgent decision is offscreen.
 
 ## Proposed image completion work
 

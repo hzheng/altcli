@@ -79,7 +79,7 @@ function SecondaryTerminalTools({ children }: { children: ReactNode }) {
 export function NativeTerminal({ ref, token, target, clientInstanceId, label, fallback, capturedAt, held, holder, cliChanged = false, refresh, viewEpoch = 0, inputEnabled = true, autoInput = false, workspace, imagesSupported = false, pane }: {
   ref?: Ref<NativeTerminalHandle>;
   token: string; target: TerminalTarget; clientInstanceId: string; label: string; fallback: ReactNode;
-  pane?: { heading: ReactNode; tabs: ReactNode; terminalPanelId?: string; control: boolean; attention: boolean; onWarning: (trigger: HTMLElement, keyboard: boolean) => void; tools: ReactNode; feedback: ReactNode; id: string };
+  pane?: { heading: ReactNode; attention: boolean; onWarning: (trigger: HTMLElement, keyboard: boolean) => void; tools: ReactNode; feedback: ReactNode; id: string };
   /** Canonical worktree root of this pane's workspace; images uploaded here belong to it. */
   workspace?: string;
   /** Image insertion is verified for this registered CLI (Claude Code or Codex). */
@@ -146,13 +146,11 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   useEffect(() => { if(!expanded)clearTransient();else clearModifiers(); refit.current?.(); }, [expanded]);
   const targetKey = JSON.stringify(target);
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
-  /** Ctrl+Shift+Escape leaves terminal focus without sending anything: to the visible Terminal/Control switch, else the Control access
-   * entry. It never releases keyboard authority or dispatches. */
+  /** Ctrl+Shift+Escape moves focus to Control access without releasing keyboard authority or dispatching. */
   function focusControl() {
     clearModifiers();
     const visible = (el: HTMLElement | null | undefined) => el && el.getClientRects().length ? el : null;
-    const destination = visible(body.current?.closest('article')?.querySelector<HTMLElement>('.pane-tabs [aria-selected=true]'))
-      ?? visible(document.querySelector<HTMLElement>('[aria-controls="control-access"]'))
+    const destination = visible(document.getElementById('control-access-entry'))
       ?? mount.current?.closest('section')?.querySelector<HTMLButtonElement>('button');
     destination?.focus();
   }
@@ -441,9 +439,8 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
     <IconButton icon="♿" label="Screen reader mode" help="Expose terminal output to assistive technology. Turn it off if a software keyboard cannot type; Captured text is the alternative." aria-pressed={screenReader} onClick={()=>{setScreenReader(!screenReader);if(terminal.current)terminal.current.options.screenReaderMode=!screenReader;}} />
       <HelpTip label="Terminal tools help" help={autoInput ? 'Typing starts when Helper connects. Keys and paste go to Helper independently of workspace terminals. Reconnect restores input without replaying it.' : <>{TOOL_HELP.map(([icon, name, text]) => <span key={name} className="legend-line">{icon} <strong>{name}</strong>: {text}</span>)}</>} />
   </>;
-  return <section className={`native-terminal${expanded?' expanded':''}`} data-expanded={expanded} aria-label={pane?.control ? undefined : `${label} terminal`} onBlurCapture={e => {
-    // The view tabs live inside this toolbar, but leaving for them still drops unsent input.
-    if (!e.currentTarget.contains(e.relatedTarget) || e.currentTarget.querySelector('.pane-tabs')?.contains(e.relatedTarget)) clearTransient();
+  return <section className={`native-terminal${expanded?' expanded':''}`} data-expanded={expanded} aria-label={`${label} terminal`} onBlurCapture={e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) clearTransient();
   }}
     onPasteCapture={event=>{
       if(!mount.current?.contains(event.target as Node))return;
@@ -454,8 +451,8 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       if(!allowPaste(text)){event.preventDefault();event.stopPropagation();}else clearModifiers();
     }}>
     {/* The toggle icon shows the next action. The pressed state reports whether typing is enabled. */}
-    <div className={pane ? "terminal-tools pane-header" : "terminal-tools"}>{pane?.heading}{pane?.tabs}
-      {!pane?.control && <div className="terminal-tool-buttons"><div className="primary-tools">
+    <div className={pane ? "terminal-tools pane-header" : "terminal-tools"}>{pane?.heading}
+      <div className="terminal-tool-buttons"><div className="primary-tools">
       {paneWarning ? !pane.attention && <IconButton icon={BADGES[badge][0]} label={badge}
         help={`${BADGES[badge][1]} Open details.`} onClick={e => pane.onWarning(e.currentTarget, keyboardWarning)} />
         : !autoInput && (!inputEnabled || (badge !== 'Typing enabled' && badge !== 'Observing')) && <StatusIcon icon={BADGES[badge][0]} label={badge} help={BADGES[badge][1]} />}
@@ -476,10 +473,9 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       <IconButton icon={expanded ? '⤡' : '⤢'} label={expanded ? 'Collapse terminal' : 'Expand terminal'} help="Enlarge within the page. It does not reconnect or change the terminal mode." aria-expanded={expanded} onClick={()=>setExpanded(!expanded)} />
       </div>
       {pane ? <SecondaryTerminalTools>{secondaryTools}</SecondaryTerminalTools> : secondaryTools}
-      </div>}
+      </div>
     </div>
-    <div ref={body} role={pane?.terminalPanelId ? 'tabpanel' : undefined} id={pane?.terminalPanelId}
-      aria-labelledby={pane?.terminalPanelId && `${pane.terminalPanelId}-tab`} hidden={pane?.control}>
+    <div ref={body}>
     {pane?.feedback}
     {screenReader && <p className="fine">If your keyboard cannot enter text in this mode, turn it off. Captured text is also available for reading.</p>}
     <AttachmentTray label={`Images for ${label}`} tray={images} onMessage={setNotice} insert={{ onInsert: insertImage, blocked: insertBlocked }} />

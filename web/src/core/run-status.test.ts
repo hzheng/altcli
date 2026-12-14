@@ -18,7 +18,8 @@ test("a paused run names a queued handoff, a checkpoint to inspect, or takeover"
   expect(runStatus(run({ status: "paused", implementation: { next: { agentId: "codex", action: "review" }, latestPublication: { entry: { commandId: "older" } } } }), []).step).toBe("take_control");
   expect(runStatus(run({ status: "paused", blockedHandoff: { revision: 1 } }), [])).toEqual({ phrase: "Controller paused · inspect the checkpoint", step: "inspect_checkpoint" });
   expect(runStatus(run({ status: "paused" }), [checkpoint]).step).toBe("inspect_checkpoint");
-  expect(runStatus(run({ status: "paused" }), [{ ...checkpoint, commandId: "older" }]).step).toBe("take_control");
+  expect(runStatus(run({ status: "paused" }), [{ ...checkpoint, commandId: "older" }]))
+    .toEqual({ phrase: "Controller paused", step: "take_control" });
 });
 test("a waiting Plan asks for a decision; other waiting runs offer Next turn only with a continuation", () => {
   expect(runStatus(run({ status: "waiting", planning: plan() }), [])).toEqual({ phrase: "Plan agreed · v3 — waiting for your decision", step: "review_plan" });

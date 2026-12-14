@@ -531,6 +531,26 @@ test('the automatic turn limit is chosen at start, frozen into the run, and enfo
   stopped(command.requestId);
   assert.equal(plane.workflow.run((await plane.submit(start())).id)!.turnLimit, 20);
 });
+test('Stage carries the complete request across objection correction and review, charging only actual turns', async () => {
+  const text = 'Fix the import.\nAlso reject duplicate names.';
+  const command = start({ kind: 'instruction', text, handoff: true, autoContinue: true });
+  await plane.submit(command);
+  worktree = async () => 'partial';
+  await complete(command.requestId, { outcome: undefined });
+  const review = plane.workflow.run(command.requestId)!.currentCommandId;
+  assert.ok(sent[1]!.text.startsWith('relay: ')); assert.ok(sent[1]!.text.includes(text));
+  await complete(review, { outcome: 'strong_objection', reason: 'Duplicate names still pass.' });
+  const correction = plane.workflow.run(command.requestId)!.currentCommandId;
+  assert.match(sent[2]!.text, /^Address objection:/);
+  worktree = async () => 'fixed';
+  await complete(correction, { outcome: undefined });
+  assert.ok(sent[3]!.text.includes(text)); assert.equal(plane.workflow.run(command.requestId)!.automaticTurns, 3);
+});
+test('Stage refuses an oversized reviewer prompt even when the worker prompt fits', async () => {
+  const command = start({ kind: 'instruction', text: 'é'.repeat(950), handoff: true });
+  await assert.rejects(plane.submit(command), /2,000/);
+  assert.equal(sent.length, 0); assert.equal(plane.workflow.run(command.requestId), undefined);
+});
 test('a multi-line instruction correlates with the flattened echo the hooks produce', async () => {
   const command = start({ kind: 'instruction', text: 'check these:\n- one\n- two', handoff: true, pairId: pair().id }); await plane.submit(command);
   const wire = plane.workflow.execution(command.requestId)!.wireText;

@@ -1,8 +1,9 @@
 # AltCLI architecture decisions
 
 **December 13, 2026.** [Shared Control and discussion](#shared-control-and-discussion)
-records the next collaboration design and proposed implementation checks (D58–D60).
-The console still has per-agent Implementation controls and a separate Plan composer.
+records D58–D60. The local console shares one request across the checked agents.
+With two participants, Discuss starts both answers together and Plan starts
+both initial drafts together. Later Plan turns and implementation run one at a time.
 
 The December amendments extend Stage relay to task branches and define startup recovery
 for managed conversations. Schema 25 records the agent and its provider history. Schema
@@ -21,8 +22,8 @@ Git common-directory identity, complete worktree inventory and explicit task-wor
 creation. SQLite v8 retains uncertain creation/removal operations while preserving the v5 mapping of
 historical pairs into groups and guards against an implementation-only scheduler
 opening phase-aware runs. ADR-0011 remains the lifecycle/ownership
-boundary and the legacy staging contract. The local sequential Plan path now
-implements captured plan documents, exact-version endorsements and the approval
+boundary and the legacy staging contract. The local Plan path now supports two concurrent initial
+drafts, captured plan documents, exact-version endorsements and the approval
 gate of ADR-0016, using ADR-0017's ownership and transition invariants. Larger
 rosters, native plan-mode integrations and remote paths remain future direction;
 installed-host acceptance remains outstanding.
@@ -87,23 +88,17 @@ ADR-0001 through ADR-0011 remain historical/current-runtime records without bein
 
 ### Shared Control and discussion
 
-**Accepted design, December 13, 2026. Implementation pending.** One worktree
-composer offers **Discuss**, **Plan → Implement** and **Implement**. The
-[workflow comparison](docs/WORKFLOWS.md#shared-control-for-the-next-console)
-shows which controls apply. Plan and Implementation keep their permission
-boundaries. Discuss ends with separate answers. All three share the request
-with the selected agents on their respective first turns.
+**Implemented locally, December 13, 2026.** Each worktree has one [Control pane](docs/WORKFLOWS.md#shared-control).
+Terminal focus controls observation. The request, participants and roles determine the work.
 
-#### Recommended implementation order
-
-Keep the existing workspace admission and concurrency requirements at each step.
-
-| Increment | What to verify before enabling it |
+| Decision | Local behavior |
 | --- | --- |
-| 1. Share the task brief across handoffs ([ADR-0014](docs/adr/ADR-0014-commit-relay-and-deprecation.md#shared-intent-on-implementation-turns)) | Check that Stage and Commit reviewers get the original request with the right change. No change means no review. Exercise objections, long briefs and attachments, preserving the staging rules. |
-| 2. Consolidate Control ([ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree), [ADR-0020](docs/adr/ADR-0020-native-terminals.md)) | Test desktop and phone with solo, peers and fixed roles. Switching terminal focus preserves the draft and recipients. Readiness, direct Send, snapshots and existing-change reviews retain their scope. |
-| 3. Allow Stage after planning ([ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope)) | Exercise both handoffs with manual and preauthorized transitions. Missing choices, changed HEAD, unsupported inputs and conflicting approvals must never cause a fallback or duplicate start. |
-| 4. Add Discuss and answer selection ([ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers)) | Verify independent answers, no project edits and no automatic follow-up. Select one of two answers and inspect the next prompt. Test overlapping, missing and duplicate completions, restart and unknown activity before enabling concurrency. |
+| [D58 · Shared request](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree) | Each participant gets the original request on their first assigned turn. [Stage and Commit reviewers](docs/adr/ADR-0014-commit-relay-and-deprecation.md#shared-intent-on-implementation-turns) receive it alongside the incoming change. |
+| [D59 · Discuss](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers) | One or two agents answer independently. With two, neither waits for the other’s answer. The controller waits for all dispatched turns and pauses on failure or uncertainty. Only the owner can start a follow-up. |
+| [D28 · Initial drafts](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) | Two planners draft concurrently even under manual continuation. One planner combines both verified drafts. Reviews and revisions then alternate. Solo planning produces one recommendation. |
+| [D60 · Plan & Implement](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) | Entry into implementation requires the authorized plan, an explicit eligible Stage or Commit choice and branch consent. Only one agent acts at a time. |
+
+See the [collaboration checks](docs/TESTING.md#shared-control-and-collaboration) for release validation.
 
 ## Registered repositories and task workspaces
 
@@ -188,7 +183,7 @@ Use these labels when implementing:
 | D25 | Share the controller, identity, versioning, budgets, and recovery machinery; use phase-specific permissions, result validation, and storage. | Agreed direction |
 | D26 | Concurrent planning is a narrow disjoint-file exception, not permission for simultaneous edits to the unified plan, shared index, a tracked log, or project content. | Implementation consequence |
 | D27 | Build commit relay before Plan based on the comparison in [Product purpose, retained architecture, and comparison with the reference implementation](docs/SOURCES.md#product-purpose-retained-architecture-and-comparison-with-the-reference-implementation), whose shipped-code descriptions are verified at the pinned baseline `46f228b`. | Recommendation retained from the supplied revision; baseline pinned by review |
-| D28 | Deliver N-capable planning with concurrency=1 first; add bounded parallel execution after assignment, validation, barrier, and recovery logic are ready. Concurrency changes more than dispatch. | Recommendation retained and made concurrency-correct |
+| D28 | Start up to two independent drafts together under one checkout owner. Recheck finalized drafts before synthesis and keep later turns sequential. | December 13, 2026 · Larger rosters remain deferred |
 | D29 | Planning membership is an explicit roster of registered instances, not two hard-coded CLI kinds. Gemini is a normal participant, not a supervisor. | New user requirement and implementation consequence |
 | D30 | Freeze phase membership separately, while the current UI uses the same sole workspace group for both phases. A separate implementation subset is retained for later larger planning rosters; N-agent planning does not imply N-agent code editing. | Refined by the one-group workspace decision |
 | D31 | Store phase, planning epoch, required roster revision, assignment identities, and version-specific endorsements durably. No silent member removal to obtain agreement. | Proposed working specification |
@@ -218,6 +213,6 @@ Use these labels when implementing:
 | D55 | Manual input is scoped to the target agent's worktree (its Git index identity). Workspace writers attach read-only and write each frame to the exact pane, so tmux bindings reach the CLI and a moved client closes. Periods, checkpoints, holds, gates, settlement evidence and reconciliation apply per scope; runs elsewhere keep relaying. Targets without a verified worktree and pre-change periods keep server-wide scope. Cross-worktree effects through paths, shared Git state or ports are an accepted risk. | October 1, 2026 owner decision after a `main` keyboard period held a `feature/ui` handoff; [ADR-0020 amendment](docs/adr/ADR-0020-native-terminals.md#october-1-amendment-worktree-scoped-manual-input). Implemented locally; installed-host acceptance open |
 | D56 | The Background assistant starts with diagnosis and notification, as two layers that fail independently. **Attention:** always on and model-free; one durable item per issue key from recorded state (blocked runs, Plan checkpoints that need the human, uncertain launches or Helper starts); transaction-bound source versions; revise in place, resolve, and open a new item on recurrence; typed pause causes, never reason-text classification; delivered in-app. **Diagnosis:** explicit enablement; bounded read-only jobs in one recorded tmux instance on Helper's endpoint resolver; host-validated answers bound by compare-and-set to item revision and source version. A central Agents tab holds workspace agents, Helper and the Background assistant, each with its own profile purpose. Delegated effects stay A4. | October 2, 2026 endorsed two-planner Plan (run `aec693b1`, plan revision 3; automatic transition); [ADR-0022 amendment](docs/adr/ADR-0022-app-wide-ai-instances.md#october-2-amendment-attention-first-background-assistant). Attention, the Agents tab, profiles, read contracts and the assessment validator implemented locally (schema 22); Background runtime implemented locally (schema 23); Claude Code 2.1.288 synthetic-evidence probe passed; device acceptance remains open |
 | D57 | Background may request app operations and host commands, including file edits. Each effect needs exact interactive confirmation or a saved owner permission. App, command and readiness/risk permissions are separate and default to asking; the model cannot enable them. Every request, authority decision and outcome is stored in SQLite and shown in Agents → Background assistant → Log. Preserve native evidence, app operation gates, durable uncertainty and human versus delegated provenance. Host commands are disclosed full same-user access, not sandboxed. | October 2, 2026 explicit owner clarification; [ADR-0023 action amendment](docs/adr/ADR-0023-app-tools-and-delegated-authority.md#october-2-amendment-confirmed-background-actions). Implemented locally in schema 24; synthetic real-Claude action probe passed; physical-device acceptance remains open |
-| D58 | One Control pane per worktree. Selected agents receive the same brief on their first turn, alongside any incoming change. Terminal focus never selects the recipients. | December 13, 2026 · Accepted design, pending. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree), ADR-0014 and ADR-0020 |
-| D59 | Discuss collects independent answers, concurrently when supported. The user selects answers to include and reviews the next prompt before explicitly starting another request. | December 13, 2026 · Accepted design, pending. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) and ADR-0017 |
-| D60 | Plan → Implement requires an explicit eligible handoff before coding. Stage remains peer-only. Commit keeps task-branch and role requirements. Approval, branch consent and automatic collaboration remain separate. | December 13, 2026 · Accepted design, pending. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) and ADR-0014 |
+| D58 | One Control pane per worktree. Selected agents receive the same brief on their first turn, alongside any incoming change. Terminal focus never selects the recipients. | December 13, 2026 · Implemented locally. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree), ADR-0014 and ADR-0020 |
+| D59 | Discuss collects one independent answer per selected agent. Two agents start together. The user selects answers to include and reviews the next prompt before explicitly starting another request. | December 13, 2026 · Implemented locally. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) and ADR-0017 |
+| D60 | Plan & Implement requires an explicit eligible handoff before coding. Stage remains peer-only. Commit keeps task-branch and role requirements. Approval, branch consent and automatic collaboration remain separate. | December 13, 2026 · Implemented locally. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) and ADR-0014 |

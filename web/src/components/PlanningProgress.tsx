@@ -1,15 +1,15 @@
 'use client';
 import { CommandButton } from './CommandActivity';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { RelayRun } from '../contracts/workflow';
 import type { WorkspaceGit } from '../contracts/implementation';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
 
-export function PlanningProgress({ token, run, disabled, refresh, onMessage, onStop, git, viewEpoch = 0 }: {
+export function PlanningProgress({ token, run, disabled, refresh, onMessage, onStop, git, stageEnabled, viewEpoch = 0 }: {
   token: string; run: RelayRun; disabled: boolean; refresh: () => Promise<void>; onMessage: (text: string) => void; onStop: () => Promise<void> | void;
   /** The workspace's current Git reading, used only while it still matches the planning baseline. */
-  git?: WorkspaceGit;
+  git?: WorkspaceGit; stageEnabled?: boolean;
   /** Increases whenever the view changes; a confirmation given in an earlier view never counts again. */
   viewEpoch?: number;
 }) {
@@ -24,21 +24,28 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
   const needsBaseline = branchChoice === 'stay' && !!live && !integration && live.taskBase !== live.head;
   const taskBase = baseline ?? live?.taskBase ?? '';
   const agreed = !!current && current.briefRevision === plan.briefRevision && !Object.keys(plan.objections).length && plan.required.every((id) => plan.endorsements[id] === current.revision);
-  const settled = run.status === 'waiting' && !run.implementation && !!current;
-  const key = JSON.stringify([viewEpoch, run.currentCommandId, run.status, current?.hash, current?.revision, plan.briefRevision, plan.policyRevision, changes, planner, override, branchChoice, branchName, taskBase]);
+  const settled = run.status === 'waiting' && !plan.frozen && !!current;
+  const settings = plan.request.implementation;
+  const [selection, setSelection] = useState<'stage' | 'commit' | ''>('');
+  const relay = plan.frozen?.implementation.relay ?? settings.relay ?? selection;
+  const stage = relay === 'stage';
+  const canStage = !!(stageEnabled && live?.stageRelay?.eligible && live.branch && settings.policy === 'peer' && settings.handoff &&
+    plan.implementationParticipants.length === 2 && !run.attachments?.length && !settings.logPath && !settings.branch?.newBranch && !settings.branch?.taskBase);
+  const key = JSON.stringify([viewEpoch, relay, canStage, live?.head, live?.clean, run.currentCommandId, run.status, current?.hash, current?.revision, plan.briefRevision, plan.policyRevision, changes, planner, override, branchChoice, branchName, taskBase]);
   const ready = confirmed === key;
-  const needsBranch = !plan.request.implementation.branch;
-  const branchValid = !needsBranch || (branchChoice === 'stay' && !!plan.request.baseline.branch && !integration && (!needsBaseline || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(taskBase.trim()))) || (branchChoice === 'new' && !!branchName.trim());
+  useEffect(() => { if (confirmed && !ready) setConfirmed(''); }, [confirmed, ready]);
+  const needsBranch = !settings.branch;
+  const branchValid = live?.clean && (stage ? canStage : relay === 'commit' && (!needsBranch || (branchChoice === 'stay' && !!plan.request.baseline.branch && !integration && (!needsBaseline || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(taskBase.trim()))) || (branchChoice === 'new' && !!branchName.trim())));
   const label = (id: string) => plan.participants.find((p) => p.id === id)?.label ?? id;
   async function decide(action: 'approve' | 'changes') {
-    if (!settled || disabled || busy || !ready || !current) return;
+    if (!settled || disabled || busy || !ready || !current || (action === 'approve' && !branchValid)) return;
     setBusy(true); setConfirmed(''); setRefusal('');
     try {
       await api(token, 'planning/decision', { body: { runId: run.id, expectedCommandId: run.currentCommandId, expectedRevision: current.revision, expectedHash: current.hash,
         expectedBriefRevision: plan.briefRevision, expectedPolicyRevision: plan.policyRevision, action, confirmReady: true,
-        ...(action === 'changes' ? { text: changes.trim(), agentId: planner } : { ...(!agreed ? { overrideReason: override.trim() } : {}),
-          ...(needsBranch ? { branch: { ...plan.request.baseline, ...(branchChoice === 'new' ? { newBranch: branchName.trim() } : needsBaseline ? { taskBase: taskBase.trim() } : {}) } } : {}) }) } });
-      onMessage(action === 'changes' ? 'Requested changes are a new shared brief revision. Earlier endorsements no longer authorize Implementation.' : 'The exact plan was authorized. Inspect the server-owned Implementation status.');
+        ...(action === 'changes' ? { text: changes.trim(), agentId: planner } : { relay, ...(!agreed ? { overrideReason: override.trim() } : {}),
+          ...(needsBranch ? { branch: stage ? plan.request.baseline : { ...plan.request.baseline, ...(branchChoice === 'new' ? { newBranch: branchName.trim() } : needsBaseline ? { taskBase: taskBase.trim() } : {}) } } : {}) }) } });
+      onMessage(action === 'changes' ? 'Requested changes create a new task brief revision. Earlier endorsements no longer authorize Implementation.' : 'The exact plan was authorized. Inspect the server-owned Implementation status.');
       setChanges('');
     } catch (error) {
       // Shown here as well: a refused approval names the decision that won, which this view then displays after the refresh.
@@ -53,19 +60,27 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
   const authority = frozen ? frozen.authority === 'human' ? 'human approval' : frozen.authority === 'background' ? 'Background under your saved permission' : 'the prior automatic policy' : '';
   const brief = frozen ? { text: frozen.brief, revision: frozen.briefRevision } : { text: plan.brief, revision: plan.briefRevision };
   return <section className="planning-progress" aria-label="Plan progress">
-    <div className="section-heading"><h3 title={`Brief v${plan.briefRevision} · roster v${plan.group.revision} · epoch ${plan.epoch}`}>{run.implementation ? 'Frozen Plan → Implementation' : `Plan · ${plan.step}`}</h3><span className="badge">{plan.required.length === 1 ? 'SOLO PLAN' : `${Object.values(plan.drafts).filter((d) => d.status === 'finalized').length}/${plan.required.length} DRAFTS`}</span></div>
+    <div className="section-heading"><h3 title={`Brief v${plan.briefRevision} · roster v${plan.group.revision} · epoch ${plan.epoch}`}>{frozen ? 'Frozen plan for implementation' : `Plan · ${plan.step}`}</h3><span className="badge">{plan.required.length === 1 ? 'SOLO PLAN' : `${Object.values(plan.drafts).filter((d) => d.status === 'finalized').length}/${plan.required.length} DRAFTS`}</span></div>
     <p className="fine">{plan.request.requireApproval ? 'Human approval required.' : 'Approval checkpoint waived by Start authorization.'} {plan.required.length === 1 && 'Solo readiness is not independent consensus.'}</p>
     <ul className="planner-chips" aria-label="Planners">{plan.required.map((id) => <li key={id}>{label(id)} · {plan.drafts[id]!.status} · {current && plan.endorsements[id] === current.revision ? `endorses v${current.revision}` : 'no current endorsement'}{plan.drafts[id]!.briefRevision !== plan.briefRevision ? ' · initial draft belongs to an earlier brief' : ''}
       {plan.objections[id] && <p className="notice">{plan.objections[id]}</p>}</li>)}</ul>
     {/* The scope agents receive: the shared brief with every requested change, frozen at approval. */}
-    <h4>Shared brief · v{brief.revision}{frozen ? ' (frozen)' : ''}</h4><pre className="plan-document plan-brief" aria-label="Shared brief">{brief.text}</pre>
+    <h4>Task brief · v{brief.revision}{frozen ? ' (frozen)' : ''}</h4><pre className="plan-document plan-brief" aria-label="Task brief">{brief.text}</pre>
     {current && <><h3>{agreed ? plan.required.length === 1 ? 'Plan ready (solo)' : 'Plan agreed' : 'Plan under review'} · v{current.revision}</h3>
       <p className="mono fine">SHA-256 {current.hash}</p><pre className="plan-document" aria-label="Captured shared plan">{current.text}</pre></>}
-    <p>Implementation: {plan.implementationParticipants.map((p) => p.label).join(' ⇄ ')} · {plan.request.implementation.policy} · {chosen ? consentText(chosen) : plan.request.implementation.branch ? consentText(plan.request.implementation.branch) : 'branch consent still required'}</p>
+    <p>Implementation: {plan.implementationParticipants.map((p) => p.label).join(' ⇄ ')} · {settings.policy} · {label(settings.agentId)} first · {relay || 'handoff required'} · {chosen ? consentText(chosen) : plan.request.implementation.branch ? consentText(plan.request.implementation.branch) : 'branch consent still required'}</p>
     {frozen && <p className="notice">Frozen v{frozen.plan.revision} · authorized by {authority} at {new Date(frozen.authorizedAt).toLocaleString()}.{chosen && <> Branch: {consentText(chosen)}{setup && setup !== 'ready' ? ` · authorized; setup ${setup}` : ''}.</>}{frozen.overrideReason && ` Explicit override: ${frozen.overrideReason}`}</p>}
     {frozen && refusal && <p className="notice error" role="alert">{refusal}</p>}
     {settled && <div className="decision" role="group" aria-label="Plan decision">
-      {needsBranch && <div className="register-grid"><label>Implementation branch consent<select aria-label="Implementation branch consent" value={branchChoice} disabled={disabled || busy} onChange={(e) => setBranchChoice(e.target.value)}>
+      {!settings.relay && <label>Implementation handoff<select value={selection} disabled={disabled || busy}
+        onChange={e => { setConfirmed(''); setSelection(e.target.value as typeof selection); }}>
+        <option value="">Choose a handoff…</option>
+        {canStage && <option value="stage">Stage relay</option>}
+        <option value="commit">Commit</option></select></label>}
+      {stage && <p className={canStage ? 'fine' : 'notice'}>{canStage
+        ? `Stage on ${live!.branch} @ ${live!.head.slice(0, 7)}. Accepted work is staged for you to commit.`
+        : 'Stage relay is no longer available for the confirmed group, checkout or inputs. No handoff will start.'}</p>}
+      {needsBranch && relay === 'commit' && <div className="register-grid"><label>Implementation branch consent<select aria-label="Implementation branch consent" value={branchChoice} disabled={disabled || busy} onChange={(e) => setBranchChoice(e.target.value)}>
         <option value="">Choose…</option>{plan.request.baseline.branch && !integration && <option value="stay">Continue on {plan.request.baseline.branch}</option>}<option value="new">Create a new branch after approval</option></select>
         {integration && <small>{plan.request.baseline.branch} is an integration branch: implementation needs a new task branch created from it.</small>}</label>
         {branchChoice === 'new' && <label>New implementation branch<input aria-label="New implementation branch" value={branchName} disabled={disabled || busy} onChange={(e) => setBranchName(e.target.value)} /></label>}
@@ -75,7 +90,7 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
         <label>Planner for changes<select aria-label="Planner for changes" value={planner} disabled={disabled || busy} onChange={(e) => setPlanner(e.target.value)}>{plan.required.map((id) => <option key={id} value={id}>{label(id)}</option>)}</select></label>
         <label>Requested changes<textarea aria-label="Requested plan changes" rows={3} maxLength={1900} value={changes} disabled={disabled || busy} onChange={(e) => setChanges(e.target.value)} /></label>
       </details>
-      <label className="readiness"><input type="checkbox" aria-label="Ready for plan decision" checked={ready} disabled={disabled || busy} onChange={(e) => setConfirmed(e.target.checked ? key : '')} />I reviewed this exact captured version and checked every planner and other checkout writer is settled. The branch choice is separately authorized.</label>
+      <label className="readiness"><input type="checkbox" aria-label="Ready for plan decision" checked={ready} disabled={disabled || busy} onChange={(e) => setConfirmed(e.target.checked ? key : '')} />I reviewed this exact captured version and checked every planner and other checkout writer is settled. I confirm the displayed handoff and branch for implementation. Handoffs replace the recipient’s unsent prompt text.</label>
       <div className="register-actions"><CommandButton className="primary" disabled={disabled || busy || !ready || !branchValid || (!agreed && !override.trim())} onClick={() => decide('approve')}>{!agreed ? 'Override & implement' : plan.request.requireApproval ? 'Approve & implement' : 'Continue to Implementation'}</CommandButton>
         <CommandButton disabled={disabled || busy || !ready || !changes.trim()} onClick={() => decide('changes')}>Request changes</CommandButton><CommandButton disabled={disabled || busy} onClick={onStop}>Stop planning</CommandButton></div>
       {refusal && <p className="notice error" role="alert">{refusal}</p>}

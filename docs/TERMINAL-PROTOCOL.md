@@ -196,11 +196,10 @@ possible prior/background effects and releases only the addressed period; all ot
 Affected runs retain their keyboard holds, checkpoints and faults. It does not
 certify settlement or send anything. Any live keyboard, in-flight operation, or unresolved delivery/setup/launch in an overlapping scope refuses reconciliation. Never clear SQLite rows
 by hand.
-The browser selects the viewed agent and Control recipient together; DOM focus and
-keyboard grants remain separate. Browser input remains bound to its original pane. Control-pane drafts, including the Plan brief, stay editable while
+Terminal selection, Control recipients and keyboard grants are independent. Browser input remains bound to its original pane. Control-pane drafts, including the Plan brief, stay editable while
 a keyboard or manual barrier holds dispatch; only their actions are blocked, with
-the reason shown. Ctrl+Shift+Escape leaves terminal focus for that pane’s selected view tab
-(or the Control access entry); the terminal shows this hint while it has
+the reason shown. Ctrl+Shift+Escape moves focus to **Control access** even when
+Activity is collapsed. The terminal shows this hint while it has
 focus, and it never sends input or changes keyboard ownership. Focus moves on the
 shortcut's first key release, so xterm also sees that release and does not ignore the
 next inserted text (IME, emoji, phone keyboards) when the user returns. Touch keys and
@@ -221,36 +220,36 @@ moved elsewhere while a keyboard grant was pending, the terminal does not take
 focus back. The toggle queues no first input. With native terminals
 enabled, Settings also explains the worktree scope and global fallback and the terminal limits.
 
-The checkout row keeps **Agents (N)** immediately left of **Run settings**, including
-in Stage relay. Agents shows group membership, activity evidence and ownership.
+Hover over, focus or tap the short commit hash for the checkout path, branch, full
+hash and working tree status. **Recheck** refreshes the checkout and agent information.
+By default, **Activity** is collapsed and **Agents** and **Control** are open.
+Activity and Control move one row at a time. When Control sits beside Agents,
+its arrows place it directly above or below Agents. Activity moves past both
+together. Your browser remembers the order.
+The Activity bar keeps the run’s status and next step visible. An **!** marks
+an interrupted agent or one needing attention. Run details stay available
+even if the agents disappear. **Command history** remembers its open state per worktree.
+
 When the pane shows **activity unknown · Mark ready**, clicking it confirms that you inspected
 the terminal, found an empty prompt and verified that there are no background writers. Other
 activity labels open the corresponding agent’s row. When an agent needs attention,
 a single ⚠️ in its heading opens the matching run in Attention, or the agent’s
 activity details when there is no matching item. Its help also identifies a manual
-input hold on the checkout. **Activity details ▸** expands that agent’s evidence directly below its warning,
-above the next warning. It can stay open while you inspect Control access. Run settings edits the next
-run’s branch and collaboration choices. Worktree details, Agents, Run settings,
-Run details and Control access share one panel. Global Settings holds preferences and host configuration.
+input hold on the checkout. You can inspect Control access with Activity open or closed.
 
-Each Implementation pane has its own composer and terminal connection.
+Each worktree has one Control pane. Each terminal has its own connection.
 
-- The **Terminal** and **Control** tabs stay in place in each agent’s toolbar. Use Left and Right
-  Arrow to switch tabs while the tab strip has focus. Terminal is the initial
-  view. Each agent’s choice is remembered in its workspace until Lock. The hidden terminal
-  stays connected and keeps its keyboard generation. It admits no new input event, and an event
-  already partly sent still drains. Control keeps its draft. Switching clears readiness and sends
-  nothing. An accepted send returns the recipient to Terminal. An owned Plan uses the Plan layout.
-- **Control below / Control beside** in the Plan control header chooses its placement on windows
-  at least 1280 px wide. The choice is remembered in this browser;
-  narrower windows stack it below.
-- **Open control drawer** (Plan only): at phone widths, the same pane opens as a bottom
-  drawer. Escape or **Close drawer** returns focus to the toggle.
-- **Parallel / Focus** beside the phase switch controls which panes are visible. Parallel shows
-  panes side by side on wide screens or stacked on phones. Select an agent by its pane heading
-  or composer. Focus shows one agent and offers a picker in its pane heading. It follows the
-  next agent that starts working. Selection clears readiness and keeps keyboard input bound
-  to its pane. Plan setup addresses the whole group.
+- **Stacked** is the default. **Focus** follows the next agent that starts working.
+  **Side by side** falls back to Stacked on narrow screens. The browser remembers
+  your preferred layout and Control placement.
+- Control can collapse above or below the terminals. Side placements stay open
+  and move below on narrower screens. On phones the drawer shows the same Control pane.
+- Collapsing either Agents or Control clears readiness and preserves the draft,
+  recipients and terminal connections. Hidden terminals accept no new input.
+  Changing views keeps keyboard input bound to its terminal.
+- Use **Swap agents** for two panes. With more panes, drag a grip or focus it
+  and use the arrow keys. The browser remembers pane order per worktree.
+  Reordering preserves the participants and roles of an active run.
 - **Readiness:** each action's one check sits beside it and is offered only while the Console
   shows that action. While a controller run, an uncertain delivery or request, or manual input
   holds the checkout, the check lists each consequence and the action clears those holds in the
@@ -267,18 +266,24 @@ Each Implementation pane has its own composer and terminal connection.
   and transport failures retain uncertainty. Stage relay, Plan and implementation
   successors replace a recipient’s unsent draft on dispatch. The initial Plan, context
   resets and initial API requests without draft consent keep the draft guard.
-- **Control access:** one nonmodal panel in the selected worktree's Console, opened beside the
-  worktree selector and reachable even when that worktree has no agents. Checkout issues share one row. An uncertain delivery leads with a reminder to inspect the terminal.
-  **Review N issues** opens Control access at the leading issue. A single issue offers **Details** or
-  a direct action. **Recheck agents** refreshes CLI identity, **Show terminal** opens the blocked pane
+- **Access** on the Control bar opens **Control access** even when Control is collapsed.
+  An **!** beside Control flags a decision. If Access is offscreen, the worktree
+  toolbar or an existing warning provides a shortcut. With no agents, the toolbar
+  hosts Control access. An uncertain delivery prompts you to inspect the terminal.
+  **Review N issues** opens Control access at the leading issue. Active typing
+  appears on the **Access** button. Hover over or focus it to read
+  the full label, or tap it to inspect the active terminals.
+  **Recheck agents** refreshes CLI identity, **Show terminal** opens the blocked pane
   and **Inspect in Projects** opens the recorded worktree operation. Projects, Settings
   and Helper do not show it. Its open state is remembered per worktree, and takeover names the
   exact checkout. **Needs you** describes the holds that require attention. **Take control…**
   confirms ending the checkout’s controller run, clearing an uncertain-request warning,
   releasing an older delivery hold and recording the decision on earlier manual input, in that
-  order. Workspace reset sits beside the identity issue. **Other notes** includes optional agent readiness actions.
-  The checkout row shows the owned run’s next step and opens **Run details** for checkpoint
-  and queued-handoff inspection. Viewing these panels sends no command.
+  order. Workspace reset sits beside the identity issue. **Other notes** shows routine
+  guidance and optional agent readiness actions as soon as Control access opens.
+  **Review plan**, **Inspect checkpoint** and **Inspect queued handoff** open
+  Activity and focus the current run without sending a command.
+  If a paused run has no checkpoint or queued handoff, use **Access** to inspect recovery options.
 
 Terminal tools are icon buttons that keep their full accessible names, with help on hover and
 focus, and a **?** legend that also works by tap: **Reconnect** 🔄 (observe only), **Captured text** 📄 / **Show terminal** 🖥️, **Expand terminal** ⤢ / **Collapse terminal** ⤡,

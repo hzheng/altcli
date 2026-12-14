@@ -19,6 +19,7 @@ import { planHash, validatePlanPaths } from '../src/server/planning-documents.ts
 import { assertIdentity } from '../src/core/policy.ts';
 import type { SessionRegistration } from '../src/contracts/api.ts';
 import { consumePlan, newPlanning, planAgreed } from '../src/server/planning-state.ts';
+import { parseDiscussion } from '../src/core/workflow-validation.ts';
 import { parsePlan, parsePlanDecision } from '../src/core/planning-validation.ts';
 import type { CommitAssignment, Group } from '../src/contracts/implementation.ts';
 import type { LaunchBatch } from '../src/contracts/launches.ts';
@@ -54,7 +55,7 @@ function request(more: Partial<PlanStart> = {}): PlanStart {
   const selected = store.groups().find((g) => g.id === (more.groupId ?? group.id))!;
   const baseline = { branch: git('branch', '--show-current') || null, head: git('rev-parse', 'HEAD') };
   return { requestId: randomUUID(), groupId: selected.id, groupRevision: selected.revision, registrations: registrations(selected), text: 'Plan the requested feature', baseline,
-    autoContinue: true, requireApproval: true, turnLimit: 20, implementation: { groupId: selected.id, groupRevision: selected.revision, registrations: registrations(selected), agentId: selected.members[0]!,
+    autoContinue: true, requireApproval: true, turnLimit: 20, implementation: { relay: 'commit', groupId: selected.id, groupRevision: selected.revision, registrations: registrations(selected), agentId: selected.members[0]!,
       policy: selected.members.length === 1 ? 'solo' : 'peer', handoff: selected.members.length > 1, branch: baseline }, confirmReady: true, ...more };
 }
 test('a CLI upgrade and a new Plan cannot own the same participant in either order', async () => {
@@ -96,19 +97,234 @@ function decision(id: string, more: Partial<PlanDecision> = {}): PlanDecision {
     expectedBriefRevision: p.briefRevision, expectedPolicyRevision: p.policyRevision, action: 'approve', confirmReady: true, ...more };
 }
 async function finishPlan(id: string) {
-  while (run(id).status === 'running' && !run(id).implementation) { const command = run(id).currentCommandId; publish(command); await complete(command); }
+  while (run(id).status === 'running' && !run(id).planning?.frozen) { const command = run(id).currentCommandId; publish(command); await complete(command); }
 }
 async function waitFor(check: () => boolean, timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (!check()) { assert.ok(Date.now() < deadline, 'timed out waiting for the controller'); await new Promise(resolve => setTimeout(resolve, 10)); }
 }
-test('the initial Plan guards a draft and the handoff replaces the next planner’s draft', async () => {
+for (const autoContinue of [false, true]) for (const requireApproval of [false, true]) {
+  test(`Plan → Stage preserves the captured text, first actor and budget (auto=${autoContinue}, approval=${requireApproval})`, async () => {
+    plane.config.legacyEnabled = true;
+    git('switch', 'main');
+    const input = request({ autoContinue, requireApproval });
+    input.implementation.relay = 'stage'; input.implementation.agentId = 'claude';
+    const id = input.requestId;
+    await plane.submitPlan(parsePlan(input));
+    for (let i = 0; i < 4; i++) {
+      const commandId = run(id).currentCommandId;
+      publish(commandId, 'Verify every requirement.\n'.repeat(180)); await complete(commandId);
+      if (!autoContinue && i > 0 && i < 3) await plane.action({ runId: id, action: 'continue', expectedCommandId: commandId, confirmReady: true });
+    }
+    if (!autoContinue || requireApproval) {
+      assert.equal(run(id).status, 'waiting'); assert.equal(sent.length, 4);
+      await plane.decidePlan(decision(id));
+    }
+    const work = run(id); const frozen = work.planning!.frozen!;
+    assert.deepEqual(work.stage, input.baseline); assert.equal(work.implementation, undefined);
+    assert.equal(frozen.implementation.relay, 'stage'); assert.equal(frozen.implementation.agentId, 'claude');
+    assert.equal(frozen.authority, autoContinue && !requireApproval ? 'automatic' : 'human');
+    assert.equal(work.automaticTurns, autoContinue ? requireApproval ? 3 : 4 : 0);
+    const worker = work.currentCommandId; assert.equal(plane.workflow.execution(worker)!.agentId, 'claude');
+    assert.equal(assignment(worker).brief, frozen.brief); assert.deepEqual(assignment(worker).plan, frozen.plan);
+    appendFileSync(join(root, 'app.txt'), 'proposed change\n'); await complete(worker);
+    const reviewer = run(id).currentCommandId;
+    assert.equal(plane.workflow.execution(reviewer)!.agentId, 'codex'); assert.match(sent.at(-1)!, /^relay: /);
+    assert.deepEqual(assignment(reviewer).plan, frozen.plan); assert.equal(assignment(reviewer).brief, input.text);
+    await complete(reviewer, { outcome: 'accept_without_improvement' });
+    assert.equal(run(id).status, 'completed'); assert.equal(git('rev-parse', 'HEAD'), input.baseline.head);
+  });
+}
+test('a deferred handoff waits and competing Stage and Commit decisions freeze exactly one choice', async () => {
+  plane.config.legacyEnabled = true;
+  const input = request({ requireApproval: false }); input.implementation.relay = null;
+  const id = input.requestId; await plane.submitPlan(input); await finishPlan(id);
+  assert.equal(run(id).status, 'waiting'); await assert.rejects(plane.decidePlan(decision(id)), /Confirm Stage or Commit/);
+  const choices = [decision(id, { relay: 'stage' }), decision(id, { relay: 'commit' })];
+  const results = await Promise.allSettled(choices.map(choice => plane.decidePlan(parsePlanDecision(choice))));
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  const winner = choices[results.findIndex(r => r.status === 'fulfilled')]!;
+  assert.equal(run(id).planning!.frozen!.implementation.relay, winner.relay);
+  await plane.decidePlan(winner); assert.equal(sent.length, 5);
+});
+test('Plan → Stage refuses images, new branch setup, changed host settings and relay substitution', async () => {
+  plane.config.legacyEnabled = true;
+  const input = request(); input.implementation.relay = 'stage';
+  assert.throws(() => parsePlan({ ...input, attachments: [randomUUID()] }), /text-only/);
+  input.implementation.branch = { ...input.baseline, newBranch: 'task/no-switch' };
+  await assert.rejects(plane.submitPlan(input), /without branch setup/);
+  input.implementation.branch = input.baseline; await plane.submitPlan(input); await finishPlan(input.requestId);
+  plane.config.legacyEnabled = false;
+  await assert.rejects(plane.decidePlan(decision(input.requestId)), /disabled/);
+  await assert.rejects(plane.decidePlan(decision(input.requestId, { relay: 'commit' })), /cannot be replaced/);
+  assert.equal(run(input.requestId).planning!.frozen, null); assert.equal(sent.length, 4);
+});
+test('Plan → Stage checks HEAD before approval and preserves ownership if the captured plan changes during work', async () => {
+  plane.config.legacyEnabled = true;
+  const input = request(); input.implementation.relay = 'stage';
+  const id = input.requestId;
+  await plane.submitPlan(input); await finishPlan(id);
+  git('switch', 'main');
+  await assert.rejects(plane.decidePlan(decision(id)), /branch|baseline/i);
+  assert.equal(run(id).planning!.frozen, null); assert.equal(sent.length, 4);
+  git('switch', input.baseline.branch!);
+  await plane.decidePlan(decision(id));
+  appendFileSync(run(id).planning!.planPath, 'Unapproved change.');
+  appendFileSync(join(root, 'app.txt'), 'Proposed change.');
+  await complete(run(id).currentCommandId);
+  assert.equal(run(id).status, 'paused'); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.match(run(id).reason, /approved plan documents could not be verified/);
+  assert.equal(sent.length, 5);
+});
+test('Panel order starts the requested planner without changing the group or first implementer', async () => {
+  const input = parsePlan(request({ firstPlannerId: 'claude' }));
+  await assert.rejects(plane.submitPlan({ ...input, firstPlannerId: 'other' }), /first planner/);
+  await plane.submitPlan(input);
+  const plan = run(input.requestId).planning!;
+  assert.equal(plane.workflow.execution(input.requestId)!.agentId, 'claude');
+  assert.deepEqual(plan.required, ['claude', 'codex']);
+  assert.deepEqual(plan.group.members, group.members);
+  assert.equal(plan.request.implementation.agentId, 'codex');
+});
+function discussion() {
+  const { requestId, groupId, groupRevision, registrations, baseline, confirmReady } = request();
+  return parseDiscussion({ requestId, groupId, groupRevision, registrations, baseline, confirmReady, text: 'Which approach?' });
+}
+function answer(commandId: string, text: string) {
+  const a = assignment(commandId);
+  writeFileSync(a.resultPath, JSON.stringify({ identity: a.identity, text }));
+}
+test('Discuss accepts one agent on a detached checkout and rejects a conflicting request ID', async () => {
+  git('switch', '--detach', 'HEAD');
+  plane.removeGroup(group.id);
+  group = await plane.createGroup({ name: 'Solo', members: ['codex'] });
+  const input = discussion();
+  await plane.submitDiscussion(input);
+  await assert.rejects(plane.submitDiscussion({ ...input, text: 'Different question' }), /another command/);
+  answer(input.requestId, 'One answer'); await complete(input.requestId);
+  assert.equal(run(input.requestId).status, 'completed'); assert.equal(sent.length, 1);
+  assert.equal(run(input.requestId).discussion!.answers[0]!.text, 'One answer');
+});
+test('Discuss can ask only the second member without changing the group or accepting stale selections', async () => {
+  const input = discussion();
+  await assert.rejects(plane.submitDiscussion({ ...input, registrations: { other: randomUUID() } }), /current .*group/);
+  await assert.rejects(plane.submitDiscussion({ ...input, registrations: { claude: randomUUID() } }), /registered instance/);
+  await assert.rejects(plane.submitDiscussion({ ...input, groupRevision: input.groupRevision + 1 }), /group changed/);
+  await plane.submitDiscussion({ ...input, registrations: { claude: input.registrations.claude! } });
+  assert.deepEqual(run(input.requestId).participants.map(p => p.id), ['claude']);
+  assert.deepEqual(run(input.requestId).discussion!.group.members, group.members);
+  answer(input.requestId, 'Only me'); await complete(input.requestId);
+  assert.equal(run(input.requestId).status, 'completed'); assert.equal(sent.length, 1);
+});
+test('Discuss reserves one checkout, withholds peer answers, deduplicates completion and stops without a successor', async () => {
+  const input = discussion(); const id = input.requestId;
+  await plane.submitDiscussion(input); await plane.submitDiscussion(input);
+  assert.throws(() => parseDiscussion({ ...input, attachments: [] }));
+  await assert.rejects(plane.submitDiscussion(discussion()), /owner/);
+  assert.equal(sent.length, 2, 'both agents receive the brief before either answers');
+  assert.deepEqual(plane.workflow.activeExecutions().map(t => [t.agentId, t.status, t.continuation]), [
+    ['codex', 'delivered', false], ['claude', 'delivered', false]]);
+  assert.equal(assignment(id).brief, input.text); answer(id, 'private first answer');
+  await Promise.all([complete(id), complete(id)]);
+  const other = run(id).currentCommandId; assert.notEqual(other, id);
+  assert.equal(assignment(other).brief, input.text); assert.ok(!JSON.stringify(assignment(other)).includes('private first answer'));
+  assert.equal(run(id).discussion!.answers.length, 1); answer(other, 'second answer');
+  await complete(other); await complete(id);
+  const result = run(id);
+  assert.equal(result.status, 'completed'); assert.equal(sent.length, 2);
+  assert.deepEqual(result.discussion!.answers.map(a => [a.agentId, a.sourceTurnId, a.text]), [
+    ['codex', `turn-${id}`, 'private first answer'], ['claude', `turn-${other}`, 'second answer']]);
+  assert.equal(plane.workflow.owner(result.lockKey), null);
+});
+test('Discuss correlates reversed and overlapping completions, including duplicate Claude acknowledgments', async () => {
+  for (const overlap of [false, true]) {
+    const input = discussion(); const id = input.requestId;
+    await plane.submitDiscussion(input);
+    const other = run(id).discussion!.turns![1]!.commandId;
+    await plane.recordEvent(event(other, { event: 'turn_started' }));
+    assert.equal(run(id).status, 'running');
+    answer(other, 'Claude result'); answer(id, 'Codex result');
+    if (overlap) await Promise.all([complete(other), complete(id), complete(other)]);
+    else {
+      await complete(other);
+      assert.equal(run(id).currentCommandId, id);
+      assert.deepEqual(run(id).discussion!.answers.map(a => a.text), ['Claude result']);
+      assert.equal(plane.workflow.owner(run(id).lockKey), id);
+      await complete(id);
+    }
+    assert.equal(run(id).status, 'completed');
+    assert.deepEqual(run(id).discussion!.answers.map(a => [a.commandId, a.text]), [[id, 'Codex result'], [other, 'Claude result']]);
+  }
+  assert.equal(sent.length, 4);
+});
+test('Discuss retains a failed early answer buffered during delivery and waits for the other agent', async () => {
+  const input = discussion(); const id = input.requestId;
+  const replacements: boolean[] = [];
+  adapter.send = async (session, text, options) => {
+    sent.push(text); replacements.push(options?.replaceDraft === true);
+    if (session.id === 'codex') await complete(id);
+  };
+  await plane.submitDiscussion(input);
+  assert.deepEqual(replacements, [false, false]); assert.equal(run(id).status, 'running');
+  const other = run(id).discussion!.turns![1]!.commandId;
+  answer(other, 'Other result'); await complete(other);
+  assert.equal(run(id).status, 'paused'); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.deepEqual(run(id).discussion!.answers.map(a => a.text), ['Other result']);
+});
+test('Discuss tracks a peer delivery in flight and retains uncertainty after the first agent answers', async () => {
+  const input = discussion(); const id = input.requestId;
+  let held = false;
+  adapter.send = async (session, text) => {
+    sent.push(text);
+    if (session.id === 'claude') {
+      try { plane.workflow.takeover(id); } catch (error) { held = /in-flight/.test(String(error)); }
+      throw Error('delivery lost');
+    }
+  };
+  await plane.submitDiscussion(input);
+  const other = run(id).discussion!.turns![1]!.commandId;
+  assert.ok(held); assert.equal(plane.workflow.execution(other)!.status, 'uncertain');
+  assert.equal(run(id).status, 'running');
+  answer(id, 'First result'); await complete(id); await plane.submitDiscussion(input);
+  assert.equal(run(id).status, 'paused'); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.equal(run(id).discussion!.answers.length, 1); assert.equal(sent.length, 2);
+});
+for (const fault of ['same-commit branch switch','missing answer','dirty checkout','unknown activity','restart','wrong identity']) {
+  test(`Discuss retains ownership without replay on ${fault}`, async () => {
+    const input = discussion(); const id = input.requestId;
+    await plane.submitDiscussion(input);
+    const other = run(id).discussion!.turns![1]!.commandId;
+    answer(other, 'peer answer');
+    if (fault !== 'missing answer') answer(id, 'first answer');
+    if (fault === 'wrong identity') writeFileSync(assignment(id).resultPath, JSON.stringify({ identity: { commandId: randomUUID() }, text: 'other' }));
+    if (fault === 'same-commit branch switch') git('switch', 'main');
+    if (fault === 'dirty checkout') appendFileSync(join(root, 'app.txt'), 'unexpected edit');
+    if (fault === 'restart') plane.workflow.recover();
+    if (fault === 'unknown activity') adapter.processes = async () => { throw Error('unavailable'); };
+    await complete(id, fault === 'unknown activity' ? { backgroundState: 'unknown' } : {});
+    if (fault !== 'restart') {
+      assert.equal(run(id).status, 'running'); assert.ok(run(id).discussion!.turns![0]!.error);
+      assert.equal(run(id).discussion!.answers.length, 0);
+    } else assert.equal(run(id).status, 'paused');
+    assert.equal(plane.workflow.owner(run(id).lockKey), id);
+    await complete(other); await plane.submitDiscussion(input);
+    assert.equal(run(id).status, 'paused'); assert.equal(sent.length, 2);
+    assert.equal(plane.workflow.owner(run(id).lockKey), id);
+    if (fault !== 'restart') assert.deepEqual(run(id).discussion!.answers.map(a => a.text),
+      fault === 'same-commit branch switch' || fault === 'dirty checkout' ? [] : ['peer answer']);
+  });
+}
+
+test('both initial planners need empty prompts and only synthesis can replace an unsent prompt', async () => {
   const replacements: boolean[] = [];
   adapter.send = async (_session, _text, options) => { replacements.push(options?.replaceDraft === true); };
   const input = request();
   await plane.submitPlan(input);
+  assert.deepEqual(replacements, [false, false]);
   publish(input.requestId); await complete(input.requestId);
-  assert.deepEqual(replacements, [false, true]);
+  const peer = run(input.requestId).currentCommandId;
+  publish(peer); await complete(peer);
+  assert.deepEqual(replacements, [false, false, true]);
 });
 
 test('Claude Plan-to-Implementation acknowledges Stop before dispatch and waits for every reporting hook to exit', async () => {
@@ -332,12 +548,20 @@ for (const kind of ['unstaged', 'staged', 'mixed', 'untracked'] as const) test(`
   assert.equal(git('branch', '--show-current'), 'task/fixture'); assert.equal(git('branch', '--list', 'task/after-dirty-plan'), ''); assert.equal(sent.length, 0);
   assert.equal(plane.workflow.run(input.requestId), undefined);
 });
-test('sequential independent drafts open one complete-roster barrier, then exact-version agreement waits for approval', async () => {
-  const input = parsePlan(request()); await plane.submitPlan(input); await plane.submitPlan(input); assert.equal(sent.length, 1);
+test('both drafts start together, then synthesis and exact-version review wait for the complete roster', async () => {
+  const input = parsePlan(request()); await plane.submitPlan(input); await plane.submitPlan(input); assert.equal(sent.length, 2);
+  assert.deepEqual(plane.workflow.activeExecutions().map(t => [t.agentId, t.status, t.continuation]), [
+    ['codex', 'delivered', false], ['claude', 'delivered', false]]);
+  const peer = run(input.requestId).planning!.drafts.claude!;
+  assert.equal(assignment(peer.commandId).brief, input.text);
+  assert.equal(assignment(peer.commandId).drafts, undefined);
   const first = assignment(input.requestId); assert.equal(first.drafts, undefined); assert.equal(first.plan, undefined);
+  publish(peer.commandId, 'Draft still in progress');
   publish(input.requestId, '\uFEFF# Codex draft\n'); await Promise.all([complete(input.requestId), complete(input.requestId)]);
   assert.equal(run(input.requestId).planning!.drafts.codex!.document!.text, '\uFEFF# Codex draft\n');
   assert.equal(sent.length, 2); const second = run(input.requestId).currentCommandId;
+  assert.equal(second, peer.commandId);
+  assert.equal(run(input.requestId).planning!.next, null);
   assert.equal(assignment(second).drafts, undefined); assert.doesNotMatch(JSON.stringify(assignment(second)), /Codex draft/);
   assert.equal(run(input.requestId).planning!.drafts.claude!.status, 'running');
   publish(second, '# Claude draft\n'); await complete(second);
@@ -355,6 +579,69 @@ test('sequential independent drafts open one complete-roster barrier, then exact
   const frozen = run(input.requestId).planning!.frozen!; assert.equal(frozen.authority, 'human'); assert.equal(frozen.plan.text, '# Plan\nImplement and verify the task.\n');
   const implementation = JSON.parse(readFileSync(join(plane.workflow.assignmentDirectory, `${run(input.requestId).currentCommandId}.json`), 'utf8'));
   assert.deepEqual(implementation.frozenPlan, frozen); assert.equal(run(input.requestId).automaticTurns, 3);
+});
+test('overlapping draft completions open synthesis once in panel order, including duplicate hooks', async () => {
+  const input = request({ firstPlannerId: 'claude' }); const id = input.requestId;
+  await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.codex!.commandId;
+  publish(id, 'Claude outline'); publish(other, 'Codex outline');
+  await Promise.all([complete(other), complete(id), complete(other)]);
+  assert.equal(sent.length, 3);
+  const synthesis = assignment(run(id).currentCommandId);
+  assert.equal(synthesis.identity.action, 'synthesize');
+  assert.equal(synthesis.identity.agentId, 'claude');
+  assert.deepEqual(synthesis.drafts!.map(d => d.document.text), ['Claude outline', 'Codex outline']);
+  assert.equal(plane.workflow.activeExecutions().length, 1);
+});
+test('a draft cannot exist before its own delivery even when the other planner is already writing', async () => {
+  const input = request(); const id = input.requestId;
+  adapter.send = async (_session, text) => {
+    sent.push(text);
+    publish(id);
+    writeFileSync(run(id).planning!.drafts.claude!.path, 'unassigned');
+  };
+  await plane.submitPlan(input);
+  assert.equal(sent.length, 1); assert.equal(run(id).status, 'paused');
+  assert.match(run(id).reason, /Protected planning artifact/);
+  assert.equal(plane.workflow.owner(run(id).lockKey), id);
+});
+test('two Claude drafts hold synthesis until both reporting hooks exit', async () => {
+  const first = store.sessions().find(s => s.id === 'codex') as ManagedSession;
+  store.saveSession({ ...first, agentType: 'claude', expectedCommand: '2.1.272' });
+  const inspect = adapter.inspect.bind(adapter);
+  adapter.inspect = async id => ({ ...await inspect(id), ...(id === first.identity.paneId ? { command: '2.1.272' } : {}) });
+  const input = request(); const id = input.requestId;
+  await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.claude!.commandId;
+  adapter.trees.set('codex', [{ pid: '900', command: 'node' }]);
+  adapter.trees.set('claude', [{ pid: '901', command: 'node' }]);
+  publish(id); publish(other);
+  await complete(id, { reporterPid: '900' }); await complete(other, { reporterPid: '901' });
+  adapter.trees.set('codex', []);
+  await waitFor(() => !plane['completingHooks'].get(id)?.has(id));
+  assert.equal(sent.length, 2);
+  assert.ok(plane['completingHooks'].get(id)?.has(other));
+  adapter.trees.set('claude', []);
+  await waitFor(() => sent.length === 3 && plane.workflow.execution(run(id).currentCommandId)!.status === 'delivered');
+  assert.equal(assignment(run(id).currentCommandId).identity.action, 'synthesize');
+});
+test('an uncertain second draft retains ownership and the first captured draft without replay', async () => {
+  const input = request(); const id = input.requestId;
+  let held = false;
+  adapter.send = async (member, text) => {
+    sent.push(text);
+    if (member.id === 'codex') { publish(id); return; }
+    try { plane.workflow.takeover(id); } catch (error) { held = /in-flight/.test(String(error)); }
+    throw Error('delivery lost');
+  };
+  await plane.submitPlan(input); assert.ok(held);
+  const peer = run(id).planning!.drafts.claude!;
+  assert.equal(plane.workflow.execution(peer.commandId)!.status, 'uncertain');
+  await complete(id); await plane.submitPlan(input);
+  assert.equal(run(id).currentCommandId, peer.commandId);
+  assert.equal(run(id).planning!.drafts.codex!.status, 'finalized');
+  assert.equal(run(id).status, 'paused'); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.equal(run(id).planning!.next, null); assert.equal(sent.length, 2);
 });
 test('edited plan invalidates every old endorsement and reviews the captured new version', async () => {
   const input = request(); await plane.submitPlan(input);
@@ -425,9 +712,16 @@ for (const automatic of [false, true]) for (const requireApproval of [false, tru
   else { assert.equal(sent.length, 1); assert.match(run(input.requestId).reason, /Plan ready \(solo/); await plane.decidePlan(decision(input.requestId)); assert.equal(sent.length, 2); }
   assert.equal(run(input.requestId).implementation!.policy, 'solo'); assert.equal(run(input.requestId).autoContinue, false);
 });
-test('manual drafting and refinement preserve ownership and schedule once per explicit Next', async () => {
+test('manual Plan starts both drafts and schedules each later turn once per explicit Next', async () => {
   const input = request({ autoContinue: false }); await plane.submitPlan(input);
-  for (let i = 0; i < 4; i++) {
+  assert.equal(sent.length, 2);
+  const second = run(input.requestId).planning!.drafts.claude!.commandId;
+  publish(second); await complete(second);
+  assert.equal(run(input.requestId).currentCommandId, input.requestId);
+  assert.equal(run(input.requestId).status, 'running');
+  assert.throws(() => plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: input.requestId, confirmReady: true }), { code: 'HANDOFF_CHANGED' });
+  assert.equal(sent.length, 2);
+  for (let i = 1; i < 4; i++) {
     const id = run(input.requestId).currentCommandId; publish(id); await complete(id); assert.equal(run(input.requestId).status, 'waiting');
     if (i < 3) { const results = await Promise.allSettled([1,2].map(async () => plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: id, confirmReady: true })));
       assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1); }
@@ -586,7 +880,7 @@ test('one workspace group is frozen across planning and implementation; a second
   assert.equal(run(input.requestId).planning!.participants.length, 2); assert.equal(run(input.requestId).participants.length, 2);
   assert.deepEqual(run(input.requestId).implementation!.group, run(input.requestId).planning!.group);
 });
-for (const fault of ['missing result','wrong identity','wrong hash','project edit','staged file','commit','new file','peer draft','extra document','symlink','oversize','legacy outcome']) test(`invalid Plan result retains ownership: ${fault}`, async () => {
+for (const fault of ['missing result','wrong identity','wrong hash','project edit','staged file','commit','new file','premature synthesis','extra document','symlink','oversize','legacy outcome']) test(`invalid Plan result retains ownership: ${fault}`, async () => {
   const input = request(); await plane.submitPlan(input); const result = publish(input.requestId); const turn = plane.workflow.execution(input.requestId)!.planning!;
   if (fault === 'missing result') rmSync(turn.resultPath);
   if (fault === 'wrong identity') { result.identity.epoch++; writeFileSync(turn.resultPath, JSON.stringify(result)); }
@@ -595,12 +889,12 @@ for (const fault of ['missing result','wrong identity','wrong hash','project edi
   if (fault === 'staged file') { appendFileSync(join(root, 'app.txt'), 'unauthorized'); git('add', 'app.txt'); }
   if (fault === 'commit') { appendFileSync(join(root, 'app.txt'), 'unauthorized'); git('add', 'app.txt'); git('commit', '-m', 'not a plan'); }
   if (fault === 'new file') writeFileSync(join(root, 'unexpected.txt'), 'not planning');
-  if (fault === 'peer draft') writeFileSync(run(input.requestId).planning!.drafts.claude!.path, 'stolen slot');
+  if (fault === 'premature synthesis') writeFileSync(run(input.requestId).planning!.planPath, 'too soon');
   if (fault === 'extra document') writeFileSync(join(run(input.requestId).planning!.directory, 'report.md'), 'unexpected');
   if (fault === 'symlink') { rmSync(turn.identity.outputPath); symlinkSync(join(root, 'app.txt'), turn.identity.outputPath); }
   if (fault === 'oversize') writeFileSync(turn.identity.outputPath, 'x'.repeat(128 * 1024 + 1));
   await complete(input.requestId, fault === 'legacy outcome' ? { outcome: 'accept_without_improvement' } : {});
-  assert.equal(run(input.requestId).status, 'paused'); assert.equal(sent.length, 1); assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
+  assert.equal(run(input.requestId).status, 'paused'); assert.equal(sent.length, 2); assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
   assert.equal(plane.workflow.owner(`${root}/.git/index`), input.requestId);
 });
 test('plan documents live in the data directory, not the checkout; collisions and the old in-checkout layout are refused', async () => {
@@ -620,7 +914,7 @@ test('a plans root that is a link or lies inside the checkout is refused before 
   appendFileSync(join(root, '.git', 'info', 'exclude'), '.plans/\n'); mkdirSync(inside); mkdirSync(config().dataDir, { recursive: true }); symlinkSync(inside, plans);
   await assert.rejects(plane.submitPlan(request()), /Unsafe plan directory/); assert.equal(sent.length, 0); assert.equal(plane.workflow.runs().length, 0);
   // A link swapped in after Start redirects the draft into the checkout; capture refuses it and keeps ownership.
-  unlinkSync(plans); const input = request(); await plane.submitPlan(input); assert.equal(sent.length, 1);
+  unlinkSync(plans); const input = request(); await plane.submitPlan(input); assert.equal(sent.length, 2);
   const planning = run(input.requestId).planning!; renameSync(plans, join(directory, 'moved-plans')); symlinkSync(inside, plans);
   publish(input.requestId); await complete(input.requestId);
   assert.equal(run(input.requestId).status, 'paused'); assert.match(run(input.requestId).reason, /Unsafe plan directory/); assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
@@ -632,7 +926,7 @@ test('unknown background and restart never fill a draft slot or replay assignmen
   const input = request(); await plane.submitPlan(input); publish(input.requestId); await complete(input.requestId, { backgroundState: 'unknown', settled: false });
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
   const saved = run(input.requestId).planning!; plane = new ControlPlane(new Controller(config(), store, adapter));
-  assert.deepEqual(run(input.requestId).planning, saved); assert.equal(sent.length, 1); assert.equal(run(input.requestId).status, 'paused');
+  assert.deepEqual(run(input.requestId).planning, saved); assert.equal(sent.length, 2); assert.equal(run(input.requestId).status, 'paused');
 });
 test('automatic budget spans both phases and cannot be reset at agreement', async () => {
   const input = request({ requireApproval: false, turnLimit: 3 }); await plane.submitPlan(input); await finishPlan(input.requestId);
@@ -668,11 +962,11 @@ test('blocked result without a draft and a changed live CLI remain incomplete', 
   assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
   await plane.action({ runId: input.requestId, action: 'takeover', confirmReady: true });
   const next = request(); await plane.submitPlan(next); publish(next.requestId); adapter.foregrounds.set('codex', '99999'); await complete(next.requestId);
-  assert.equal(run(next.requestId).status, 'paused'); assert.equal(run(next.requestId).planning!.drafts.codex!.status, 'running'); assert.equal(sent.length, 2);
+  assert.equal(run(next.requestId).status, 'paused'); assert.equal(run(next.requestId).planning!.drafts.codex!.status, 'running'); assert.equal(sent.length, 4);
 });
 test('pause records a settled planning result without scheduling another planner', async () => {
   const input = request(); await plane.submitPlan(input); plane.workflow.pause(input.requestId); publish(input.requestId); await complete(input.requestId);
-  assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'finalized'); assert.equal(run(input.requestId).status, 'paused'); assert.equal(sent.length, 1);
+  assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'finalized'); assert.equal(run(input.requestId).status, 'paused'); assert.equal(sent.length, 2);
 });
 test('completion before transport return is buffered and consumed once with the captured draft', async () => {
   const input = request(); const send = adapter.send.bind(adapter);
@@ -718,7 +1012,7 @@ test('manual plan-to-code transition retains initial review intent and protects 
   const input = request({ autoContinue: false }); await plane.submitPlan(input);
   for (let i = 0; i < 4; i++) {
     const id = run(input.requestId).currentCommandId; publish(id); await complete(id);
-    if (i < 3) await plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: id, confirmReady: true });
+    if (i > 0 && i < 3) await plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: id, confirmReady: true });
   }
   await plane.decidePlan(decision(input.requestId)); const worker = run(input.requestId).currentCommandId;
   const { identity, resultPath } = plane.workflow.execution(worker)!.implementation!;

@@ -1,25 +1,27 @@
 # AltCLI
 
 AltCLI lets you work with Codex and Claude Code in tmux from a desktop or phone browser.
-Choose a Git worktree, watch or type into its terminals, and send an instruction to one
-agent or ask two agents to review each other's work. A controller on the host coordinates
-each handoff and keeps the run going when you close the browser.
+Choose a Git worktree, watch or type into its terminals, and ask one or two agents
+to compare ideas, plan a change or implement it. A controller on the host coordinates
+the work and keeps the run going when you close the browser.
 
 ## Collaboration and review
 
-The [shared Control pane](docs/WORKFLOWS.md#shared-control-for-the-next-console)
-is coming soon. You’ll write one request for the selected agents in a worktree
-and choose how they work together. Each agent gets your request on its first
+The [Control pane](docs/WORKFLOWS.md#shared-control)
+lets you write one request for the checked agents in a worktree and choose
+how they work together. Each agent gets your request on its first
 turn. A reviewer sees it alongside the change, so it can spot missing
 requirements as well as bugs.
 
-| | Discuss | Plan → Implement | Implement |
+| | Discuss | Plan & Implement | Implement |
 | --- | --- | --- | --- |
 | Best for | Comparing ideas | Agreeing on an approach before coding | A well-defined task |
-| Who starts? | Each agent answers independently | Each agent drafts a plan outside the checkout | One agent starts work |
-| Can agents start together? | Yes, when supported | Yes, for independent drafts when supported | No, agents take turns |
-| What follows? | You choose which answers to reuse and preview the next prompt | Agents review and refine one shared plan | The next agent reviews the changes against your request |
-| When can project files change? | Never | After agents agree on the plan and you approve it if required | On the first work turn |
+| With two agents | Both answer independently at the same time | Both start separate drafts together | One agent starts work |
+| What follows? | You choose which answers to reuse and edit the next request | After both drafts pass verification, the agents take turns combining, reviewing and revising one plan | With relay enabled, the reviewer checks the changes against your request |
+| When can project files change? | Never | Once the plan, handoff and branch are authorized | On the first work turn |
+
+With one agent, **Discuss** returns one answer, **Plan & Implement** produces
+one recommendation and **Implement** runs without a peer review.
 
 ### Who edits and who reviews?
 
@@ -27,8 +29,8 @@ With **Peer relay**, you choose who starts. Both agents take turns reviewing
 and improving the work. With **Worker + reviewer**, one agent edits the project
 and the other reports findings for the worker to address.
 
-With two agents, you’ll confirm the relay before coding. The shared Control
-pane will let eligible peers choose **Stage** or **Commit** after planning.
+In **Plan & Implement**, choose an eligible handoff before coding. You can
+confirm **Stage** or **Commit** at Start or wait for the plan checkpoint.
 
 | Relay | What the reviewer checks | How work moves forward |
 | --- | --- | --- |
@@ -67,20 +69,32 @@ agent launches. For a read-only first look, set
    in a subdirectory or outside Git for terminal access under **Managed directory agents**.
    [Projects, worktrees and groups](docs/SETUP.md#select-a-project-worktree-and-group)
 
+## Use the Console
+
+By default, **Activity** is collapsed, **Agents** is open with terminals
+stacked vertically, and **Control** is open below them. Your browser remembers
+the layout and saves agent order separately for each worktree.
+
+The Activity bar shows the current run and next action. Expand it for agent
+activity and command history. Open **Access** on the Control bar to inspect
+holds and recovery actions.
+
+With peer roles, the agent in the first pane starts implementation by default.
+Use **First agent** or **First implementer** to change that choice. Fixed roles
+keep the worker first. Changing terminal focus preserves the request and recipients.
+
 ## Send work or request a review
 
-In **Console**, select **Implementation** and open the recipient’s **Control** tab
-(the sliders on its pane). Prepare the instruction or review range first. Inspect the
-agents, checkout and listed consequences, then check **Ready to send** for Stage relay
-or **Ready for implementation** for committed work. Each agent keeps its own view,
-so you can watch one agent while preparing a request for another.
+In **Control**, select **Implement**. Review the agent names, checkout and consequences,
+then check **Ready to send** for Stage or **Ready for implementation** for
+committed work.
 
 | What you want | What to choose |
 | --- | --- |
 | Give one agent an instruction | Enter it, set **After send → Nothing**, and choose **Send**. |
 | Review uncommitted changes | With two peers, choose **Stage-relay review by [agent]**. The instruction box takes optional review context. To have one agent do new work first, use **After send → Stage relay**. |
 | Work on a task branch and publish a handoff commit | Use **After send → Commit**, or **Commit & relay** to have the peer review the new commit. Leave the instruction empty on a dirty checkout to snapshot the staged, unstaged and nonignored untracked changes as they stand. |
-| Review existing commits | In the reviewing agent’s **Control** tab, expand **Committed review**, inspect the **Review baseline** and send the displayed range for review. |
+| Review existing commits | Select the reviewer, expand **Committed review**, inspect the **Review baseline** and send the displayed range for review. |
 
 **Stage relay** is the default on `main` and the locally recorded default branch.
 On a task branch, two peers can switch from **Commit relay** to **Stage relay** for
@@ -88,18 +102,29 @@ one run. Changing the branch or HEAD pauses a Stage run.
 **Run settings** controls automatic continuation and the turn
 limit. [Stage relay](docs/SETUP.md#stage-relay) · [Committed work and review](docs/SETUP.md#2--implementation)
 
-To **plan first**, select **Plan** in a clean checkout. Enter the shared brief,
-check **Ready for planning** and choose **Start Plan**. One or two agents draft
-sequentially, then refine a shared plan stored outside the checkout. By default,
-you approve the final version before Implementation. The current console uses
-**Commit** on a task branch after planning. Solo runs have no review handoff.
-Branch consent is separate. A Plan brief, standalone instruction or new
-committed-work instruction can include PNG or JPEG attachments.
+For **Discuss**, enter a question, check one or both names beside **Ask**,
+confirm readiness and choose **Ask**. Each agent receives the same question
+without the other’s answer or permission to edit the checkout. If a response
+fails verification, AltCLI waits for the other dispatched turn and pauses
+for inspection. Select the answers you want, choose **Add selected answers
+to request** and edit the attributed text. Only starting a new request sends it.
+
+To **plan first**, select **Plan & Implement** in a clean checkout. Fill in
+**Task brief**, choose **After planning**, check **Ready for planning** and choose
+**Start Plan**. Two planners start together even with automatic collaboration off.
+After both drafts are verified, the first panel’s agent combines them and
+the agents take turns refining the plan. In manual mode, use **Next turn**
+for each of these steps. All planning documents stay outside the checkout.
+Approval is required by default. Automatic entry requires
+advance confirmation of the handoff and branch, waived approval and automatic
+collaboration. Stage requires two peers and text only. Commit requires a task
+branch and supports solo work. A Plan brief for Commit, standalone instruction
+or new committed-work instruction can include PNG or JPEG attachments.
 [Planning workflow](docs/SETUP.md#1--plan)
 
 ## Terminals, attention and recovery
 
-In a workspace agent’s **Terminal** tab, **Display** observes the pane. The keyboard
+In each terminal, **Display** observes the pane. The keyboard
 toggle enables typing into it. Multiple connections can type into the same pane.
 Manual input holds automation for that worktree, or across the host when its worktree
 cannot be verified. **Control access** shows the holds and recovery actions for the

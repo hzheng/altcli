@@ -242,7 +242,7 @@ drafts in the page, clears readiness and leaves running work in progress.
 
 Under **Workspace group**, eligible managed agents are included initially. Group
 checkboxes save immediately. Select one for solo work or two for collaboration.
-Larger selections can be saved, but Plan and Implementation run with one or two.
+Larger selections can be saved. Discuss, Plan and Implementation run with one or two.
 The **Name** column defaults
 to the agent label; edit it inline and press Enter or leave the field to save,
 or Escape to cancel. To give an AltCLI-launched tmux session the same name,
@@ -343,6 +343,36 @@ Review the listed consequences of any input hold before confirming. A run fixes
 its members at start; group and name changes are refused while a run owns the
 checkout.
 
+## Shared Control and Discuss
+
+Console opens with **Activity** collapsed and **Agents** and **Control** open.
+Agent terminals stack by default. Your browser remembers your preferred layout
+and saves the pane order separately for each worktree.
+
+For peers, the first pane is the default first implementer. Check
+**First agent** or **First implementer** before sending. Fixed roles keep
+the assigned worker first. [Control placement and terminal layouts](TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
+
+Check the agent badges in **Control**. Use **Choose agents**
+to change the group in Projects. The same request follows you across Discuss,
+Plan & Implement and Implement. Terminal focus never chooses who gets it.
+Changing the text, action or recipients clears readiness. Lock forgets the draft.
+
+For **Discuss**, enter a text question and check one or both names beside
+**Ask**. Confirm that every selected prompt is empty, check **Ready to discuss**
+and choose **Ask**. One selected agent answers alone. Two start together.
+Each gets the same question
+and may write only its own answer outside the checkout. AltCLI withholds peer
+answers and verifies the worktree digest, branch or detached state and HEAD
+before each delivery and at completion. These permissions rely on agent
+cooperation. If one answer fails verification or activity is uncertain, the
+controller waits for the other dispatched agent and pauses for inspection.
+A missing completion keeps the worktree reserved. Nothing is resent.
+
+Once the answers settle, select any you want, choose **Add selected answers
+to request**, review the attributed text and start a new request explicitly.
+Shorten a long draft before sending. An agent may remember its own conversation.
+
 ## 1 · Plan
 
 No ignore rule is needed. Drafts and the shared plan are written to
@@ -351,18 +381,26 @@ No ignore rule is needed. Drafts and the shared plan are written to
 so planning never writes into the checkout. Planners need write access there just
 as they already do for their result files.
 
-Choose **Plan**, enter the shared brief, and set the implementation roles in
-**Run settings**. Confirm **Ready for planning**, then choose **Start Plan**.
-The same workspace group participates in both phases. The **Collaboration
-settings** section holds the optional tracked relay log, **Automatic collaboration**, the automatic turn budget,
-**Pause on a reviewer objection** (off by default) and **Require my approval before
-implementation**; these are independent controls, and approval is required by default.
-Branch consent can be supplied now or at the checkpoint. Planning never changes
-branches or project code.
+Choose **Plan & Implement**, fill in **Task brief** and set the roles in
+**Run settings**. Check the first implementer and choose **After planning**.
 
-One or two planners draft independently, one at a time. Peer drafts are withheld
-until all drafts are finalized, then the group refines one shared plan. Solo work
-produces a plan-ready result, not independent agreement.
+- **Decide at checkpoint** waits for a handoff choice even with approval waived.
+- **Stage relay** uses two peers on the current eligible branch and HEAD.
+  It requires an enabled host, a text-only brief and no tracked relay log.
+- **Commit** (solo) or **Commit relay** (two agents) requires a task branch. Confirm the branch at Start or at the
+  checkpoint. A solo worker has no reviewer.
+
+**Require my approval before implementation** starts checked. Automatic
+entry requires waived approval, automatic collaboration, agreement and an
+eligible handoff and branch confirmed in advance. Review the settings,
+check **Ready for planning**, then choose **Start Plan**. The same group
+participates in both phases. Planning never changes branches or project code.
+
+Empty every planner’s prompt before starting. With two planners, **Start Plan**
+starts both drafts together, even with automatic collaboration off. After both
+drafts are verified, the first panel’s agent combines them. Agents then take
+turns reviewing and revising the plan. In manual mode, choose **Next turn**
+for synthesis and each later turn. A solo planner produces one recommendation.
 
 At the checkpoint, inspect the captured plan and endorsements, then approve,
 request changes or stop. Changes invalidate earlier endorsements; proceeding
@@ -376,10 +414,10 @@ or uncertain completion pause the run rather than grant broader write access.
 
 ## 2 · Implementation
 
-Choose **Implementation** to start coding directly, or enter it from Plan. In each
-agent’s toolbar the sliders open **Control** and the terminal icon returns to output.
-Choose solo work, peer collaboration, or fixed worker/reviewer roles. Confirm the
-displayed branch and commit. On a task branch, continue there and confirm its
+Choose **Implement** for direct work or enter it from Plan. In **Control**,
+choose the first agent for Peer relay or check the assigned worker and reviewer.
+One selected agent works solo. For Commit, confirm the displayed branch and
+commit. On a task branch, continue there and confirm its
 recorded baseline when it cannot be inferred; on the default branch or a configured
 integration branch (`ALTCLI_INTEGRATION_BRANCHES`, default `main,master`, plus
 the local `origin/HEAD`) only a new task branch or task worktree is offered, and
@@ -388,7 +426,6 @@ creation occurs at a settled boundary, with clean entry or captured initial chan
 For integration, use a separately previewed **Squash into main** in Projects
 or integrate the task branch yourself.
 
-Open the **Control** tab of the agent that should receive the first instruction.
 **Send** with **After send → Nothing** sends one standalone instruction. For a
 committed turn on a task branch, choose the follow-up before confirming readiness:
 
@@ -400,8 +437,8 @@ committed turn on a task branch, choose the follow-up before confirming readines
   With an empty instruction, inspect the **Review baseline** before committing
   the snapshot. Current HEAD includes only the snapshot. An earlier baseline
   also includes the intervening commits.
-- For **existing commits** on a clean checkout, expand **Committed review** in
-  the receiving reviewer’s Control tab. The default baseline is the recipient’s
+- For **existing commits** on a clean checkout, choose the reviewer in
+  **Control** and expand **Committed review**. The default baseline is the recipient’s
   latest journaled handoff on this branch, or the task baseline. Select a later
   candidate for a shorter review, or use **Another commit…** to preview a typed
   baseline. The range excludes the baseline and includes the displayed HEAD.
@@ -418,7 +455,7 @@ completed chain still needs final task-level verification.
 
 The handoff journal (turns, reviewed ranges, findings, reported checks, archived
 handoff patches) is AltCLI data under the controller data directory, not part
-of the repository. On the Console, expand **Command history** immediately above the agent panes
+of the repository. In Console, open **Activity → Command history**
 and choose **Export history** to download the current worktree’s runs, turns
 and journal as JSON. Keep these exports with your backups,
 because cloning the repository cannot recover them. Removing a task worktree in
@@ -443,14 +480,16 @@ does not pause them. Resolve outstanding work before starting another run.
 
 ## Stage relay
 
-On a task branch, select two peers and choose **Implementation → Control → Stage relay**
+On a task branch, select two peers and choose **Control → Implement → Stage relay**
 to review uncommitted work. **Commit relay** is the task-branch default. On `main` or
 the recorded default branch, Control opens on **Stage relay**. Enable or disable new Stage relay runs
 in **Settings → Host configuration**. The run is bound to the branch and commit shown at start and
 pauses if either changes. Its `relay` instruction rule and staging contract are
-documented in [SKILLS.md](SKILLS.md#mapping-relay-to-the-skill). This option does
-not change Plan, which can start in a clean checkout on an integration branch.
-Committed Implementation requires a task branch.
+documented in [SKILLS.md](SKILLS.md#mapping-relay-to-the-skill). Direct Stage reviews of new work
+include the original brief. The complete review prompt with its command marker
+must fit 2,000 UTF-8 bytes. Stage after planning provides the full approved
+brief and frozen plan through a per-turn text file outside the checkout.
+The reviewer stages accepted changes. You make the final commit.
 
 ## Verify before regular use
 

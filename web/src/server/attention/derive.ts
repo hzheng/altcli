@@ -32,11 +32,11 @@ const BLOCKERS: Record<RunBlocker, string> = {
 };
 const NEEDS: Record<PlanNeed, string> = {
   approval: 'Plan ready for your approval', disagreement: 'Plan disagreement needs your decision',
-  branch: 'Plan agreed; choose its implementation branch', continuation: 'Plan agreed; continue to Implementation yourself',
+  relay: 'Plan agreed. Confirm its handoff', branch: 'Plan agreed; choose its implementation branch', continuation: 'Plan agreed; continue to Implementation yourself',
 };
 type Phase = Extract<AttentionSubject, { type: 'run' }>['phase'];
-const PHASES: Record<Phase, string> = { implementation: 'Implementation', plan: 'Plan', standalone: 'Send', stage: 'Stage relay', legacy: 'Pre-upgrade relay' };
-const phaseOf = (run: RelayRun): Phase => run.implementation ? 'implementation' : run.planning ? 'plan' : run.standalone ? 'standalone' : run.stage ? 'stage' : 'legacy';
+const PHASES: Record<Phase, string> = { implementation: 'Implementation', plan: 'Plan', discuss: 'Discuss', standalone: 'Send', stage: 'Stage relay', legacy: 'Pre-upgrade relay' };
+const phaseOf = (run: RelayRun): Phase => run.discussion ? 'discuss' : run.implementation ? 'implementation' : run.planning && !run.stage ? 'plan' : run.standalone ? 'standalone' : run.stage ? 'stage' : 'legacy';
 /** The run's kind as Attention names it, for messages that point the owner to it. */
 export const runPhaseName = (run: RelayRun): string => PHASES[phaseOf(run)];
 
@@ -71,7 +71,7 @@ export function runAttention(run: RelayRun, execution: Execution | undefined, ch
   const plan = run.planning;
   if (run.status === 'waiting' && plan && !run.implementation && plan.step === 'checkpoint' && !plan.next) {
     const need: PlanNeed | null = !planAgreed(plan) ? 'disagreement' : plan.request.requireApproval ? 'approval'
-      : !plan.request.implementation.branch ? 'branch' : !run.autoContinue ? 'continuation' : null;
+      : !plan.request.implementation.relay ? 'relay' : !plan.request.implementation.branch ? 'branch' : !run.autoContinue ? 'continuation' : null;
     if (!need) return null;
     const condition = { kind: 'plan', need, commandId: run.currentCommandId, epoch: plan.epoch, briefRevision: plan.briefRevision,
       policyRevision: plan.policyRevision, roster: plan.required, revision: plan.current?.revision ?? null, hash: plan.current?.hash ?? null,

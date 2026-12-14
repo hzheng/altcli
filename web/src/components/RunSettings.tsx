@@ -1,6 +1,7 @@
 'use client';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent } from 'react';
 import type { BranchConsent, CollaborationPolicy, WorkspaceGit } from '../contracts/implementation';
+import type { PlanRelay } from '../contracts/planning';
 import type { PhasePreferences } from '../contracts/projects';
 import type { ManagedSession } from '../contracts/workflow';
 import { useRemembered, type PageMemory } from '../client/memory';
@@ -26,7 +27,8 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   saved: { value: PhasePreferences; save: (next: PhasePreferences) => Promise<SaveResult> }, stageRequested = false) {
   const at = (field: string) => `${prefix}:${phase}:${field}`;
   const [policy, setPolicy] = useRemembered<CollaborationPolicy>(at('policy'), 'peer', memory);
-  const stage = stageRequested && (git?.integration === true || policy === 'peer');
+  const [relay, setRelay] = useRemembered<PlanRelay | null>(at('relay'), null, memory);
+  const stage = phase === 'plan' ? relay === 'stage' : stageRequested && policy === 'peer';
   const [worker, setWorker] = useRemembered(at('worker'), '', memory);
   const [actor, setActor] = useRemembered(at('actor'), '', memory);
   const [choice, setChoice] = useRemembered<string | null>(at('branch'), null, memory);
@@ -43,12 +45,12 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   const log = logDraft ?? prefs.logPath;
   const planning = phase === 'plan';
   const solo = members.length === 1;
-  const selectedPolicy: CollaborationPolicy = solo ? 'solo' : stage ? 'peer' : policy;
+  const selectedPolicy: CollaborationPolicy = solo ? 'solo' : policy;
   const workerId = members.includes(worker) ? worker : members[0];
   // The journal lives in AltCLI; mirroring it into a tracked file is an explicit project preference, off by default.
   const logPath = trackLog && log.trim() ? log.trim() : undefined;
   // An integration branch is a starting point only: the picker never offers to continue on it, and the server refuses it too.
-  const branchChoice = choice ?? (git?.branch && !git.integration ? 'stay' : '');
+  const branchChoice = planning && relay !== 'commit' ? '' : choice ?? (git?.branch && !git.integration ? 'stay' : '');
   // Staying on an existing task branch keeps its permanent baseline; when it cannot be inferred, the user confirms it.
   const needsBaseline = branchChoice === 'stay' && !!git && !git.integration && git.taskBase !== git.head;
   const taskBase = baseline ?? git?.taskBase ?? '';
@@ -67,7 +69,7 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   const branchReason = issue?.reason ?? '';
   const branch = (): BranchConsent => ({ branch: git!.branch, head: git!.head, ...(branchChoice === 'new' ? { newBranch: branchName.trim() } : needsBaseline ? { taskBase: taskBase.trim() } : {}) });
   /** Every displayed value a confirmation depends on; a change, including one saved in another window, revokes readiness. */
-  const consent = [phase, stage, selectedPolicy, workerId, planning ? actor : null, branchChoice, branchName, taskBase, automatic, requireApproval, limit, pauseOnObjection, logPath ?? null];
+  const consent = [phase, stage, relay, selectedPolicy, workerId, actor, branchChoice, branchName, taskBase, automatic, requireApproval, limit, pauseOnObjection, logPath ?? null];
   const update = (change: Partial<PhasePreferences>) => saved.save({ ...prefs, ...change });
   const setAutomatic = (value: boolean) => { void update({ automatic: value }); };
   const setPauseOnObjection = (value: boolean) => { void update({ pauseOnObjection: value }); };
@@ -88,7 +90,7 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
       if (result !== 'failed') setLog((current) => current === logDraft ? null : current);
     });
   };
-  return { phase, planning, stage, policy, setPolicy, worker, setWorker, actor, setActor, choice, setChoice, branchName, setBranchName, baseline, setBaseline,
+  return { phase, planning, stage, relay, setRelay, policy, setPolicy, worker, setWorker, actor, setActor, choice, setChoice, branchName, setBranchName, baseline, setBaseline,
     trackLog, setTrackLog, log, setLog, commitLog, automatic, setAutomatic, limit, limitText, setLimit, commitLimit, pauseOnObjection, setPauseOnObjection,
     requireApproval, setRequireApproval, solo, selectedPolicy, workerId, logPath, branchChoice, needsBaseline, taskBase, limitValid, reviewTaskBase, issue, branchReason, branch, consent };
 }
@@ -97,35 +99,26 @@ export type RunSettings = ReturnType<typeof useRunSettings>;
 const policyName = (policy: CollaborationPolicy) => policy === 'solo' ? 'Solo work' : policy === 'peer' ? 'Peer relay' : 'Worker + reviewer';
 const commitOnEnter = (commit: () => void) => (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } };
 
-export function RunSettingsRow({ children, settings: s, notice, owned, agentCount, agentsOpen, settingsOpen, onAgentsToggle, onSettingsToggle, onProjects, onPhase }: {
-  children: ReactNode; settings: RunSettings; notice: string; owned: boolean; agentCount: number; agentsOpen: boolean; settingsOpen: boolean;
-  onAgentsToggle: () => void; onSettingsToggle: () => void; onProjects: () => void; onPhase: (phase: Phase) => void;
+export function RunSettingsRow({ settings: s, notice, owned, settingsOpen, onSettingsToggle, onProjects, discuss }: {
+  settings: RunSettings; notice: string; owned: boolean; settingsOpen: boolean;
+  onSettingsToggle: () => void; onProjects: () => void; discuss: boolean;
 }) {
+  if (discuss && (owned || !notice)) return null;
   return <section className="run-settings" id="run-settings" aria-label={s.planning ? 'Plan settings' : 'Implementation settings'}>
-    {!owned && <div className="segmented" role="group" aria-label="Phase">
-      <button type="button" className={s.planning ? 'selected' : 'quiet'} aria-pressed={s.planning} onClick={() => onPhase('plan')}>Plan</button>
-      <button type="button" className={s.planning ? 'quiet' : 'selected'} aria-pressed={!s.planning} onClick={() => onPhase('implementation')}>Implementation</button>
-    </div>}
-    {children}
-    <span className="row-toggles">
-      <button id="checkout-agents-entry" type="button" className="quiet settings-toggle" aria-expanded={agentsOpen} aria-controls="checkout-agents" onClick={onAgentsToggle}>Agents ({agentCount})</button>
-      <button type="button" className="quiet settings-toggle" disabled={!!notice} title={notice || undefined} aria-expanded={!notice && settingsOpen}
-        aria-controls={`${s.phase}-settings-editor`} onClick={onSettingsToggle}>Run settings</button>
-    </span>
+    {!discuss && <button id="run-settings-entry" type="button" className="quiet settings-toggle" disabled={!!notice} title={notice || undefined} aria-expanded={!notice && settingsOpen}
+      aria-controls={`${s.phase}-settings-editor`} onClick={onSettingsToggle}>Run settings</button>}
     {!owned && (notice ? <span className="group-notice">{notice} <button className="inline-link" onClick={onProjects}>Choose agents</button></span>
-      : s.issue && <button className="quiet settings-warning" onClick={onSettingsToggle} title={s.issue.reason}>{s.issue.label}</button>)}
+      : !discuss && s.issue && <button className="quiet settings-warning" onClick={onSettingsToggle} title={s.issue.reason}>{s.issue.label}</button>)}
   </section>;
 }
 
-/** The next run's settings, opened from the toolbar's Settings toggle. */
-export function RunSettingsEditor({ settings, git, members, sessions, displayed, disabled, notice, projectName, groupName, open, saving }: {
+/** The next run's settings, opened from the Control header. */
+export function RunSettingsEditor({ settings, git, members, sessions, disabled, notice, projectName, groupName, open, onClose, saving }: {
   settings: RunSettings; git?: WorkspaceGit; members: string[]; sessions: ManagedSession[];
-  /** The displayed pane's agent, the default first implementer. */
-  displayed?: string;
   disabled: boolean;
   notice?: string;
   /** Where the Collaboration settings section is saved. */
-  projectName?: string; groupName?: string; open: boolean; saving: boolean;
+  projectName?: string; groupName?: string; open: boolean; onClose: () => void; saving: boolean;
 }) {
   const s = settings; const planning = s.planning;
   const label = (id?: string) => sessions.find((session) => session.id === id)?.label ?? id ?? 'agent';
@@ -143,21 +136,23 @@ export function RunSettingsEditor({ settings, git, members, sessions, displayed,
     ...(s.logPath ? [`Tracked log ${s.logPath}`] : []),
   ];
   if (notice) return null;
-  return <div className="settings-editor" id={`${s.phase}-settings-editor`} hidden={!open}>
-    <h3>Next run <HelpTip label="About Phase" help="These settings prepare a future run. The current run keeps its agreed settings." /></h3>
+  return <section className="settings-editor" id={`${s.phase}-settings-editor`} aria-label="Run settings" hidden={!open}>
+    <div className="section-heading">
+      <h3>Next run <HelpTip label="About Phase" help="These settings prepare a future run. The current run keeps its agreed settings." /></h3>
+      <button type="button" className="quiet" onClick={onClose}>Close</button>
+    </div>
     <ul className="settings-facts">{summary.map(fact => <li key={fact}>{fact}</li>)}</ul>
     <p className="fine">Group {groupName} · {members.map(label).join(' ⇄ ')}</p>
     {s.branchReason && <p className="notice">{s.branchReason}</p>}
     {git?.integration && !s.stage && <p className="fine">{git.branch} is an integration branch: a starting point, not an implementation branch.</p>}
     <div className="register-grid">
       {planning && <p className="muted field-wide">Workspace group: {members.map(label).join(' ⇄ ')}. Every planner is required; the same group continues into Implementation.</p>}
-      <div className="field"><label htmlFor={`${s.phase}-collaboration`}>{planning ? 'After planning: collaboration' : 'Collaboration'}</label><select id={`${s.phase}-collaboration`} disabled={off || s.solo || s.stage} value={s.stage ? 'stage' : s.selectedPolicy} onChange={(e) => s.setPolicy(e.target.value as CollaborationPolicy)}>
-        {s.stage ? <option value="stage">Stage relay</option> : s.solo ? <option value="solo">Solo work</option> : <><option value="peer">Peer relay</option><option value="worker_reviewer">Worker + reviewer</option></>}</select>
+      <div className="field"><label htmlFor={`${s.phase}-collaboration`}>{planning ? 'After planning: collaboration' : 'Collaboration'}</label><select id={`${s.phase}-collaboration`} disabled={off || s.solo} value={s.selectedPolicy} onChange={(e) => { s.setPolicy(e.target.value as CollaborationPolicy); if (planning) s.setRelay(null); }}>
+        {s.solo ? <option value="solo">Solo work</option> : <><option value="peer">Peer relay</option><option value="worker_reviewer">Worker + reviewer</option></>}</select>
         {s.stage && <small>On {git?.branch}: peer review of uncommitted changes. Accepted changes are staged and you make the final commit. {git?.integration ? 'For committed relays, open a task worktree in Projects or start Plan.' : 'Choose Commit relay to work with committed changes.'}</small>}</div>
       {!s.stage && s.selectedPolicy === 'worker_reviewer' && <div className="field"><label htmlFor={`${s.phase}-worker`}>Worker</label><select id={`${s.phase}-worker`} value={s.workerId} disabled={off} onChange={(e) => s.setWorker(e.target.value)}>
         {members.map((id) => <option key={id} value={id}>{label(id)}</option>)}</select><small>The other member reviews without editing project files.</small></div>}
-      {planning && s.selectedPolicy === 'peer' && <div className="field"><label htmlFor="first-implementer">First implementer</label><select id="first-implementer" value={members.includes(s.actor) ? s.actor : members.includes(displayed ?? '') ? displayed : members[0]} disabled={off} onChange={(e) => s.setActor(e.target.value)}>{members.map((id) => <option key={id} value={id}>{label(id)}</option>)}</select></div>}
-      {!s.stage && <div className="field"><label htmlFor={`${s.phase}-branch-choice`}>Implementation branch</label><select id={`${s.phase}-branch-choice`} value={s.branchChoice} disabled={off} onChange={(e) => s.setChoice(e.target.value)}>
+      {!s.stage && (!planning || s.relay === 'commit') && <div className="field"><label htmlFor={`${s.phase}-branch-choice`}>Implementation branch</label><select id={`${s.phase}-branch-choice`} value={s.branchChoice} disabled={off} onChange={(e) => s.setChoice(e.target.value)}>
         <option value="">{planning ? 'Decide at the plan checkpoint' : 'Choose…'}</option>{git?.branch && !git.integration && <option value="stay">Continue on {git.branch}</option>}<option value="new">Create and check out a new branch</option></select>
         {git?.integration && <small>{git.branch} stays clean: task work and review commits go to a task branch, created here or as a task worktree in Projects. Integrate the accepted result afterwards with a separate squash merge or pull request.</small>}</div>}
       {!s.stage && s.branchChoice === 'new' && <div className="field"><label htmlFor={`${s.phase}-new-branch`}>New branch name</label><input id={`${s.phase}-new-branch`} value={s.branchName} disabled={off} placeholder="task/my-change" onChange={(e) => s.setBranchName(e.target.value)} /></div>}
@@ -165,7 +160,8 @@ export function RunSettingsEditor({ settings, git, members, sessions, displayed,
         <small>{git?.taskBase ? 'Inferred from the nearest integration branch; confirm or correct it. It is recorded permanently for this task.' : 'Where this task began cannot be inferred unambiguously from the integration branches (diverged tips or criss-cross history). Enter the commit; it is recorded permanently for this task.'}</small></div>}
     </div>
     <section className="agreement" aria-labelledby={`${s.phase}-collaboration-settings`}><h3 id={`${s.phase}-collaboration-settings`}>Collaboration settings</h3>
-      {saving && <p className="fine" role="status">Saving collaboration settings…</p>}
+      {/* Reserve the line: Control actions sit just below, and a shift can drop a click that blurred a typed limit. */}
+      <p className="fine settings-saving" role="status">{saving && 'Saving collaboration settings…'}</p>
       <p className="fine saved-scope">Saved on this host for every worktree of {projectName ?? 'this project'}. A run keeps the values it started with.</p>
       {!s.stage && <><label className="readiness"><input type="checkbox" checked={s.trackLog} disabled={off} onChange={(e) => s.setTrackLog(e.target.checked)} />Also track the journal in the repository</label>
         {s.trackLog ? <><label>Tracked relay log<input aria-label="Tracked relay log" value={s.log} disabled={off} onChange={(e) => s.setLog(e.target.value)} onBlur={s.commitLog} onKeyDown={commitOnEnter(s.commitLog)} /></label>
@@ -178,8 +174,7 @@ export function RunSettingsEditor({ settings, git, members, sessions, displayed,
         onChange={(e) => s.setLimit(e.target.value)} onBlur={s.commitLimit} onKeyDown={commitOnEnter(s.commitLimit)} /></label>
       {!s.stage && <><label className="readiness"><input type="checkbox" checked={s.pauseOnObjection} disabled={off} onChange={(e) => s.setPauseOnObjection(e.target.checked)} />Pause on a reviewer objection</label>
       <p className="fine">{s.pauseOnObjection ? 'An objection waits for you; Next turn sends the findings to the author.' : 'An objection is sent straight back to the author as the next automatic turn, within the turn budget. A finding that needs a human decision still pauses.'}</p></>}
-      {planning && <><label className="readiness"><input type="checkbox" checked={s.requireApproval} disabled={off} onChange={(e) => s.setRequireApproval(e.target.checked)} />Require my approval before implementation</label>
-        <p className="fine">{s.requireApproval ? 'Agreement always waits for your approval.' : s.automatic ? 'You preauthorize Implementation after agreement, subject to branch consent and all safety checks.' : 'Approval is waived, but Implementation still waits for your explicit continuation.'} This choice is not saved.</p></>}</>}
+      </>}
     </section>
-  </div>;
+  </section>;
 }

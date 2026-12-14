@@ -5,12 +5,15 @@ import type { AttachmentDescriptor } from './attachments.ts';
 export type PlanAction = 'draft' | 'synthesize' | 'review' | 'revise';
 export type PlanOutcome = 'complete' | 'accept' | 'object' | 'blocked';
 /** Implementation membership and branch consent are separate from planning membership/approval. */
-export type PlannedImplementation = Omit<ImplementationStart, 'requestId' | 'text' | 'kind' | 'autoContinue' | 'turnLimit' | 'confirmReady' | 'reviewBase' | 'branch' | 'keyboardSettlement' | 'attachments'> & { branch: BranchConsent | null };
+export type PlanRelay = 'stage' | 'commit';
+export type PlannedImplementation = Omit<ImplementationStart, 'requestId' | 'text' | 'kind' | 'autoContinue' | 'turnLimit' | 'confirmReady' | 'reviewBase' | 'branch' | 'keyboardSettlement' | 'attachments'> & { branch: BranchConsent | null; relay?: PlanRelay | null };
 export interface PlanStart {
   requestId: string;
   groupId: string;
   groupRevision: number;
   registrations: Record<string, string>;
+  /** Receives the first dispatch and synthesizes the two independent drafts. */
+  firstPlannerId?: string;
   text: string;
   baseline: { branch: string | null; head: string };
   autoContinue: boolean;
@@ -108,7 +111,7 @@ export interface PlanningRun {
   /** Canonical absolute <data directory>/plans/<run ID>, holding every draft and plan.md; runs never write plans into the checkout. */
   directory: string;
   planPath: string;
-  /** Ordered, N-shaped roster/assignments; dispatch cap is currently two, concurrency one. */
+  /** Up to two initial drafts run together. Later assignments have one writer. */
   required: string[];
   drafts: Record<string, DraftAssignment>;
   step: 'drafts' | 'synthesis' | 'refinement' | 'checkpoint' | 'implemented';
@@ -145,6 +148,8 @@ export interface PlanDecision {
   text?: string;
   agentId?: string;
   overrideReason?: string;
+  /** Fills a deferred choice at approval. */
+  relay?: PlanRelay;
   /** Supplies missing branch consent, never changes the recorded members or roles. */
   branch?: BranchConsent;
   confirmReady: true;

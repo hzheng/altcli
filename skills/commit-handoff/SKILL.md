@@ -84,6 +84,10 @@ standard Git environment/index. When `logPath` is set, the log and its parent
 directories must not be symlinks or ignored; never force-add the log or change
 ignore rules to publish.
 
+For both review actions, check the incoming change against `task` and any
+frozen plan for omitted requirements as well as defects. Keep the review note
+separate from that brief. The review range and permissions stay as assigned.
+
 Follow the assigned action:
 
 - `work`: with `commitOnly`, publish the snapshot described above. Otherwise
