@@ -3261,7 +3261,7 @@ components:
         updatedAt: {"type":"string"}
         implementation: {"$ref":"#/components/schemas/ImplementationRun"}
         planning: {"$ref":"#/components/schemas/PlanningRun"}
-        stageBrief: {type: string, description: Original text supplied as context on automatic Stage reviews.}
+        stageBrief: {type: string, description: Original text for automatic Stage reviews and a peer's first correction when the initial review raises an objection.}
         discussion: {$ref: '#/components/schemas/DiscussionRun'}
         standalone: {"$ref":"#/components/schemas/StandaloneStart"}
         attachments: {"type":"array","items":{"$ref":"#/components/schemas/AttachmentDescriptor"},"description":"Images frozen and pinned at admission; never expired automatically."}

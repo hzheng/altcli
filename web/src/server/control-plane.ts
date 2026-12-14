@@ -99,6 +99,7 @@ export class ControlPlane {
   private readonly checking = new Map<string, Promise<void>>();
   private readonly wakeups = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly draftCompletions = new Map<string, Promise<HookReceipt>>();
+  private readonly arrivingCompletions = new Set<Pick<HookEvent, 'commandId' | 'sessionId' | 'sourceTurnId'>>();
   /** Ephemeral identity proposals. Discovery never writes registrations or starts work. */
   private readonly discovered = new Map<string, ManagedSession>();
   private readonly stateObservation = new ObservedRead<WorkflowState>(2000);
@@ -1731,9 +1732,17 @@ export class ControlPlane {
       if (turn) this.deferClaudeHook(turn, input, prior);
       return prior;
     }
+    // An answer can race the asynchronous capture of a result. Track each arrival separately,
+    // including concurrent duplicate hooks. Only WorkflowStore can accept a completion.
+    const completion = input.event === 'turn_complete' && input.commandId
+      ? { commandId: input.commandId, sessionId: input.sessionId, sourceTurnId: input.sourceTurnId } : undefined;
+    if (completion) this.arrivingCompletions.add(completion);
     this.lifecycleRevision++; this.lifecycleObservations++;
     try { return await this.recordObservedEvent(input); }
-    finally { this.lifecycleRevision++; this.lifecycleObservations--; }
+    finally {
+      if (completion) this.arrivingCompletions.delete(completion);
+      this.lifecycleRevision++; this.lifecycleObservations--;
+    }
   }
   private async recordObservedEvent(input: HookEvent): Promise<HookReceipt> {
     const panes = [...this.store.sessions() as ManagedSession[], ...this.discovered.values()].filter((s) => s.identity.socketPath === input.socketPath && s.identity.paneId === input.paneId);
@@ -1904,6 +1913,8 @@ export class ControlPlane {
     const prior = run.interaction;
     const scopes = [run.lockKey];
     const native = this.nativeIn(scopes);
+    const completing = () => [...this.arrivingCompletions].some(c => c.commandId === input.commandId &&
+      c.sessionId === input.sessionId && c.sourceTurnId === input.sourceTurnId);
     let record: InteractionRecord = { input, repository: run.repository, status: 'recorded', error: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     this.store.db.transaction(() => {
       if (this.interactions.pending(run.id) || this.store.activeFor(run.repository)) throw new AppError('DELIVERY_PENDING', 'Inspect the unresolved input before sending again.', 409);
@@ -1921,7 +1932,8 @@ export class ControlPlane {
         if (!turn || !this.workflow.canUpdateTerminal(current, turn) || current.interaction?.revision !== input.expectedRevision + 1 ||
             this.nativeIn(scopes).revision !== native.revision || !isDeepStrictEqual(input.terminalTurn, this.activity.terminalTurn(participant, input.sessionId)))
           throw new AppError('INTERACTION_CHANGED', 'The terminal follow-up changed before typing.', 409);
-      } else if (current.status !== 'running' || current.pauseRequested || current.interaction?.fault || !this.workflow.assigned(current, input.commandId) || turn?.status !== 'delivered' || turn.completion) throw new AppError('INTERACTION_CHANGED', 'The assignment changed before typing.', 409);
+      } else if (current.status !== 'running' || current.pauseRequested || current.interaction?.fault || !this.workflow.assigned(current, input.commandId) ||
+          turn?.status !== 'delivered' || turn.completion || completing()) throw new AppError('INTERACTION_CHANGED', 'The assignment changed before typing.', 409);
     } catch (error) {
       record = { ...record, status: 'rejected', error: messageOf(error), updatedAt: new Date().toISOString() };
       this.store.db.transaction(() => { this.interactions.save(record); this.workflow.rejectInteraction(run.id, prior); }).immediate();
@@ -1932,7 +1944,7 @@ export class ControlPlane {
       if (input.purpose === 'key') await this.adapter.press(participant, input.key!);
       else await this.adapter.send(participant, input.text!);
       record = { ...record, status: 'delivered', updatedAt: new Date().toISOString(),
-        ...(!input.terminalTurn && this.workflow.execution(input.commandId)?.completion ? { overlappedCompletion: true as const } : {}) };
+        ...(!input.terminalTurn && (completing() || this.workflow.execution(input.commandId)?.completion) ? { overlappedCompletion: true as const } : {}) };
     } catch (error) {
       record = { ...record, status: 'uncertain', error: messageOf(error), updatedAt: new Date().toISOString() };
       this.workflow.pause(run.id, 'Terminal input may have occurred. Inspect it; it will never be replayed.');
@@ -2182,8 +2194,17 @@ export class ControlPlane {
       if (this.config.mode !== 'mock' && !this.activity.settledTurn(member, completion)) {
         const proof = await this.launches.recoveryActivity(member);
         if (!proof || (completion && (proof.state !== 'idle' || proof.session !== completion.sessionId ||
-            proof.turn !== completion.sourceTurnId || proof.startedAt !== completion.startedAt || proof.origin?.pid !== member.cliPid)))
+            proof.turn !== completion.sourceTurnId || proof.startedAt !== completion.startedAt || proof.origin?.pid !== member.cliPid))) {
+          // A startup or idle report for a different turn cannot settle a saved completion.
+          const current = this.activity.read(member);
+          if (this.restartTurns.has(run.currentCommandId) && (proof || current.updatedAt === null || current.state === 'ready' || current.state === 'idle')) {
+            const reason = proof ? `The current report from ${member.label} does not match the saved turn.`
+              : `AltCLI cannot verify ${member.label}’s activity while the server was offline.`;
+            const limit = last?.status === 'finished' ? ' A session start or new prompt cannot verify the finished turn.' : '';
+            throw new AppError('OFFLINE_ACTIVITY', `${reason}${limit} The run still owns this checkout. Inspect the terminal.`, 409);
+          }
           throw new AppError('UNKNOWN_ACTIVITY', `Waiting for current native activity from ${member.label}. Inspect its hook coverage.`, 409);
+        }
       }
       const processes = await this.adapter.processes(member);
       const original = last?.baselineProcesses ?? cp?.processes[member.id] ?? [];
@@ -2426,6 +2447,8 @@ export class ControlPlane {
       if (!this.store.db.open) return;
       const transient = error instanceof AppError && ['INPUT_BUSY','BACKGROUND_ACTIVE','BACKGROUND_PENDING','UNKNOWN_ACTIVITY','INPUT_PENDING'].includes(error.code);
       if (this.workflow.owner(run.lockKey) === id) {
+        if (error instanceof AppError && error.code === 'OFFLINE_ACTIVITY')
+          description.next = 'Recheck requires fresh evidence from the original agent. Taking control ends this run.';
         show(transient ? 'pending' : 'inspect', messageOf(error));
         if (transient || expected !== evidence()) this.queueRecovery(id, attempt);
       }

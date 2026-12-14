@@ -2146,6 +2146,23 @@ test('recovery requires inspection when an answer receipt overlaps the source co
   assert.equal(run(input.runId).recovery?.state, 'confirm');
   assert.equal(sent.length, 1);
 });
+test('an answer is refused before typing if the completion arrived during preflight', async () => {
+  const input = await interactionStart();
+  publish(input.runId, true);
+  let finishing!: ReturnType<ControlPlane['recordEvent']>;
+  adapter.preflight = async () => {
+    adapter.preflight = async () => {};
+    finishing = plane.recordEvent(event(input.runId, codexNative));
+  };
+  const record = await plane.submitInteraction({ ...input, purpose: 'answer' });
+  assert.equal(plane.workflow.execution(input.runId)!.completion, undefined);
+  await finishing;
+  assert.equal(record.status, 'rejected');
+  assert.ok(!sent.includes(input.text));
+  assert.equal(sent.length, 2);
+  assert.equal(run(input.runId).automaticTurns, 1);
+  assert.equal(run(input.runId).interaction?.active, false);
+});
 test('recovery refuses a checkpoint that lacks native lifecycle evidence', async () => {
   const input = await interactionStart(); await plane.submitInteraction(input);
   publish(input.runId, true); await complete(input.runId);

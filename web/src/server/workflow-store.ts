@@ -599,9 +599,11 @@ export class WorkflowStore {
     const nextId = randomUUID();
     // Objection remediation is authoring work, not a review of the author's own diff. Send a normal instruction whose
     // handoff returns a changed worktree to the reviewer; do not invoke the review-handoff skill on the author.
+    // When Stage starts with a review, its first objection can be the peer's first assignment.
+    const context = turn.commandId === run.id && run.stageBrief ? `\n\nOriginal request (context only):\n${run.stageBrief}` : '';
     const nextInput: StartInput = objectionReason
       ? { requestId: nextId, agentId: partner.id, kind: 'instruction',
-          text: `Address objection: ${objectionReason}\n\nMake the required changes, leave them unstaged, and then return the work for relay review.`,
+          text: `Address objection: ${objectionReason}\n\nMake the required changes, leave them unstaged, and then return the work for relay review.${context}`,
           handoff: true, confirmReady: true }
       : { requestId: nextId, agentId: partner.id, kind: 'relay', text: stageReviewContext(run.stageBrief), confirmReady: true };
     if (run.planning?.frozen) nextInput.text = this.stagePlanText(nextId, nextInput.kind, objectionReason);

@@ -940,30 +940,46 @@ function nativeTurn(id: string) {
   const t = plane.workflow.execution(id)!;
   return { cliPid: t.agentId === 'codex' ? '100' : '101', startedAt: '2026-12-13T10:00:00.000Z' };
 }
-async function restarted() {
+async function restarted(mode: 'mock' | 'tmux' = 'mock') {
   await plane.terminals.shutdown();
   store.close(); store = new Store(join(directory, 'metadata'));
-  plane = new ControlPlane(new Controller(config(), store, adapter));
+  plane = new ControlPlane(new Controller({ ...config(), mode }, store, adapter));
   await plane.recovered;
 }
-for (const reply of ['answer', 'detail', 'keyboard'] as const) test(`recovery grants exactly one synthesis after a clarification via ${reply}`, async () => {
+for (const reply of ['answer', 'overlap', 'peer finishing', 'detail', 'keyboard'] as const) test(`recovery grants exactly one synthesis after a clarification via ${reply}`, async () => {
   recoveryPanes();
   const input = request(), id = input.requestId;
   await plane.submitPlan(input);
   const last = run(id).planning!.drafts.claude!.commandId;
   await plane.recordEvent(event(last, { ...nativeTurn(last), event: 'turn_started' }));
-  publish(id, 'Original Codex draft'); await complete(id, nativeTurn(id));
+  publish(id, 'Original Codex draft');
+  if (reply !== 'peer finishing') await complete(id, nativeTurn(id));
+  const done = event(last, nativeTurn(last));
+  const original = publish(last, 'Original Claude draft');
+  const automatic = reply === 'answer' || reply === 'peer finishing';
   if (reply === 'keyboard') {
     const keyboard = await acquireKeyboard(plane, 'claude');
     await plane.terminals.input(keyboard.opened.connectionId, { generation: keyboard.result.generation, seq: 1, encoding: 'utf8', data: 'yes' });
-  } else await plane.submitInteraction({ requestId: randomUUID(), runId: id, commandId: last, agentId: 'claude',
-    registrationId: input.registrations.claude!, sessionId: 'session-claude', sourceTurnId: `turn-${last}`,
-    expectedRevision: 0, purpose: reply, text: 'Keep the first choice.', confirmPresent: true });
-  const original = publish(last, 'Original Claude draft');
-  const done = event(last, nativeTurn(last));
-  await plane.recordEvent(done);
-  if (reply !== 'answer') {
+  } else {
+    const send = adapter.send;
+    let finishing: ReturnType<ControlPlane['recordEvent']> | undefined;
+    if (reply === 'overlap' || reply === 'peer finishing') adapter.send = async (session, text) => {
+      await send(session, text);
+      // The hook arrives before the write receipt, but draft capture finishes afterwards.
+      finishing = plane.recordEvent(reply === 'overlap' ? done : event(id, nativeTurn(id)));
+    };
+    const receipt = await plane.submitInteraction({ requestId: randomUUID(), runId: id, commandId: last, agentId: 'claude',
+      registrationId: input.registrations.claude!, sessionId: 'session-claude', sourceTurnId: `turn-${last}`,
+      expectedRevision: 0, purpose: reply === 'detail' ? 'detail' : 'answer', text: 'Keep the first choice.', confirmPresent: true });
+    adapter.send = send;
+    assert.equal(plane.workflow.execution(last)!.completion, undefined);
+    await finishing;
+    assert.equal(receipt.overlappedCompletion, reply === 'overlap' ? true : undefined);
+  }
+  if (reply !== 'overlap') await plane.recordEvent(done);
+  if (!automatic) {
     assert.equal(run(id).recovery?.state, 'confirm', run(id).recovery?.detail);
+    assert.equal(plane.workflow.turns(id).length, 2);
     const stale = run(id).recovery!.revision;
     store.db.prepare('DELETE FROM checkpoints WHERE run_id=?').run(id);
     await restarted();
@@ -986,21 +1002,24 @@ for (const reply of ['answer', 'detail', 'keyboard'] as const) test(`recovery gr
   assert.equal(sent.length, reply === 'keyboard' ? 3 : 4); // Raw typing bypasses the command transport.
   assert.equal(plane.authority.pending().length, 0);
   assert.equal(plane.workflow.turns(id).length, 3);
-  assert.equal((store.db.prepare("SELECT count(*) n FROM recovery_decisions WHERE action='prompt'").get() as {n:number}).n, reply === 'answer' ? 0 : 1);
+  assert.equal((store.db.prepare("SELECT count(*) n FROM recovery_decisions WHERE action='prompt'").get() as {n:number}).n, automatic ? 0 : 1);
 });
-test('recovery observes both surviving planners and drains one completion per draft', async () => {
+for (const mode of ['mock', 'tmux'] as const) test(`recovery observes both surviving planners and drains one completion per draft (${mode})`, async () => {
   recoveryPanes();
   const input = request(), id = input.requestId; await plane.submitPlan(input);
   const other = run(id).planning!.drafts.claude!.commandId;
-  await plane.recordEvent(event(other, { ...nativeTurn(other), event: 'turn_started' }));
-  await restarted();
+  const started = (command: string) => plane.recordEvent(event(command, { ...nativeTurn(command), event: 'turn_started' }));
+  if (mode === 'mock') await started(other);
+  await restarted(mode);
+  // In tmux mode both original workers report their own starts and finishes after restart.
+  if (mode === 'tmux') { await started(id); await started(other); }
   publish(id); publish(other);
   await Promise.all([id, other, other].map(command => plane.recordEvent(event(command, nativeTurn(command)))));
   await waitFor(() => sent.length === 3);
   const saved = run(id);
   assert.equal(assignment(saved.currentCommandId).identity.action, 'synthesize');
   assert.equal(saved.automaticTurns, 2);
-  await restarted();
+  await restarted(mode);
   assert.equal(sent.length, 3); assert.equal(run(id).currentCommandId, saved.currentCommandId);
 });
 for (const changed of [false, true]) test(`recovery of a saved synthesis checks every draft receipt (changed=${changed})`, async () => {
@@ -1023,6 +1042,68 @@ for (const changed of [false, true]) test(`recovery of a saved synthesis checks 
   assert.equal(run(id).automaticTurns, saved.automaticTurns);
   assert.equal(plane.workflow.owner(saved.lockKey), id);
   if (changed) assert.match(run(id).recovery!.detail, /draft receipt/);
+});
+test('tmux recovery keeps a saved synthesis under inspection until both quiet agents have current evidence', async () => {
+  recoveryPanes();
+  const input = request(), id = input.requestId;
+  await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.claude!.commandId;
+  publish(id); await complete(id, nativeTurn(id));
+  plane.workflow.claim = () => null;
+  publish(other); await complete(other, nativeTurn(other));
+  const saved = run(id);
+  // Real recovery checks and disposable Git checkout, with simulated foreground processes.
+  for (let i = 0; i < 2; i++) {
+    await restarted('tmux');
+    const held = run(id).recovery!;
+    assert.equal(held.state, 'inspect', held.detail);
+    assert.match(held.detail, /Claude Code.*offline/);
+    assert.match(held.next, /Recheck.*ends this run/);
+    assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'planned');
+    assert.equal(plane.workflow.owner(saved.lockKey), id);
+    assert.equal(sent.length, 2);
+    await assert.rejects(async () => plane.action({ action: 'resume', runId: id, expectedCommandId: saved.currentCommandId,
+      expectedRevision: held.revision, confirmReady: true }));
+    await plane.recordEvent(event(other, nativeTurn(other))); // A duplicate receipt cannot prove present activity.
+  }
+  const inspect = () => plane.action({ action: 'inspect', runId: id, expectedCommandId: saved.currentCommandId,
+    expectedRevision: run(id).recovery!.revision, confirmReady: true });
+  const revision = run(id).recovery!.revision;
+  await assert.rejects(async () => inspect(), /offline/);
+  assert.equal(run(id).recovery!.revision, revision);
+  assert.equal(sent.length, 2);
+  // A session startup can make the badge read Ready but cannot verify the saved draft turn.
+  const claude = saved.participants.find(member => member.id === 'claude')!;
+  await plane.recordEvent({ event: 'session_started', source: 'claude', startSource: 'resume', sessionId: 'session-claude',
+    identity: claude.identity, paneId: claude.identity.paneId, socketPath: claude.identity.socketPath,
+    cliPid: claude.cliPid!, startedAt: '2026-12-13T10:05:00.000Z' });
+  await waitFor(() => run(id).recovery?.revision !== revision);
+  assert.equal(run(id).recovery?.state, 'inspect', run(id).recovery?.detail);
+  assert.match(run(id).recovery!.detail, /cannot verify the finished turn/);
+  assert.equal(plane.workflow.owner(saved.lockKey), id);
+  assert.equal(sent.length, 2);
+  // Simulate an adapter that can verify the full interval for the exact source turns.
+  let codexTurn: string | null = null;
+  plane.launches.recoveryActivity = async member => {
+    const turn = member.id === 'codex' ? codexTurn : `turn-${other}`;
+    if (!turn) return null;
+    const command = member.id === 'codex' ? id : other;
+    const { cliPid, startedAt } = nativeTurn(command);
+    return { origin: { pid: cliPid, start: 'Sun Dec 13 09:00:00 2026' }, session: `session-${member.id}`, turn,
+      startedAt, state: 'idle', resumeId: null, seq: 2, at: startedAt, completionSequence: 1, detail: 'Simulated provider proof.' };
+  };
+  await assert.rejects(async () => inspect(), /Codex.*offline/);
+  assert.equal(sent.length, 2);
+  codexTurn = 'another-turn';
+  await assert.rejects(async () => inspect(), /Codex.*does not match/);
+  assert.equal(run(id).recovery?.state, 'inspect');
+  assert.equal(sent.length, 2);
+  codexTurn = `turn-${id}`;
+  await inspect();
+  assert.equal(sent.length, 3);
+  assert.equal(run(id).currentCommandId, saved.currentCommandId);
+  assert.equal(run(id).automaticTurns, saved.automaticTurns);
+  assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'delivered');
 });
 for (const relay of ['commit','stage'] as const) test(`recovery waits for the explicit relay choice then preserves the unsent ${relay} grant`, async () => {
   recoveryPanes(); plane.config.legacyEnabled = true;

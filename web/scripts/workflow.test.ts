@@ -546,6 +546,30 @@ test('Stage carries the complete request across objection correction and review,
   await complete(correction, { outcome: undefined });
   assert.ok(sent[3]!.text.includes(text)); assert.equal(plane.workflow.run(command.requestId)!.automaticTurns, 3);
 });
+test('a direct Stage review passes the original context to the peer correcting the first objection', async () => {
+  const text = 'Fix the import.\nAlso reject duplicate names.';
+  const command = start({ text, autoContinue: true });
+  await plane.submit(command);
+  const objection = event(command.requestId, { outcome: 'strong_objection', reason: 'Duplicate names still pass.' });
+  await plane.recordEvent(objection); await plane.recordEvent(objection);
+  const run = plane.workflow.run(command.requestId)!;
+  const correction = plane.workflow.execution(run.currentCommandId)!;
+  assert.deepEqual(sent.map(s => s.agent), ['codex', 'claude']);
+  assert.equal(correction.input.kind, 'instruction'); assert.equal(correction.input.handoff, true);
+  assert.match(sent[1]!.text, /^Address objection: Duplicate names still pass\./);
+  assert.match(sent[1]!.text, /leave them unstaged/);
+  assert.ok(sent[1]!.text.endsWith(`Original request (context only):\n${text} [altcli-command:${correction.commandId}]`));
+  assert.equal(run.automaticTurns, 1);
+});
+test('a direct Stage correction that cannot fit the original context stays owned without a partial send', async () => {
+  const command = start({ text: 'é'.repeat(900), autoContinue: true });
+  await plane.submit(command);
+  await complete(command.requestId, { outcome: 'strong_objection', reason: 'The import still silently accepts duplicate names.' });
+  const run = plane.workflow.run(command.requestId)!;
+  assert.match(run.reason, /2,000/);
+  assert.equal(run.status, 'paused'); assert.equal(plane.workflow.owner(run.lockKey), run.id);
+  assert.equal(run.automaticTurns, 0); assert.equal(sent.length, 1);
+});
 test('Stage refuses an oversized reviewer prompt even when the worker prompt fits', async () => {
   const command = start({ kind: 'instruction', text: 'é'.repeat(950), handoff: true });
   await assert.rejects(plane.submit(command), /2,000/);
