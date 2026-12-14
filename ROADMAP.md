@@ -2,13 +2,13 @@
 
 **December 14, 2026.** The shared request, Discuss, Plan handoff and recovery changes
 (D58–D61) are implemented locally. **A quiet agent can block a handoff after restart.**
-Surviving workers can still report their own turns. The installed adapters lack proof
-of activity during an outage for agents that already finished. Phone notices can
-proceed in parallel.
+Surviving workers can still report their own turns. [Installed-provider checks](docs/TESTING.md#quiet-writers-after-restart)
+found no way to verify a quiet agent's activity during an outage. Owner attestation
+remains an open decision. Phone notices can proceed in parallel.
 
 | Priority | Next work | Success for the owner |
 | --- | --- | --- |
-| 1 | [Recover quiet agents after restart](#quiet-agents-after-restart) | With verified activity, resume the saved handoff once or restore the exact owner decision. Keep the run under inspection wherever proof is missing. |
+| 1 | [Decide whether to allow owner attestation after restart](#quiet-agents-after-restart) | Decide how to handle a quiet agent when its provider cannot prove activity. Until then, keep the saved handoff under inspection. |
 | 2 | [W4 · Phone notices](#w4--send-one-ntfy-compatible-notice), then [W3 · Setup items](#w3--surface-uncertain-setup-work) | Leave the browser and receive one notice when a decision is needed. Open the exact issue, including uncertain setup work once W3 lands. |
 | 3 | [W0 · Qualify a Claude Code release](#w0--qualify-a-claude-code-release-locally) | Test an unlisted installation locally and use it for Background if it passes. Recheck after an upgrade. |
 | 4 | [I2 · Recorded membership and registration](#i2--use-recorded-membership-everywhere) | Register a repository in Projects. Only its recorded workspaces and agents can join a run. |
@@ -41,6 +41,7 @@ See [Recovering a handoff](docs/WORKFLOWS.md#recovering-a-handoff) and the Decem
 | --- | --- |
 | An answer races completion of its own command, session and source turn | Refuse a late answer before typing. If the hook arrives during the write, require inspection even when result capture finishes later. A different planner finishing leaves the answer eligible for automatic continuation. |
 | A quiet checkout agent has no current activity evidence after restart | Show **Inspect the handoff** with the agent's name. Keep the queued work and owner. A startup report or an idle report for a different turn leaves the handoff under inspection. |
+| Another server imports a newer turn, or a hook file is unprocessed, while a saved handoff resumes after restart | Recheck each launched writer's journal inside the decision. Keep the owner, queued work and budget. A callback that leaves the last native observation unchanged does not block. |
 | Stage starts with existing changes and the first reviewer objects | Include the original context in the peer's first correction. Preserve the staging contract. If the full instruction and marker exceed 2,000 UTF-8 bytes, pause without sending or spending a turn. |
 
 ### Quiet agents after restart
@@ -53,25 +54,22 @@ to a different turn. The installed `RecoveryEvidence` in `web/src/server/launche
 supplies no `activityBoundary` to bridge that gap. A saved synthesis, Stage review,
 Plan decision or **Continue** can therefore remain blocked indefinitely.
 
-**Next work — provider proof**
+**Provider checks, December 14.** In [isolated probes](docs/TESTING.md#quiet-writers-after-restart),
+both providers completed an extra turn without advancing the app's journal. The
+foreground process and conversation stayed the same. Adopted agents had no launch
+journal. No tested version qualified for automatic recovery of quiet agents.
 
-1. For each installed Codex and Claude Code version, determine whether the original
-   foreground process can prove the current conversation, turn and activity throughout
-   the outage. Record coverage separately for app-launched and adopted agents.
-2. Where supported, match the process generation and provider boundary to the gap-free
-   hook journal in `coveredActivity`. Recheck the saved results, every writer and the
-   original authorization. Claim only a proven unsent assignment. Restore a waiting
-   decision without granting consent.
-3. Keep ownership and identify the missing evidence when verification fails. A previous
-   idle badge, transcript, duplicate hook, elapsed time or **Mark ready** cannot authorize
-   dispatch. **Take control** ends the run and discards its queued handoff.
+The server checks recorded process generations and journal gaps on restart. A quiet
+writer needs independent evidence matching the launch stream, conversation, turn
+and activity in `coveredActivity`. A saved completion must match the same receipt.
+The positive path has simulated coverage only. An earlier idle badge, transcript,
+duplicate hook, elapsed time or **Mark ready** cannot authorize dispatch.
 
 **Open policy question.** Allowing an owner to attest that a named agent is idle would
 change the evidence requirement. It needs a separate decision and amendments to
 ADR-0011 and ADR-0020 before implementation. Keep this outside the provider work.
-Uncertain deliveries must never be replayed. If step 1 finds no way to verify activity
-for an installed provider, address [owner attestation](docs/OPEN-DECISIONS.md) next.
-Without that evidence, saved handoffs and decisions that depend on it stay under inspection.
+Address [owner attestation](docs/OPEN-DECISIONS.md) next. Uncertain deliveries must
+never be replayed. **Take control** ends the run and discards its queued handoff.
 
 **Exit checks.** Use a disposable checkout, private tmux server and one backend on the
 agents' hook port. Close browsers and disable Background. Record the installed versions

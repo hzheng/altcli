@@ -11,6 +11,8 @@ import { contextKey } from '../../hooks/protocol.mjs';
 import { Store, STORE_SCHEMA } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
+import { importAgentJournal, newAgent, saveAgent } from '../src/server/agent-records.ts';
+import { finish, reserve, streamKey } from '../src/server/observation-spool.mjs';
 import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
 import { loadConfig } from '../src/server/config.ts';
 import { resolveWorktree } from '../src/server/worktree.ts';
@@ -26,6 +28,7 @@ import type { LaunchBatch } from '../src/contracts/launches.ts';
 import type { PlanDecision, PlanResult, PlanStart, PlanningAssignment } from '../src/contracts/planning.ts';
 import type { HookEvent, ManagedSession } from '../src/contracts/workflow.ts';
 import { acquireKeyboard } from './lib/keyboard.ts';
+import { recordManagedPanes } from './lib/managed-launch.ts';
 import { png, upload } from './lib/images.ts';
 
 // Real disposable Git/SQLite/files, fake terminal delivery and correlated lifecycle evidence.
@@ -1004,6 +1007,21 @@ for (const reply of ['answer', 'overlap', 'peer finishing', 'detail', 'keyboard'
   assert.equal(plane.workflow.turns(id).length, 3);
   assert.equal((store.db.prepare("SELECT count(*) n FROM recovery_decisions WHERE action='prompt'").get() as {n:number}).n, automatic ? 0 : 1);
 });
+test('Discuss keeps the saved answer while the other original worker finishes after restart', async () => {
+  recoveryPanes();
+  const input = discussion(), id = input.requestId;
+  await plane.submitDiscussion(input);
+  answer(id, 'Saved'); await complete(id, nativeTurn(id));
+  const other = run(id).currentCommandId;
+  await restarted('tmux');
+  assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  answer(other, 'Survived'); await complete(other, nativeTurn(other));
+  await plane.recordEvent(event(other, nativeTurn(other)));
+  assert.equal(run(id).status, 'completed');
+  assert.deepEqual(run(id).discussion!.answers.map(a => a.text), ['Saved', 'Survived']);
+  assert.equal(plane.workflow.owner(run(id).lockKey), null);
+  assert.equal(sent.length, 2);
+});
 for (const mode of ['mock', 'tmux'] as const) test(`recovery observes both surviving planners and drains one completion per draft (${mode})`, async () => {
   recoveryPanes();
   const input = request(), id = input.requestId; await plane.submitPlan(input);
@@ -1021,6 +1039,98 @@ for (const mode of ['mock', 'tmux'] as const) test(`recovery observes both survi
   assert.equal(saved.automaticTurns, 2);
   await restarted(mode);
   assert.equal(sent.length, 3); assert.equal(run(id).currentCommandId, saved.currentCommandId);
+});
+for (const change of ['new turn', 'new turn without hint', 'unfinished hook', 'no activity', 'no journal'] as const) test(`restart rechecks the writer journal inside the handoff decision (${change})`, async t => {
+  recoveryPanes();
+  const codex = store.sessions().find(s => s.id === 'codex') as ManagedSession;
+  const cliPid = codex.identity.panePid;
+  adapter.foregrounds.set(codex.id, cliPid); store.saveSession({ ...codex, cliPid } as ManagedSession);
+  const input = request(), id = input.requestId; await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.claude!.commandId;
+  await restarted('tmux');
+  recordManagedPanes(store, codex.worktree!, (await adapter.listPanes()).filter(p => p.identity.paneId === codex.identity.paneId));
+  const item = plane.launches.batches()[0]!.items[0]!;
+  item.generation = 1;
+  // Simulate process inspection. The second connection imports real journal files.
+  plane.launches.verifyRestartWriter = async member => member.id === codex.id ? item : undefined;
+  const origin = { pid: cliPid, start: 'Sun Dec 13 09:00:00 2026' }, sessionId = randomUUID();
+  const at = nativeTurn(id).startedAt, journalRoot = join(directory, 'hook-events');
+  saveAgent(store.db, { ...newAgent(item, at)!, cliStart: origin.start, journalRoot });
+  const key = streamKey(item.id, item.identity, item.sessionId, item.windowId)!;
+  const observation = { provider: 'codex', origin, session: sessionId, turn: `turn-${id}`, at, startedAt: at };
+  const peer = new Store(join(directory, 'metadata'));
+  t.after(() => peer.close());
+  await plane.recordEvent(event(other, { ...nativeTurn(other), event: 'turn_started' }));
+  publish(id); publish(other);
+  for (const kind of ['turn_started', 'turn_complete'] as const) {
+    let spool: HookEvent['spool'];
+    if (change !== 'no journal') {
+      const position = finish(reserve(journalRoot, key), { ...observation, event: kind, settled: kind === 'turn_complete', background: 'clear' });
+      importAgentJournal(peer.db, item);
+      if (change !== 'new turn without hint') spool = position;
+    }
+    await plane.recordEvent(event(id, { event: kind, sessionId, cliPid, startedAt: at, spool }));
+  }
+  const decide = plane.workflow.decideRecovery.bind(plane.workflow);
+  let changed = false;
+  t.mock.method(plane.workflow, 'decideRecovery', (...args: Parameters<typeof decide>) => {
+    if (!changed && args[4] === 'completion' && change !== 'no journal') {
+      changed = true;
+      const slot = reserve(journalRoot, key);
+      if (change !== 'unfinished hook') {
+        finish(slot, { ...observation, event: change === 'no activity' ? 'none' : 'turn_started',
+          turn: 'external', startedAt: '2026-12-13T10:01:00.000Z' });
+        importAgentJournal(peer.db, item);
+      }
+    }
+    return decide(...args);
+  });
+  const done = event(other, nativeTurn(other));
+  await plane.recordEvent(done); await plane.recordEvent(done);
+  await waitFor(() => sent.length === 3 || run(id).recovery?.state === 'inspect');
+  assert.equal(changed, change !== 'no journal');
+  if (change === 'no activity' || change === 'no journal') {
+    assert.equal(sent.length, 3);
+    assert.equal(assignment(run(id).currentCommandId).identity.action, 'synthesize');
+  } else {
+    assert.match(run(id).recovery!.detail, /Codex.*hook journal/);
+    assert.equal(plane.workflow.owner(run(id).lockKey), id);
+    assert.equal(run(id).automaticTurns, 1);
+    assert.equal(plane.workflow.turns(id).length, 2);
+    assert.equal(sent.length, 2);
+  }
+});
+test('a delayed startup from an unselected writer in a subdirectory cannot authorize synthesis after restart', async () => {
+  const sub = join(root, 'sub'); mkdirSync(sub);
+  const inspect = adapter.inspect.bind(adapter), list = adapter.listPanes.bind(adapter);
+  adapter.inspect = async id => ({ ...await inspect(id), cwd: id === '%3' ? sub : root });
+  adapter.listPanes = async () => (await list()).filter(p => p.identity.paneId !== '%2');
+  const extra = { ...store.sessions().find(s => s.id === 'codex') as ManagedSession, id: 'extra', label: 'Side writer',
+    registrationId: randomUUID(), cliPid: '103', cwd: sub, identity: (await adapter.inspect('%3')).identity };
+  adapter.foregrounds.set(extra.id, extra.cliPid); store.saveSession(extra);
+  const input = request(), id = input.requestId; await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.claude!.commandId;
+  await restarted('tmux');
+  await plane.recordEvent({ event: 'session_started', source: 'codex', startSource: 'startup', sessionId: 'session-extra',
+    identity: extra.identity, paneId: extra.identity.paneId, socketPath: extra.identity.socketPath,
+    cliPid: extra.cliPid, startedAt: '2026-12-13T10:05:00.000Z' });
+  assert.equal(plane['activity'].read(extra).state, 'ready');
+  for (const command of [id, other]) {
+    await plane.recordEvent(event(command, { ...nativeTurn(command), event: 'turn_started' }));
+    publish(command); await plane.recordEvent(event(command, nativeTurn(command)));
+  }
+  await waitFor(() => run(id).recovery?.state === 'inspect');
+  assert.match(run(id).recovery!.detail, /Side writer.*offline/);
+  adapter.foregrounds.set(extra.id, '104');
+  await assert.rejects(async () => plane.action({ action: 'inspect', runId: id, expectedCommandId: run(id).currentCommandId,
+    expectedRevision: run(id).recovery!.revision, confirmReady: true }), /Side writer.*foreground process changed/);
+  adapter.foregrounds.set(extra.id, extra.cliPid);
+  const original = await adapter.inspect('%0');
+  adapter.inspect = async id => id === '%0' ? { ...original, identity: { ...original.identity, panePid: '12' } } : inspect(id);
+  await assert.rejects(async () => plane.action({ action: 'inspect', runId: id, expectedCommandId: run(id).currentCommandId,
+    expectedRevision: run(id).recovery!.revision, confirmReady: true }), /Codex.*tmux identity changed/);
+  assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.equal(sent.length, 2);
 });
 for (const changed of [false, true]) test(`recovery of a saved synthesis checks every draft receipt (changed=${changed})`, async () => {
   recoveryPanes();
@@ -1043,6 +1153,11 @@ for (const changed of [false, true]) test(`recovery of a saved synthesis checks 
   assert.equal(plane.workflow.owner(saved.lockKey), id);
   if (changed) assert.match(run(id).recovery!.detail, /draft receipt/);
 });
+function simulatedProof(command: string, turn = `turn-${command}`) {
+  const { cliPid, startedAt, sessionId, completionSequence } = plane.workflow.execution(command)!.completion!;
+  return { origin: { pid: cliPid!, start: 'Sun Dec 13 09:00:00 2026' }, session: sessionId!, turn,
+    startedAt: startedAt!, state: 'idle' as const, resumeId: null, seq: 2, at: startedAt!, completionSequence: completionSequence ?? 0, detail: 'Simulated provider proof.' };
+}
 test('tmux recovery keeps a saved synthesis under inspection until both quiet agents have current evidence', async () => {
   recoveryPanes();
   const input = request(), id = input.requestId;
@@ -1087,10 +1202,7 @@ test('tmux recovery keeps a saved synthesis under inspection until both quiet ag
   plane.launches.recoveryActivity = async member => {
     const turn = member.id === 'codex' ? codexTurn : `turn-${other}`;
     if (!turn) return null;
-    const command = member.id === 'codex' ? id : other;
-    const { cliPid, startedAt } = nativeTurn(command);
-    return { origin: { pid: cliPid, start: 'Sun Dec 13 09:00:00 2026' }, session: `session-${member.id}`, turn,
-      startedAt, state: 'idle', resumeId: null, seq: 2, at: startedAt, completionSequence: 1, detail: 'Simulated provider proof.' };
+    return simulatedProof(member.id === 'codex' ? id : other, turn);
   };
   await assert.rejects(async () => inspect(), /Codex.*offline/);
   assert.equal(sent.length, 2);
@@ -1104,6 +1216,31 @@ test('tmux recovery keeps a saved synthesis under inspection until both quiet ag
   assert.equal(run(id).currentCommandId, saved.currentCommandId);
   assert.equal(run(id).automaticTurns, saved.automaticTurns);
   assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'delivered');
+});
+test('quiet writers block Plan approval until verification restores the same owner decision', async () => {
+  recoveryPanes();
+  const input = request(), id = input.requestId; await plane.submitPlan(input);
+  plane.config.mode = 'tmux'; // Capture the real branch in the waiting checkpoint.
+  for (let n = 0; n < 4; n++) {
+    const command = run(id).currentCommandId;
+    const native = { ...nativeTurn(command), startedAt: `2026-12-13T10:0${n}:00.000Z` };
+    await plane.recordEvent(event(command, { ...native, event: 'turn_started' }));
+    publish(command); await plane.recordEvent(event(command, native));
+  }
+  const saved = run(id);
+  await restarted('tmux');
+  assert.equal(run(id).recovery?.state, 'inspect');
+  assert.match(run(id).recovery!.detail, /offline/);
+  await assert.rejects(plane.decidePlan(decision(id)), /settled planning boundary/);
+  plane.launches.recoveryActivity = async (_, completion) => simulatedProof(completion!.commandId!);
+  await plane.action({ action: 'inspect', runId: id, expectedCommandId: saved.currentCommandId,
+    expectedRevision: run(id).recovery!.revision, confirmReady: true });
+  assert.equal(run(id).recovery, undefined);
+  assert.equal(run(id).status, 'waiting');
+  assert.deepEqual(run(id).planning, saved.planning);
+  assert.equal(run(id).planning!.frozen, null);
+  assert.equal(plane.workflow.owner(saved.lockKey), id);
+  assert.equal(sent.length, 4);
 });
 for (const relay of ['commit','stage'] as const) test(`recovery waits for the explicit relay choice then preserves the unsent ${relay} grant`, async () => {
   recoveryPanes(); plane.config.legacyEnabled = true;

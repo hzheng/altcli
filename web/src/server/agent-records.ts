@@ -95,7 +95,12 @@ export function retireCheckout(db:Database.Database,worktree:LaunchItem['worktre
 
 interface Observation { event:string; provider:string; session:string|null; origin?:{pid:string;start:string}; name:string; at:string;
   startSource?:string; turn?:string; startedAt?:string; settled?:boolean; background?:string; completionSequence?:number; seq:number }
-interface Snapshot { resumeId:string|null; origin:Observation['origin']; session:string; turn:string|null; startedAt:string|null; state:NonNullable<AgentRecovery['lastActivity']>['state']; seq:number; at:string; completionSequence:number }
+interface Snapshot { resumeId:string|null; origin:Observation['origin']; session:string; turn:string|null; startedAt:string|null; state:NonNullable<AgentRecovery['lastActivity']>['state']; seq:number; at:string; completionSequence:number; background?:string }
+/** Independent foreground evidence covering the interval through this exact launch journal position. */
+export interface ActivityBoundary {
+  id: string; pid: string; start: string; key: string; seq: number;
+  turn: string | null; state: Snapshot['state'];
+}
 const isTime=(s:unknown)=>typeof s==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s)&&Number.isFinite(Date.parse(s));
 export function savedConversation(record:AgentRecord) {
   const latest=record.history[0];
@@ -144,7 +149,7 @@ function fold(record:AgentRecord,item:LaunchInstance,raw:Observation,prior:Snaps
   if(raw.event==='turn_complete'&&matching&&(prior.state==='idle'||raw.completionSequence&&raw.completionSequence<=prior.completionSequence))return prior;
   const state=raw.event==='turn_started'?'working':raw.event==='session_started'?'ready':raw.event==='turn_interrupted'?'interrupted':
     record.provider==='claude'&&raw.background==='active'?'working':raw.settled&&(record.provider==='codex'||raw.background==='clear')?'idle':'unknown';
-  return {resumeId:raw.startSource==='resume'?selected:matching?prior.resumeId:null,origin:raw.origin,session:selected,turn:raw.turn??null,startedAt:raw.startedAt??null,state,seq:raw.seq,at:raw.at,completionSequence:raw.completionSequence??0};
+  return {resumeId:raw.startSource==='resume'?selected:matching?prior.resumeId:null,origin:raw.origin,session:selected,turn:raw.turn??null,startedAt:raw.startedAt??null,state,seq:raw.seq,at:raw.at,completionSequence:raw.completionSequence??0,background:raw.background};
 }
 // Only a recorded full tmux identity chooses the stream. No path, pointer or event from this importer enters workflow delivery.
 export function importAgentJournal(db:Database.Database,item:LaunchInstance) {
@@ -194,21 +199,38 @@ export function stepAttempt(db:Database.Database,id:string,step:string) {
   db.prepare('UPDATE recovery_attempts SET status=? WHERE id=?').run(step,id);
 }
 
-/** Re-read the disk tail after reading the provider boundary. A cursor by itself can never prove coverage. */
-export function coveredActivity(db:Database.Database,item:LaunchInstance,record:AgentRecord,boundary:{id:string;pid:string;start:string;seq:number},nativeOnly=false) {
-  const key=streamKey(item.id,item.identity,item.sessionId,item.windowId);if(!key||item.identity?.panePid!==boundary.pid)return null;
-  const row=db.prepare('SELECT c.seq,c.gap,a.value FROM hook_spool_cursors c JOIN agent_activity a ON a.stream=c.stream WHERE c.stream=?').get(key) as {seq:number;gap:string|null;value:string}|undefined;
-  if(!row||row.gap||row.seq!==boundary.seq)return null;
-  const saved:Snapshot|null=JSON.parse(row.value);
-  if(!saved||saved.seq>row.seq||saved.origin?.pid!==boundary.pid||saved.origin.start!==boundary.start||saved.session!==boundary.id)return null;
+/** A second listener may already have imported a newer observation. Also check reservations still on disk.
+ * Only an absent journal returns undefined. An incomplete or unreadable journal returns null. */
+export function currentJournal(db:Database.Database,item:LaunchInstance,record:AgentRecord) {
+  const key=streamKey(item.id,item.identity,item.sessionId,item.windowId);
+  if(!key)return null;
+  const row=db.prepare('SELECT c.seq,c.gap,a.value FROM hook_spool_cursors c LEFT JOIN agent_activity a ON a.stream=c.stream WHERE c.stream=?').get(key) as {seq:number;gap:string|null;value:string|null}|undefined;
+  if(row?.gap)return null;
   try {
-    const tail=journalEntries(record.journalRoot??defaultRoot(),key,row.seq,1);
+    const tail=journalEntries(record.journalRoot??defaultRoot(),key,row?.seq??0,1);
     if(tail.gap||tail.entries.length)return null;
+    if(!row)return undefined;
+    if(!row.value)return null;
+    const saved:Snapshot|null=JSON.parse(row.value);
+    if(!saved||saved.seq>row.seq||!saved.origin||saved.origin.pid!==item.identity?.panePid||saved.origin.start!==record.cliStart)return null;
+    return {key,seq:row.seq,saved};
+  }catch(error){return !row&&(error as NodeJS.ErrnoException).code==='ENOENT'?undefined:null;}
+}
+
+/** Re-read the disk tail after reading the provider boundary. A cursor by itself can never prove coverage. */
+export function coveredActivity(db:Database.Database,item:LaunchInstance,record:AgentRecord,boundary:ActivityBoundary,nativeOnly=false) {
+  const journal=currentJournal(db,item,record);
+  if(!journal||journal.key!==boundary.key||journal.seq!==boundary.seq||item.identity?.panePid!==boundary.pid||record.cliStart!==boundary.start)return null;
+  const {key,seq,saved}=journal;
+  if(saved.session!==boundary.id||saved.turn!==boundary.turn||saved.state!==boundary.state)return null;
+  if(nativeOnly && saved.state==='idle' && (!saved.turn||!saved.startedAt||
+    !(saved.background==='clear'||record.provider==='codex'&&saved.background==='unknown')))return null;
+  try {
     const i=item.identity!;
     const liveKey=JSON.stringify([record.provider,i.socketPath,i.serverPid,i.serverStarted,i.paneId,i.panePid,boundary.pid]);
     const live=db.prepare('SELECT value FROM agent_activity WHERE stream=?').get('live:'+liveKey) as {value:string}|undefined;
     const acknowledged=live&&JSON.parse(live.value);
-    if(!nativeOnly&&acknowledged?.humanConfirmed&&acknowledged.spool?.key===key&&acknowledged.spool.seq===row.seq&&
+    if(!nativeOnly&&acknowledged?.humanConfirmed&&acknowledged.spool?.key===key&&acknowledged.spool.seq===seq&&
       acknowledged.cliStart===boundary.start&&isTime(acknowledged.updatedAt)&&acknowledged.updatedAt>=saved.at){
       return {...saved,state:'ready' as const,at:acknowledged.updatedAt,detail:acknowledged.provenance==='delegated'
         ?'Readiness was acknowledged under your saved risk permission.':'Readiness was confirmed by you after inspecting the terminal.'};

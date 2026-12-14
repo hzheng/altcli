@@ -38,7 +38,7 @@ export async function hasCurrentNativeBinding(input: HookEvent, directory = join
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536) return false;
     const saved = JSON.parse(await readFile(path, 'utf8')); const c = saved.context;
     if (c?.source !== input.source || c.sessionId !== input.sessionId || c.sourceTurnId !== input.sourceTurnId ||
-        c.cliPid !== input.cliPid || c.startedAt !== input.startedAt || !isDeepStrictEqual(c.identity, input.identity)) return false;
+        c.cliPid !== input.cliPid || c.startedAt !== input.startedAt || c.commandId !== input.commandId || !isDeepStrictEqual(c.identity, input.identity)) return false;
     if (input.event === 'turn_started') return saved.phase === 'active' && c.commandId === undefined &&
       saved.completionSequence === undefined && (input.source === 'codex' || saved.pairing === 'native');
     return input.source === 'codex' ? saved.phase === (input.event === 'turn_interrupted' ? 'interrupted' : 'active')
@@ -176,7 +176,14 @@ export class AgentActivityTracker {
     const observed = session.cliPid ? this.observations.get(this.key(session, session.cliPid)) : undefined;
     return !!observed && !observed.humanConfirmed && ['idle', 'ready'].includes(observed.state) &&
       (!completion || (observed.state === 'idle' && observed.sessionId === completion.sessionId &&
+        observed.commandId === completion.commandId && observed.completionSequence === completion.completionSequence &&
         observed.sourceTurnId === completion.sourceTurnId && observed.startedAt === completion.startedAt));
+  }
+  /** Diagnostic only. A shared report never fills a missing local observation. */
+  hasSharedReport(session: ManagedSession) {
+    if (!session.cliPid) return false;
+    const key = this.key(session, session.cliPid), saved = this.saved(key);
+    return saved?.provenance === 'native' && saved.updatedAt > this.boot && !this.observations.has(key);
   }
   /** Native evidence for a Git mutation, never a display acknowledgement. The caller must also inspect all live pane
    * processes: Codex cannot report in-process background state, whereas Claude must explicitly report clear. */
@@ -237,10 +244,10 @@ export class AgentActivityTracker {
     let completion = prior;
     if (!matches) {
       if (prior?.sourceTurnId || (prior?.sessionId && prior.sessionId !== input.sessionId) || !await this.currentBinding(input)) return;
-      completion = { sessionId: input.sessionId, sourceTurnId: input.sourceTurnId!, startedAt: input.startedAt,
+      completion = { sessionId: input.sessionId, sourceTurnId: input.sourceTurnId!, startedAt: input.startedAt, commandId: input.commandId,
         state: 'unknown', updatedAt: '', detail: '', finished: false };
     }
-    if (!completion || completion.finished) return;
+    if (!completion || completion.finished || completion.commandId !== input.commandId) return;
     if (input.completionSequence !== undefined && input.completionSequence <= (completion.completionSequence ?? 0)) return;
     if (this.observations.get(key) !== prior) return;
     completion.finished = true; completion.updatedAt = new Date().toISOString();

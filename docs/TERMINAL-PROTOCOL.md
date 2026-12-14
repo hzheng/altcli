@@ -485,6 +485,12 @@ Missing sequences, unfinished writes, overflow and unreadable files leave a gap.
 Older launches write under the default hook-events directory. New launches receive
 the installation-specific directory through `ALTCLI_HOOK_EVENTS`.
 
+When recovering a handoff after restart, the controller rechecks each journaled
+writer inside the decision transaction. A newer turn imported by another server
+or an unprocessed hook on disk holds the handoff for inspection. An imported
+callback that leaves the last native observation unchanged preserves the original
+receipt. The journal alone cannot establish that a quiet agent is idle.
+
 SessionStart source and SessionEnd reason are observations. Clear, fork and
 compaction do not complete workflow commands. A later callback cannot prove that
 its session was selected later. Historical IDs are available in Projects. On loss

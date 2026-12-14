@@ -1061,7 +1061,7 @@ export class ControlPlane {
       if (!classification.eligible || classification.kind !== member.agentType) throw new AppError('INELIGIBLE_AGENT', `${member.label}: ${classification.reason ?? 'The CLI type no longer matches its registered agent.'}`, 409);
       assertIdentity(member, observed);
       if (mode === 'input') await this.adapter.preflight(member);
-      if ((this.config.mode === 'tmux' && !member.cliPid) || (member.cliPid && await this.adapter.foreground(member) !== member.cliPid)) throw new AppError('TARGET_CHANGED', 'Re-register the current CLI instance before starting implementation.', 409);
+      if ((this.config.mode === 'tmux' && !member.cliPid) || (member.cliPid && await this.adapter.foreground(member) !== member.cliPid)) throw new AppError('TARGET_CHANGED', `${member.label}’s foreground process changed or cannot be verified. Re-register the current CLI instance before starting a new run.`, 409);
       const liveCwd = this.config.mode === 'mock' ? pane.cwd : await realpath(pane.cwd);
       if ((cwd && liveCwd !== cwd) || (member.cwd && member.cwd !== liveCwd)) throw new AppError('DIFFERENT_DIRECTORY', 'Every group member must remain in the same canonical current directory.', 409);
       if (this.config.mode === 'tmux' && !sameWorktree(await resolveWorktree(liveCwd), member.worktree)) throw new AppError('TARGET_CHANGED', 'The canonical worktree or index changed.', 409);
@@ -1963,9 +1963,12 @@ export class ControlPlane {
     const discovery = await this.workspaceInventory();
     if (discovery.error) throw new AppError('UNKNOWN_ACTIVITY', 'Pane inventory is unavailable.', 409);
     const workspaces = discovery.directories.filter((w) => w.worktree.indexPath === run.lockKey);
-    if (workspaces.some((w) => w.agents.some((a) => !a.eligible || !a.session))) throw new AppError('UNKNOWN_ACTIVITY', 'Every checkout pane must have a verified agent identity.', 409);
-    const sessions = workspaces.flatMap((w) => w.agents.map((a) => a.session!));
-    if (!run.participants.every((p) => sessions.some((s) => s.id === p.id && s.registrationId === p.registrationId))) throw new AppError('TARGET_CHANGED', 'A participant is missing or changed.', 409);
+    const agents = workspaces.flatMap(w => w.agents);
+    const unknown = agents.find(a => !a.eligible || !a.session);
+    if (unknown) throw new AppError('UNKNOWN_ACTIVITY', `Every checkout pane must have a verified agent identity. Inspect ${unknown.label} (${unknown.location}).`, 409);
+    const sessions = agents.map(a => a.session!);
+    const missing = run.participants.find(p => !sessions.some(s => s.id === p.id && s.registrationId === p.registrationId));
+    if (missing) throw new AppError('TARGET_CHANGED', `${missing.label} is missing or changed. Inspect the original participant.`, 409);
     for (const s of sessions) {
       await this.validateMembers([s], s.cwd, true, 'observe');
       if (!recovery && this.config.mode !== 'mock' && !['idle','ready'].includes(this.activity.read(s).state)) throw new AppError('UNKNOWN_ACTIVITY', 'Every checkout agent must have current settled native activity.', 409);
@@ -2080,12 +2083,14 @@ export class ControlPlane {
       if (processes.some((p) => !(s.agentType === 'codex' && isCodexHelper(p.command)) && !cp.processes[s.id]?.some((b) => b.pid === p.pid && b.command === p.command))) throw new AppError('BACKGROUND_ACTIVE', 'New background processes remain. Inspect all checkout writers.', 409);
     }
     if (await this.readWorktree(run.repository) !== cp.fingerprint || (this.config.mode !== 'mock' && await currentBranch(run.repository) !== cp.branch)) throw new AppError('CHECKPOINT_CHANGED', 'The checkout changed after the validated result.', 409);
+    let checkJournals: (() => void) | undefined;
     if (input.action === 'review_input') {
       const periods = run.interaction?.keyboardIds?.map(id => this.authority.get(id)) ?? [];
-      await this.verifyHandoff(run, this.workflow.turns(run.id), this.workflow.execution(run.currentCommandId)!, periods);
+      checkJournals = await this.verifyHandoff(run, this.workflow.turns(run.id), this.workflow.execution(run.currentCommandId)!, periods);
     }
     this.store.db.transaction(() => {
       if (this.interactions.duplicateDecision(input)) return;
+      checkJournals?.();
       if (this.nativeIn(scopes).active || this.nativeIn(scopes).revision !== nativeRevision || this.recoveryEvidence(this.workflow.run(run.id)!) !== stamp || this.interactions.checkpoint(run.id)?.revision !== cp.revision || this.interactions.pending(run.id)) throw new AppError('CHECKPOINT_CHANGED', 'New activity invalidated this confirmation.', 409);
       if (run.interaction?.keyboardIds?.some(id => !accounted(this.authority.get(id)))) throw new AppError('INPUT_PENDING', 'A keyboard write cannot be accounted for. Inspect it before takeover.', 409);
       if (input.action === 'restore') this.workflow.restoreCheckpoint(run.id, input.commandId);
@@ -2187,25 +2192,32 @@ export class ControlPlane {
       if (!isDeepStrictEqual(panes.map(p => [p.identity, p.cwd, p.dead]), period.panes.map(p => [p.identity, p.cwd, p.dead])))
         throw new AppError('INPUT_INVENTORY', 'A pane moved, changed or exited during keyboard input.', 409);
     }
+    const restarting = this.config.mode === 'tmux' && this.restartTurns.has(run.currentCommandId);
+    const journals: Array<() => void> = [];
     for (const member of sessions) {
       const last = [...turns].reverse().find(t => t.agentId === member.id && t.completion);
       const completion = last && exactCompletion(last, member);
       if (last && !this.workflow.isCorrelated(last)) throw new AppError('HANDOFF_CHANGED', 'The stored completion has no matching lifecycle receipt.', 409);
-      if (this.config.mode !== 'mock' && !this.activity.settledTurn(member, completion)) {
-        const proof = await this.launches.recoveryActivity(member);
-        if (!proof || (completion && (proof.state !== 'idle' || proof.session !== completion.sessionId ||
-            proof.turn !== completion.sourceTurnId || proof.startedAt !== completion.startedAt || proof.origin?.pid !== member.cliPid))) {
-          // A startup or idle report for a different turn cannot settle a saved completion.
-          const current = this.activity.read(member);
-          if (this.restartTurns.has(run.currentCommandId) && (proof || current.updatedAt === null || current.state === 'ready' || current.state === 'idle')) {
-            const reason = proof ? `The current report from ${member.label} does not match the saved turn.`
-              : `AltCLI cannot verify ${member.label}’s activity while the server was offline.`;
-            const limit = last?.status === 'finished' ? ' A session start or new prompt cannot verify the finished turn.' : '';
-            throw new AppError('OFFLINE_ACTIVITY', `${reason}${limit} The run still owns this checkout. Inspect the terminal.`, 409);
-          }
+      const launch = restarting ? await this.launches.verifyRestartWriter(member) : undefined;
+      let observationSeq = completion?.spool?.seq;
+      // An unassigned writer has no turn to corroborate. A delayed startup cannot cover the outage.
+      if (this.config.mode !== 'mock' && ((restarting && !completion) || !this.activity.settledTurn(member, completion))) {
+        const current = this.activity.read(member);
+        if (!restarting || current.state === 'working')
           throw new AppError('UNKNOWN_ACTIVITY', `Waiting for current native activity from ${member.label}. Inspect its hook coverage.`, 409);
+        const proof = await this.launches.recoveryActivity(member, completion, launch);
+        if (!proof || 'blocker' in proof || (completion && (proof.state !== 'idle' || proof.session !== completion.sessionId ||
+            proof.turn !== completion.sourceTurnId || proof.startedAt !== completion.startedAt || proof.origin?.pid !== member.cliPid))) {
+          const reason = proof && !('blocker' in proof) ? `The current report from ${member.label} does not match the saved turn.`
+            : `AltCLI cannot verify ${member.label}’s activity while the server was offline. ${proof?.blocker ?? 'The provider and journal evidence is incomplete.'}`;
+          const shared = this.activity.hasSharedReport(member) ? ' A report through another server cannot verify this handoff.' : '';
+          const limit = last?.status === 'finished' ? ' A session start or new prompt cannot verify the finished turn.' : '';
+          throw new AppError('OFFLINE_ACTIVITY', `${reason}${shared}${limit} The run still owns this checkout. Inspect the terminal.`, 409);
         }
+        observationSeq = proof.seq;
       }
+      if (launch && !launch.adopted)
+        journals.push(() => this.launches.assertRestartJournal(member, launch, observationSeq, completion));
       const processes = await this.adapter.processes(member);
       const original = last?.baselineProcesses ?? cp?.processes[member.id] ?? [];
       if (last && !last.baselineProcesses) throw new AppError('UNKNOWN_ACTIVITY', `No process baseline for ${member.label}. Inspect its background work.`, 409);
@@ -2215,6 +2227,7 @@ export class ControlPlane {
            (cp && !cp.processes[member.id]?.some(b => b.pid === p.pid && b.command === p.command))))))
         throw new AppError('BACKGROUND_ACTIVE', `Waiting for ${member.label}’s reporting hook or new background processes to exit.`, 409);
     }
+    return () => { for (const check of journals) check(); };
   }
   private async verifyHandoff(run: RelayRun, turns: Execution[], current: Execution, periods: ManualSession[]) {
     const saved = this.interactions.checkpoint(run.id);
@@ -2297,7 +2310,7 @@ export class ControlPlane {
       });
     if (hold?.disposition && !cp && !(bound && (plan || impl)) && !(plan?.next?.action === 'synthesize' && !impl))
       throw new AppError('CHECKPOINT_CHANGED', 'No verified original input checkpoint is available. Inspect every writer.', 409);
-    await this.verifyWriters(run, turns, periods, cp);
+    return this.verifyWriters(run, turns, periods, cp);
   }
   /** Single decision for startup, native observations, writer drains and explicit owner confirmation. */
   private async recoverRun(id: string, input?: RunAction, attempt = 0): Promise<void> {
@@ -2388,16 +2401,18 @@ export class ControlPlane {
         if (!publication?.publication && !capture?.captured) throw new AppError('INVALID_PUBLICATION', publication?.error ?? capture?.error ?? 'Missing result.', 409);
       }
       if (evidence() !== expected) throw stale();
-      await this.verifyHandoff(run, turns, current, keyboards);
+      let checkJournals = await this.verifyHandoff(run, turns, current, keyboards);
       if (!this.store.db.open) return;
-      if (this.nativeIn(scopes).active || this.authority.busyFor(scopes) || evidence() !== expected) throw stale();
+      // Another listener's imports do not advance this controller's in-memory activity revision.
+      const checkedEvidence = () => { checkJournals(); return evidence(); };
+      if (this.nativeIn(scopes).active || this.authority.busyFor(scopes) || checkedEvidence() !== expected) throw stale();
       if (run.status === 'waiting' && !this.automaticEntry(run)) {
-        if (run.recovery) this.workflow.decideRecovery(run, expected, evidence, 'observe', 'waiting', () => {});
+        if (run.recovery) this.workflow.decideRecovery(run, expected, checkedEvidence, 'observe', 'waiting', () => {});
         this.restartTurns.delete(current.commandId);
         return;
       }
       if (gate) {
-        this.workflow.decideRecovery(run, expected, evidence, 'automatic', 'completion', () =>
+        this.workflow.decideRecovery(run, expected, checkedEvidence, 'automatic', 'completion', () =>
           this.workflow.recheck(id, current.commandId, gate.revision, publication, background, capture));
         this.restartTurns.delete(current.commandId);
         pump = true;
@@ -2411,7 +2426,7 @@ export class ControlPlane {
           return;
         }
         if (held && !held.disposition) return;
-        const commitDecision = (stamp: string) => this.workflow.decideRecovery(run, stamp, evidence,
+        const commitDecision = (stamp: string) => this.workflow.decideRecovery(run, stamp, checkedEvidence,
           ambiguous ? 'confirmed' : 'automatic', ambiguous ? 'manual_input' : records.some(r => r?.status === 'delivered') ? 'answer' : held ? 'unused_input' : 'restart', () => {
             for (const period of periods) {
               const s = this.authority.get(period.id);
@@ -2435,7 +2450,7 @@ export class ControlPlane {
                 stopped.some((s, i) => s.live || s.revision !== periods[i]!.revision + periods[i]!.writers.filter(w => w.live).length ||
                   s.writers.some((w, j) => w.generation !== periods[i]!.writers[j]?.generation || !isDeepStrictEqual(w.frames, periods[i]!.writers[j]?.frames)))) throw stale();
             const stamp = evidence();
-            await this.verifyHandoff(run, turns, current, stopped);
+            checkJournals = await this.verifyHandoff(run, turns, current, stopped);
             commitDecision(stamp);
           }, scopes);
         } else commitDecision(expected);

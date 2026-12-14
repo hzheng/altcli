@@ -16,6 +16,7 @@ import { ProjectCatalog } from '../src/server/projects.ts';
 import { InputAuthority } from '../src/server/input-authority.ts';
 import { createRunner,listPanes } from '../src/server/adapters/tmux.ts';
 import { agentFor, saveAgent } from '../src/server/agent-records.ts';
+import { finish, reserve, streamKey } from '../src/server/observation-spool.mjs';
 import { foregroundCheckpoint, launchProcess } from '../src/server/provider-checkpoint.ts';
 import { codexConversation, conflictingWriters } from '../src/server/codex-conversation.ts';
 import { sessionNamesOf } from '../src/core/session-names.ts';
@@ -89,6 +90,16 @@ test('installed Claude automatically resumes saved conversations after tmux loss
     assert.equal(quiet.batches().length,1);
     assert.deepEqual(quiet.recoveryViews().map(r=>r.status),['reused','reused']);
     assert.equal(new Set(quiet.recoveryViews().map(r=>r.conversationId)).size,2);
+    const writer={id:item.id,label:'Claude',agentType:'claude' as const,identity:item.identity!,cliPid:current!.pid,
+      worktree:item.worktree,repository:repo,expectedCommand:'claude',relayPrompt:'relay',registrationId:crypto.randomUUID(),registeredAt:new Date().toISOString()};
+    const launch=await quiet.verifyRestartWriter(writer);
+    const proof=await quiet.recoveryActivity(writer,undefined,launch);
+    assert.ok(proof && 'blocker' in proof && proof.blocker.includes('Claude Code session registry'));
+    await assert.rejects(quiet.verifyRestartWriter({...writer,cliPid:'1'}),/foreground process.*Claude/);
+    const reservation=reserve(record.journalRoot!,streamKey(item.id,item.identity,item.sessionId,item.windowId)!);
+    await assert.rejects(quiet.verifyRestartWriter(writer),/Claude.*gap in its hook journal/);
+    finish(reservation,{event:'none',at:new Date().toISOString()});
+    await quiet.verifyRestartWriter(writer);
     const savedIds=quiet.recoveryViews().map(r=>r.conversationId);
     await run(['kill-server']);
     // Lose confirmation evidence until the next backend starts. Recovery still executes the real CLI once per agent.

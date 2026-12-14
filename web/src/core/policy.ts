@@ -22,7 +22,7 @@ export function assertAgentCommand(command: string): void {
 /** Necessary transport checks, NOT proof of semantic readiness or agent authenticity. */
 export function assertIdentity(session: SessionRegistration, pane: PaneState): void {
   for (const key of ["paneId", "panePid", "serverPid", "serverStarted", "socketPath"] as const) {
-    if (session.identity[key] !== pane.identity[key]) throw new AppError("TARGET_CHANGED", "tmux identity changed. Re-register this session.", 409);
+    if (session.identity[key] !== pane.identity[key]) throw new AppError("TARGET_CHANGED", `${session.label}’s tmux identity changed. Re-register this session before starting a new run.`, 409);
   }
   if (pane.dead || pane.inMode || pane.synchronized) throw new AppError("UNSAFE_PANE", "Pane is dead, in copy mode, or has synchronized input enabled.", 409);
   assertAgentCommand(session.expectedCommand);

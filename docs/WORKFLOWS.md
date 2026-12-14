@@ -171,10 +171,13 @@ handoff** names a quiet agent, check its terminal and hook connection. The run k
 the checkout and its queued work. **Recheck handoff** checks for fresh evidence
 from the original agent.
 
-If the agent finished its turn before shutdown, the installed adapters cannot verify
-its activity during the outage. A session startup, an earlier idle badge, a duplicate
-completion or a new prompt cannot verify that turn. If the evidence remains unavailable,
-the handoff stays under inspection. Use **Take control** only to end the run.
+If the agent finished before shutdown, the [tested CLI versions](TESTING.md#quiet-writers-after-restart)
+cannot verify its activity during the outage. This check includes unselected agents
+in subdirectories that share the checkout's Git index. A startup report, earlier
+idle badge, duplicate completion, new prompt or **Mark ready** cannot establish
+what happened while the server was offline. A report received only by another
+AltCLI server can update the display. It cannot release this handoff. If proof is
+missing, the handoff stays under inspection. Use **Take control** only to end the run.
 
 When typing may have changed the task, Console and Attention show the checkout,
 last result, keyboards and proposed recipient. Inspect the panes, including

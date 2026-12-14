@@ -1,4 +1,4 @@
-import { agentFor, agentRecords, attempt, bootGeneration, claimAttempt, coveredActivity, importAgentJournal, managedJournalRoot, newAgent, recoveryView, rememberConversation, savedConversation, saveAgent, stepAttempt, stopIntent, type AgentRecord } from './agent-records.ts';
+import { agentFor, agentRecords, attempt, bootGeneration, claimAttempt, coveredActivity, currentJournal, importAgentJournal, managedJournalRoot, newAgent, recoveryView, rememberConversation, savedConversation, saveAgent, stepAttempt, stopIntent, type ActivityBoundary, type AgentRecord } from './agent-records.ts';
 import { foregroundCheckpoint, launchProcess, observePaneConversation, observedConversation, processGeneration, removedCodexCask, sameAdoptedProgram, savedTranscript } from './provider-checkpoint.ts';
 import { inspectExternalPane } from './pane-adoption.ts';
 import { conflictingWriters } from './codex-conversation.ts';
@@ -13,7 +13,7 @@ import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentRecovery, DeadSessionAction, FileReadDiagnostic, LaunchBatch, LaunchCleanupPreview, LaunchInstance, LaunchItem, LaunchPreview, LaunchProfile, PaneAdoptionPreview, RecoveryProfileChoices } from '../contracts/launches.ts';
-import type { WorktreeIdentity } from '../contracts/workflow.ts';
+import type { HookEvent, ManagedSession, WorktreeIdentity } from '../contracts/workflow.ts';
 import type { PaneIdentity, SessionRegistration, Snapshot } from '../contracts/api.ts';
 import { AppError, messageOf } from '../core/errors.ts';
 import { requestId } from '../core/validation.ts';
@@ -29,7 +29,7 @@ import type { Store } from './store.ts';
 import type { ProjectCatalog } from './projects.ts';
 import type { InputAuthority } from './input-authority.ts';
 import { scopesFor } from '../core/input-scope.ts';
-import { hookPort } from './backend-ports.ts';
+import { backendPort, hookPort } from './backend-ports.ts';
 import { terminalEnvironment, terminalRunner, tmuxLiteral } from './terminal-environment.ts';
 import { inspectPane } from './adapters/tmux.ts';
 import { inspectAttach, type AttachTarget } from './tmux-attach.ts';
@@ -105,10 +105,11 @@ type QualifiedAgent={item:LaunchInstance;proof:SavedSelection};
 export interface RecoveryEvidence {
   /** Both methods require evidence from the exact foreground process. The activity boundary covers disabled or failed hooks. */
   current?(item:LaunchInstance,record:AgentRecord):Promise<{id:string;pid:string;start:string}|null>;
-  activityBoundary?(item:LaunchInstance,record:AgentRecord):Promise<{id:string;pid:string;start:string;seq:number}|null>;
+  activityBoundary?(item:LaunchInstance,record:AgentRecord):Promise<ActivityBoundary|null>;
   /** Whether the CLI saved a resumable transcript for the conversation. Mock mode reads no provider files unless a test supplies this. */
   saved?(provider:string,id:string,environment:Record<string,string>,cwd:string):boolean|null;
 }
+// Neither the Codex writer lock nor Claude's session registry identifies skipped turns. See TESTING.md.
 const installedEvidence:RecoveryEvidence={};
 interface DirectoryAdoption {
   id:string; directory:string; identity:PaneIdentity; adopted:{cliPid:string;start:string}; provider:'claude'|'codex';
@@ -475,17 +476,70 @@ export class LaunchService {
       }
     }
   }
-  /** Fresh, gap-free native observations for the original CLI only. A displayed or manually reset badge has no authority. */
-  async recoveryActivity(session: SessionRegistration) {
-    const item = this.batches().flatMap(b => b.items).find(i => !i.closed && isDeepStrictEqual(i.identity, session.identity));
-    if (!item || !this.evidence.activityBoundary || item.phase !== 'observed') return null;
-    if (importAgentJournal(this.store.db, item)) return null;
+  /** Recheck recorded generations even for a surviving worker reporting directly to this backend. */
+  async verifyRestartWriter(session: ManagedSession) {
+    const matches = this.batches().flatMap(b => b.items).filter(i => !i.closed && isDeepStrictEqual(i.identity, session.identity));
+    if (!matches.length) return;
+    const item = matches[0]!;
     const record = agentFor(this.store.db, item);
-    if (!record || record.intent !== 'running' || record.pendingLaunchId || record.launchId !== item.id) return null;
-    const boundary = await this.evidence.activityBoundary(item, record);
-    if (!boundary || boundary.start !== record.cliStart || digest(record) !== digest(agentFor(this.store.db, item))) return null;
+    if (matches.length !== 1 || item.phase !== 'observed' || item.status !== 'running' || item.cleanup ||
+        !record || record.intent !== 'running' || record.pendingLaunchId || record.launchId !== item.id ||
+        record.provider !== session.agentType || record.generation !== item.generation || !sameWorktree(item.worktree, session.worktree) ||
+        !this.boot || record.boot !== this.boot || record.endpoint !== (this.config.tmuxSocket ?? 'default') ||
+        !record.serverStart || record.serverStart !== await processGeneration(session.identity.serverPid))
+      throw new AppError('OFFLINE_ACTIVITY', `The original launch or tmux server for ${session.label} cannot be verified. Inspect this checkout.`, 409);
+    const pane = await this.verify(item).catch(() => null);
+    const foreground = pane && !pane.dead && await launchProcess(item);
+    if (!foreground || foreground.pid !== session.cliPid || foreground.start !== record.cliStart)
+      throw new AppError('OFFLINE_ACTIVITY', `The original foreground process for ${session.label} cannot be verified. Inspect this pane.`, 409);
+    if (item.adopted) return item;
+    this.importObservations(session.identity.paneId);
+    const key = streamKey(item.id, item.identity, item.sessionId, item.windowId);
+    if (!key) throw new AppError('OFFLINE_ACTIVITY', `Cannot identify ${session.label}’s hook journal. Inspect this pane.`, 409);
+    const cursor = this.store.db.prepare('SELECT gap FROM hook_spool_cursors WHERE stream=?').get(key) as {gap:string|null}|undefined;
+    if (cursor?.gap) throw new AppError('OFFLINE_ACTIVITY', `${session.label} has a gap in its hook journal. ${cursor.gap}. Inspect this pane.`, 409);
+    return item;
+  }
+  /** A journal can invalidate a direct report or provider proof, never supply one. */
+  assertRestartJournal(session: ManagedSession, item: LaunchInstance, seq: number | undefined, completion?: HookEvent) {
+    const record = agentFor(this.store.db, item);
+    const journal = record?.intent === 'running' && !record.pendingLaunchId && record.generation === item.generation
+      ? currentJournal(this.store.db, item, record) : null;
+    // Live reports can arrive without a spool hint. Any available journal must still agree.
+    if (journal === undefined && completion && !completion.spool) return;
+    const saved = journal?.saved;
+    // Non-turn callbacks can advance the cursor without changing the last native observation.
+    if (!saved || (seq !== undefined && saved.seq !== seq) || saved.origin?.pid !== session.cliPid || !['idle', 'ready'].includes(saved.state) ||
+        (completion && ((completion.spool && completion.spool.key !== journal.key) || saved.state !== 'idle' ||
+          saved.session !== completion.sessionId || saved.turn !== completion.sourceTurnId ||
+          saved.startedAt !== completion.startedAt || saved.completionSequence !== (completion.completionSequence ?? 0))))
+      throw new AppError('OFFLINE_ACTIVITY', `${session.label}’s hook journal changed or is incomplete. Inspect its current turn. The run still owns this checkout.`, 409);
+  }
+  /** Only an independent provider boundary can establish activity for a quiet agent. */
+  async recoveryActivity(session: ManagedSession, completion: HookEvent | undefined, item: LaunchInstance | undefined) {
+    if (!item) return { blocker: 'There is no launch journal for this pane.' };
+    if (item.adopted) return { blocker: 'This adopted agent has no launch journal covering the outage.' };
+    const record = agentFor(this.store.db, item);
+    if (!record?.cliStart || !record.journalRoot || record.intent !== 'running' || record.pendingLaunchId ||
+        record.launchId !== item.id || !isDeepStrictEqual(item.identity, session.identity))
+      return { blocker: 'The original process or hook journal is unavailable.' };
+    const port = backendPort(), target = record.environment && digest(record.environment) === item.environmentDigest && hookPort(record.environment);
+    if (port && target && port !== target) return { blocker: `Its hooks report to port ${target}. This server on port ${port} requires direct reports.` };
+    const key = streamKey(item.id, item.identity, item.sessionId, item.windowId);
+    if (!key || !this.store.db.prepare('SELECT 1 FROM hook_spool_cursors WHERE stream=?').get(key))
+      return { blocker: 'No hook journal was recorded. Check that the hooks are enabled.' };
+    if (!this.evidence.activityBoundary) return { blocker: record.provider === 'codex'
+      ? 'The Codex thread lock cannot verify turns missed by the hooks.'
+      : 'The Claude Code session registry cannot verify turns missed by the hooks.' };
+    const boundary = await this.evidence.activityBoundary(item, record).catch(() => null);
+    if (!boundary || boundary.pid !== session.cliPid || digest(record) !== digest(agentFor(this.store.db, item)) ||
+        !isDeepStrictEqual(item, this.lookup(item.id).item)) return null;
     const native = coveredActivity(this.store.db, item, record, boundary, true);
-    return native && (native.state === 'idle' || native.state === 'ready') ? native : null;
+    if (!native || (native.state !== 'idle' && native.state !== 'ready')) return null;
+    if (completion && (completion.spool?.key !== key || completion.spool.seq !== native.seq ||
+        (completion.completionSequence ?? 0) !== native.completionSequence))
+      return { blocker: 'The journal does not match the saved completion receipt.' };
+    return native;
   }
   /** Read-side catch-up never initiates recovery effects. A changed or unavailable boundary drops the restored badge. */
   async refreshDisplay(identities:SessionRegistration['identity'][]) {

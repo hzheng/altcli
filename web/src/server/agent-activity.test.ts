@@ -206,7 +206,7 @@ test('restart recovery requires the current exact native binding and does not mi
   try {
     tracker = new AgentActivityTracker(adapter, (e) => hasCurrentNativeBinding(e, directory));
     await tracker.record(input, session); expect(tracker.read(session).state).toBe('unknown');
-    for (const changed of [{ cliPid: '101' }, { sourceTurnId: 'newer-turn' }, { startedAt: '2026-09-20T01:00:01.000Z' }]) {
+    for (const changed of [{ cliPid: '101' }, { commandId: 'other' }, { sourceTurnId: 'newer-turn' }, { startedAt: '2026-09-20T01:00:01.000Z' }]) {
       writeFileSync(path, JSON.stringify({ phase: 'active', context: { ...context, ...changed } }));
       await tracker.record(input, session); expect(tracker.read(session).state).toBe('unknown');
     }
@@ -220,4 +220,18 @@ test('restart recovery requires the current exact native binding and does not mi
     adapter.trees.set(session.id, [{ pid: '300', command: 'npm run dev' }]);
     await tracker.record(input, session); expect(tracker.read(session).state).toBe('idle');
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a fresh Stop after restart can verify only its own command and completion sequence', async () => {
+  session = { ...mockSessions()[1]!, registrationId: 'generation', worktree: null, cliPid: '100' };
+  adapter.foregrounds.set(session.id, '100');
+  const input = event({ source: 'claude', event: 'turn_complete', commandId: 'assigned', completionSequence: 2, settled: true, backgroundState: 'clear' });
+  await tracker.record({ ...input, event: 'turn_started' }, session);
+  await tracker.record({ ...input, commandId: 'earlier' }, session);
+  expect(tracker.settledTurn(session, input)).toBe(false);
+  tracker = new AgentActivityTracker(adapter, async () => true);
+  await tracker.record(input, session);
+  expect(tracker.settledTurn(session, input)).toBe(true);
+  expect(tracker.settledTurn(session, { ...input, commandId: 'earlier' })).toBe(false);
+  expect(tracker.settledTurn(session, { ...input, completionSequence: 1 })).toBe(false);
 });

@@ -172,10 +172,10 @@ async function blockedClaude(clear = false) {
   if (clear) await plane.recordEvent(event(input.requestId, { ...claudeNative, completionSequence: 2 }));
   return { input, sha, active };
 }
-async function restartController() {
+async function restartController(mode: 'mock' | 'tmux' = 'mock') {
   await plane.terminals.shutdown();
   store.close(); store = new Store(join(directory, 'metadata'));
-  plane = new ControlPlane(new Controller(config(), store, adapter));
+  plane = new ControlPlane(new Controller({ ...config(), mode }, store, adapter));
   await plane.recovered;
 }
 const codexNative = { ...claudeNative, cliPid: '100' };
@@ -657,6 +657,35 @@ function stageStart(more: Partial<StartInput> = {}): StartInput {
   return { requestId: randomUUID(), agentId: 'codex', kind: 'relay', confirmReady: true, pairId: group.id,
     stage: { branch: git('branch', '--show-current'), head: git('rev-parse', 'HEAD') }, ...more };
 }
+test('a saved Stage review survives two restarts and needs proof even for the peer with no assigned turn', async () => {
+  checkpointPanes();
+  const input = stageStart({ autoContinue: true }), id = input.requestId;
+  await plane.submit(input);
+  appendFileSync(join(root, 'app.txt'), 'review this\n');
+  plane.workflow.claim = () => null;
+  await complete(id, { ...codexNative, outcome: 'accept_and_improve' });
+  const saved = run(id);
+  for (let i = 0; i < 2; i++) {
+    await restartController('tmux');
+    assert.equal(run(id).recovery?.state, 'inspect', run(id).recovery?.detail);
+    assert.match(run(id).recovery!.detail, /Claude Code.*offline/);
+    assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'planned');
+    assert.equal(plane.workflow.owner(saved.lockKey), id);
+    assert.equal(run(id).automaticTurns, saved.automaticTurns);
+    assert.equal(sent.length, 1);
+  }
+  plane.launches.recoveryActivity = async (member, completion) => ({
+    origin: { pid: member.cliPid!, start: 'Sun Dec 13 09:00:00 2026' }, session: `session-${member.id}`,
+    turn: completion?.sourceTurnId ?? null, startedAt: completion?.startedAt ?? null, state: completion ? 'idle' : 'ready',
+    resumeId: null, seq: 2, at: codexNative.startedAt, completionSequence: 0, detail: 'Simulated provider proof.',
+  });
+  await plane.action({ action: 'inspect', runId: id, expectedCommandId: saved.currentCommandId,
+    expectedRevision: run(id).recovery!.revision, confirmReady: true });
+  await restartController('tmux');
+  assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'delivered');
+  assert.equal(run(id).automaticTurns, saved.automaticTurns);
+  assert.equal(sent.length, 2);
+});
 test('Stage relay is enabled unless the host explicitly sets false; an existing request still returns its record', async () => {
   assert.equal(loadConfig({ ALTCLI_TOKEN: 'a'.repeat(64) }).legacyEnabled, true);
   assert.equal(loadConfig({ ALTCLI_TOKEN: 'a'.repeat(64), ALTCLI_ENABLE_LEGACY_RELAY: 'false' }).legacyEnabled, false);

@@ -569,3 +569,51 @@ On the test Mac, Node 24.12.0 uses libuv's full-sync path. Direct F_FULLFSYNC
 calls succeeded on a temporary file and its parent directory. Actual power-cut
 durability remains an installed-host acceptance check.
 [Node 24.12.0 libuv fsync implementation](https://github.com/nodejs/node/blob/v24.12.0/deps/uv/src/unix/fs.c#L158-L177).
+
+#### Quiet writers after restart
+
+On December 14, 2026, each installed executable ran in a private tmux 3.5a
+server on macOS arm64 with Node 24.12.0, a temporary home, Git checkout and
+SQLite store, and a loopback model. One CLI came from an AltCLI launch and one
+from confirmed adoption of a running pane. Background was off and no browser
+was connected. The test used the project's hooks and a single hook listener.
+
+| Installed executable | App-launched agent | Adopted agent |
+| --- | --- | --- |
+| Codex 0.177.3 (Homebrew and bundled copies), 0.177.4 (bundled), all with `--no-daemon` | Same foreground process and thread lock after a missed turn. Journal stayed at sequence 4 without a gap. | Same process and thread lock. No AltCLI launch stream. |
+| Claude Code 2.1.337, 2.1.340, 2.1.341, 2.1.346 | Same foreground process and registry session after a missed turn. Journal stayed at sequence 3 without a gap. | Same process and registry session. No AltCLI launch stream. |
+
+To repeat the coverage check, complete a turn in each pane. Save the PID, process
+start, foreground conversation and imported cursor. Close the controller and
+store. Have the temporary hook wrapper count callbacks and skip AltCLI recording.
+Run another turn in each pane, verify the extra model requests and skipped callbacks,
+then reopen the store and compare the same fields. A contiguous journal can miss a
+whole turn when the hooks never reserve a sequence.
+
+The [Claude CLI](https://code.claude.com/docs/en/cli-reference) agent list
+reported session and status information. Neither that list nor the per-PID
+registry provided an ordered turn boundary. For the [Codex CLI](https://learn.chatgpt.com/docs/developer-commands?surface=cli)
+running locally without the daemon, [App Server](https://learn.chatgpt.com/docs/app-server)
+history from a separate process cannot establish the foreground process's activity.
+No tested adapter qualified to supply `RecoveryEvidence.activityBoundary`.
+
+Separate handoff probes used Codex 0.177.3 and Claude Code 2.1.346, one provider
+per pair. The CLIs, tmux delivery, hooks, Git and SQLite were real. The harness
+supplied model replies and result files and reopened the controller on the same
+store. Discuss kept the first answer and completed on the survivor's answer
+with two sends. Two surviving planners and duplicate completions produced one
+synthesis (three sends total). Two restarts before claim kept the same synthesis
+or Stage review under inspection without another send or budget charge. A waiting
+Plan kept its original decision and refused approval.
+
+With two app-launched Claude Code 2.1.346 panes, the run stayed owned after
+an unfinished journal reservation, an unrecorded extra turn or a pane respawn.
+Each check named the affected agent. A third, unselected Claude Code process in
+a subdirectory also blocked synthesis after both original planners reported.
+In a separate check, replaying a startup report through a second controller
+sharing SQLite left the first controller's handoff under inspection.
+
+The workflow tests simulate terminals and independent provider evidence for
+the positive quiet-agent path. They check a single claim of the saved assignment
+and restoration of a Plan choice without approval. The launch tests exercise
+the provider comparison against a real SQLite cursor and disk journal.

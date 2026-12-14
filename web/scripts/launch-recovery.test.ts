@@ -624,7 +624,7 @@ test('listeners share current activity for display only and a restart keeps date
   agent.cliStart=origin.start;agent.journalRoot=join(directory,'hook-events');saveAgent(store.db,agent);
   const key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
   const listener=()=>new AgentActivityTracker(adapter,undefined,store.db);
-  const sender=listener(),viewer=listener();
+  const sender=listener(),viewer=listener(),quiet=listener();
   assert.equal(viewer.read(session,true).lastReported,null);
   t.mock.timers.tick(1);
   viewer.confirmReady(session,null);
@@ -645,9 +645,12 @@ test('listeners share current activity for display only and a restart keeps date
     assert.equal(viewer.read(session,true).state,settled?'idle':'working');
     assert.equal(viewer.settledTurn(session),false);
     assert.equal(viewer.settledForGit(session),false);
+    assert.equal(quiet.hasSharedReport(session),true);
+    assert.equal(quiet.settledTurn(session),false);
     t.mock.timers.tick(1);
   }
   const restarted=listener(),history=restarted.read(session,true);
+  assert.equal(restarted.hasSharedReport(session),false);
   assert.equal(history.state,'unknown');
   assert.equal(history.lastReported,'idle');
   assert.equal(restarted.read(session).state,'unknown');
@@ -655,6 +658,46 @@ test('listeners share current activity for display only and a restart keeps date
   assert.equal(restarted.read({...session,cliPid:'11'},true).lastReported,undefined);
   store.db.prepare("UPDATE hook_spool_cursors SET gap='missed event' WHERE stream=?").run(key);
   assert.equal(restarted.read(session,true).lastReported,undefined);
+});
+
+test('a quiet writer needs independent coverage through the exact native completion in its launch journal',async()=>{
+  const {agentFor,importAgentJournal,saveAgent}=await import('../src/server/agent-records.ts');
+  const {finish,reserve,streamKey}=await import('../src/server/observation-spool.mjs');
+  const session={...mockSessions()[0]!,cliPid:'10',registrationId:crypto.randomUUID(),worktree:original.items[0]!.worktree};
+  change(i=>{i.identity=session.identity;i.sessionId='$5';i.windowId='@3';});
+  const item=read().items[0]!,agent=agentFor(store.db,item)!,origin={pid:session.cliPid,start:'Mon Dec  7 12:15:01 2026'};
+  const root=join(directory,'hook-events'),key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
+  agent.cliStart=origin.start;agent.journalRoot=root;saveAgent(store.db,agent);
+  const id=crypto.randomUUID(),at=new Date().toISOString(),turn='source-turn';
+  const event={at,provider:'codex',origin,session:id,turn,startedAt:at};
+  const completion={event:'turn_complete' as const,source:'codex' as const,sessionId:id,sourceTurnId:turn,startedAt:at,
+    paneId:session.identity.paneId,socketPath:session.identity.socketPath,identity:session.identity,cliPid:session.cliPid,spool:{key,seq:2}};
+  assert.deepEqual(await service.recoveryActivity(session,completion,item),{blocker:'No hook journal was recorded. Check that the hooks are enabled.'});
+  finish(reserve(root,key),{...event,event:'turn_started'});
+  finish(reserve(root,key),{...event,event:'turn_complete',settled:true,background:'unknown'});
+  importAgentJournal(store.db,item);
+  const unsupported=await service.recoveryActivity(session,completion,item);
+  assert.ok(unsupported && 'blocker' in unsupported && unsupported.blocker.includes('Codex thread lock'));
+  const boundary={...origin,id,key,seq:2,turn,state:'idle' as const};
+  const qualified=new LaunchService(service.config,store,service.projects,service.authority,guard,service.sessionNames,
+    service.cleanupHost,{activityBoundary:async()=>boundary});
+  const proof=await qualified.recoveryActivity(session,completion,item);
+  assert.ok(proof && 'state' in proof && proof.state==='idle');
+  assert.deepEqual(await qualified.recoveryActivity(session,{...completion,spool:{key,seq:1}},item),
+    {blocker:'The journal does not match the saved completion receipt.'});
+  assert.deepEqual(await qualified.recoveryActivity(session,{...completion,completionSequence:1},item),
+    {blocker:'The journal does not match the saved completion receipt.'});
+  assert.equal(await qualified.recoveryActivity({...session,cliPid:'11'},completion,item),null);
+  const pending=reserve(root,key);
+  assert.equal(await qualified.recoveryActivity(session,completion,item),null,'a new reservation invalidates the proof before import');
+  importAgentJournal(store.db,item);
+  assert.equal(await qualified.recoveryActivity(session,completion,item),null,'a journal gap blocks even matching provider data');
+  finish(pending,{...event,event:'turn_complete',turn:'other',settled:true,background:'clear'});
+  importAgentJournal(store.db,item);
+  assert.equal(await qualified.recoveryActivity(session,completion,item),null,'a stale provider boundary cannot cover a later event');
+  change(i=>{i.adopted={cliPid:'10',start:origin.start};});
+  const adopted=await qualified.recoveryActivity(session,completion,read().items[0]);
+  assert.ok(adopted && 'blocker' in adopted && adopted.blocker.includes('adopted'));
 });
 
 test('only a contiguous journal and exact provider boundary publish activity, including a human acknowledgement',async()=>{
@@ -668,7 +711,7 @@ test('only a contiguous journal and exact provider boundary publish activity, in
   const root=agent.journalRoot!,key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
   const id=crypto.randomUUID(),b=crypto.randomUUID(),at=new Date().toISOString();
   const event={at,name:'saved-name',provider:'codex',origin,session:id};
-  const boundary={id,...origin,seq:1};
+  const boundary={id,...origin,key,seq:1,state:'ready' as const,turn:null};
   finish(reserve(root,key),{...event,event:'session_started',startSource:'resume'});
   importAgentJournal(store.db,item);
   assert.equal(coveredActivity(store.db,item,agent,boundary)?.state,'ready');
@@ -681,8 +724,15 @@ test('only a contiguous journal and exact provider boundary publish activity, in
   importAgentJournal(store.db,item);assert.equal(agentFor(store.db,item)?.code,'observation-gap');
   finish(pending,{...event,event:'turn_started',turn:'native-1',startedAt:at});
   importAgentJournal(store.db,item);
-  assert.equal(coveredActivity(store.db,item,agent,{...boundary,seq:2})?.state,'working');
-  assert.equal(coveredActivity(store.db,item,agent,{...boundary,start:'different',seq:2}),null);
+  const working={...boundary,seq:2,state:'working' as const,turn:'native-1'};
+  assert.equal(coveredActivity(store.db,item,agent,working)?.state,'working');
+  store.db.prepare("UPDATE agent_activity SET value=json_set(value,'$.spool.seq',2) WHERE stream=?").run('live:'+liveKey);
+  assert.equal(coveredActivity(store.db,item,agent,working)?.state,'ready');
+  assert.equal(coveredActivity(store.db,item,agent,working,true)?.state,'working');
+  assert.equal(coveredActivity(store.db,item,agent,{...working,start:'different'}),null);
+  assert.equal(coveredActivity(store.db,item,agent,{...working,turn:'missed'}),null);
+  assert.equal(coveredActivity(store.db,item,agent,{...working,state:'idle'}),null);
+  assert.equal(coveredActivity(store.db,item,agent,{...working,key:'another-stream'}),null);
   finish(reserve(root,key),{...event,event:'session_started',session:b,startSource:'clear'});
   finish(reserve(root,key),{...event,event:'turn_complete',turn:'native-1',startedAt:at,settled:true});
   importAgentJournal(store.db,item);
