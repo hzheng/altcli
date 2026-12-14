@@ -468,8 +468,11 @@ documents as part of finishing a task.
 
 After a restart, AltCLI observes surviving workers in place and can send a verified
 unsent assignment. It preserves explicit pauses and outstanding decisions.
-Check **Attention** for a pending observation or missing evidence. Use **Recheck
-handoff** after inspecting a blocker. When manual input needs your decision,
+Check **Attention** for a pending observation or missing evidence. Inspect the terminal
+and hook connection. **Recheck handoff** can use fresh evidence from a surviving worker.
+If the agent finished before shutdown, the installed adapters cannot verify its activity
+during the outage. The run retains the checkout. Starting another prompt cannot clear
+that hold. When manual input needs your decision,
 **Review handoff…** shows which keyboards will stop and what comes next. See
 [Recovering a handoff](WORKFLOWS.md#recovering-a-handoff).
 

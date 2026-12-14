@@ -1,14 +1,22 @@
 # AltCLI roadmap
 
-**December 13, 2026.** Priority 1 is implemented locally. Installed-provider and physical-device
-validation remain open. Continue automatically only when the controller can prove
-the next turn is authorized and unsent.
+**December 14, 2026.** The shared request, Discuss, Plan handoff and recovery changes
+(D58–D61) are implemented locally. **A quiet agent can block a handoff after restart.**
+Surviving workers can still report their own turns. The installed adapters lack proof
+of activity during an outage for agents that already finished. Phone notices can
+proceed in parallel.
 
 | Priority | Next work | Success for the owner |
 | --- | --- | --- |
-| 1 | [Peer relay and restart recovery](#peer-relay-and-restart-recovery) | Resume the same run without losing drafts, repeating a delivery or skipping a decision. |
-| 2 | [Background and Attention, W0–W4](#proposed-app-wide-assistance-and-completion-work) | Leave the browser, get a useful notice, make one decision and see the outcome on the issue. |
-| Separate migration | [Managed workspaces, I2–I7](#registered-repositories-and-task-workspaces) | Register a repository, create a task, launch its agents and finish it without enrolling unrelated sessions. |
+| 1 | [Recover quiet agents after restart](#quiet-agents-after-restart) | With verified activity, resume the saved handoff once or restore the exact owner decision. Keep the run under inspection wherever proof is missing. |
+| 2 | [W4 · Phone notices](#w4--send-one-ntfy-compatible-notice), then [W3 · Setup items](#w3--surface-uncertain-setup-work) | Leave the browser and receive one notice when a decision is needed. Open the exact issue, including uncertain setup work once W3 lands. |
+| 3 | [W0 · Qualify a Claude Code release](#w0--qualify-a-claude-code-release-locally) | Test an unlisted installation locally and use it for Background if it passes. Recheck after an upgrade. |
+| 4 | [I2 · Recorded membership and registration](#i2--use-recorded-membership-everywhere) | Register a repository in Projects. Only its recorded workspaces and agents can join a run. |
+| Later | [W1–W2](#proposed-app-wide-assistance-and-completion-work) and [I3–I7](#i3-through-i7) | See Background's status and actions on the issue. Create, launch and finish a task without enrolling unrelated sessions. |
+
+W4 can use existing Attention items for confirmations, inspections and Plan decisions
+with Background disabled. W3 adds missing setup issues. When I2 changes who may join
+a run, repeat the recovery checks and preserve access for existing owners.
 
 W0–W4 can proceed independently of workspace membership. See [Workflows](docs/WORKFLOWS.md)
 for current behavior, the [decision ledger](Architecture_Decision.md) for accepted designs
@@ -16,114 +24,74 @@ and [Testing](docs/TESTING.md#shared-control-and-collaboration) for collaboratio
 
 ## Peer relay and restart recovery
 
-After an owner answers an agent or the backend restarts, AltCLI should usually continue
-without another click. When a decision matters, show what happened and offer one way to
-continue the same run. Reserve **Take control** for ending it.
-
-### When a clarification interrupts planning
-
-A two-agent Plan can have both drafts finalized, automatic continuation enabled and the first
-planner queued for synthesis. Before this change, manual input overlapping completion
-could leave the controller paused with a faulted keyboard hold and no usable
-checkpoint. **Take control** would discard the queued handoff.
-
-**Local implementation.** Recover the original run and decide the next action from
-recorded facts. The controller rechecks Plan, committed work and review independently
-for each affected worktree. See the amendments to [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
-[ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) and
+**Local behavior.** The server rechecks the original run after an answer or restart.
+It can dispatch an authorized, unsent turn once when the checkout, participants, results
+and writer activity are verified. A delivered turn waits for its own result. Uncertain
+deliveries stay owned and are never replayed. A saved Pause, manual wait, Plan approval,
+branch decision or Stage/Commit choice survives restart.
+See [Recovering a handoff](docs/WORKFLOWS.md#recovering-a-handoff) and the December 13 amendments to
+[ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
+[ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md),
+[ADR-0019](docs/adr/ADR-0019-terminal-input-and-checkpoints.md) and
 [ADR-0020](docs/adr/ADR-0020-native-terminals.md).
 
-Follow the [saved collaboration choices](docs/WORKFLOWS.md#shared-control). After Plan,
-restore the confirmed Stage or Commit handoff. If the owner has yet to choose, wait.
-The staging contract stays intact. Automatic recovery of a Stage turn still requires
-equivalent evidence. Manual input during Stage keeps its inspection and takeover
-restriction. Discuss ends with independent answers. Recovery must never turn those answers into a new request.
+**December 14 fixes covered by local regression tests**
 
-### Decide automatically whenever the evidence permits
-
-| What AltCLI can establish | What the owner experiences |
+| Case | Expected result |
 | --- | --- |
-| No input was admitted, or the host refused it before writing. All applicable writers have stopped, queues drained and no uncertainty remains. | Clear only that input hold automatically. Recheck any affected run without asking for an inspection note. |
-| An answer was delivered through the interaction bound to the current agent and turn. That same turn finished with a valid result and clear activity. | Keep the answer and result. Once all checks pass, follow the saved relay policy without a click. |
-| An agent is still working, a Stop hook is exiting, input is draining or a required observation is pending. | Show what is pending and who goes next. Recheck on fresh evidence. Keep unrelated worktrees moving. |
-| The next turn is authorized and demonstrably unsent, with the original participants, checkout and results verified. | Dispatch it once, even after a backend restart. A terminal result with no remaining decision closes normally. |
-| The owner selected manual continuation, paused the run, reached the turn limit, or owes a Plan, relay, branch or objection decision. | Restore that exact choice or wait. Preserve the original pause reason. Never turn a restart into consent. |
-| Free-form typing may have changed the task, or continuing would stop a live keyboard. All other checks can be satisfied. | Offer one targeted confirmation showing the affected writers, consequences and proposed recipient. Preserve the run. |
-| Delivery may already have happened, an input write has an unknown outcome, a participant changed, artifacts conflict or a writer cannot be accounted for. | Retain ownership. Explain the specific uncertainty and offer inspection or a safe recheck. Never resend the command or silently replace the participant. |
+| An answer races completion of its own command, session and source turn | Refuse a late answer before typing. If the hook arrives during the write, require inspection even when result capture finishes later. A different planner finishing leaves the answer eligible for automatic continuation. |
+| A quiet checkout agent has no current activity evidence after restart | Show **Inspect the handoff** with the agent's name. Keep the queued work and owner. A startup report or an idle report for a different turn leaves the handoff under inspection. |
+| Stage starts with existing changes and the first reviewer objects | Include the original context in the peer's first correction. Preserve the staging contract. If the full instruction and marker exceed 2,000 UTF-8 bytes, pause without sending or spending a turn. |
 
-**Example confirmation**
+### Quiet agents after restart
 
-> **Continue planning with Claude?** Both drafts are saved. Manual input was recorded in this
-> checkout. Continuing will stop the listed keyboards, verify the drafts and send Claude the
-> synthesis assignment. No implementation will start from this confirmation.
->
-> **Continue with Claude** · **Keep paused** · **Inspect details**
+**The gap.** Live observations start empty. Before releasing a saved handoff the server
+checks every agent sharing the checkout's index, including unselected agents in
+subdirectories. A surviving worker can report its original turn. For a turn completed
+before shutdown, an exact retry returns the stored receipt and a new prompt belongs
+to a different turn. The installed `RecoveryEvidence` in `web/src/server/launches.ts`
+supplies no `activityBoundary` to bridge that gap. A saved synthesis, Stage review,
+Plan decision or **Continue** can therefore remain blocked indefinitely.
 
-Show one confirmation dialog in the active Console and keep the decision in Attention for
-someone returning on a phone. Name the worktree, affected keyboards, last verified result and
-next action. Offer **Take control** separately and say that it ends the run. Bind confirmation
-to the displayed revisions. If new input arrives, stop the handoff and show what changed.
-Dismissing the prompt keeps the run paused. One inspection should cover both the keyboard
-hold and the queued handoff.
+**Next work — provider proof**
 
-### Delivery sequence
+1. For each installed Codex and Claude Code version, determine whether the original
+   foreground process can prove the current conversation, turn and activity throughout
+   the outage. Record coverage separately for app-launched and adopted agents.
+2. Where supported, match the process generation and provider boundary to the gap-free
+   hook journal in `coveredActivity`. Recheck the saved results, every writer and the
+   original authorization. Claim only a proven unsent assignment. Restore a waiting
+   decision without granting consent.
+3. Keep ownership and identify the missing evidence when verification fails. A previous
+   idle badge, transcript, duplicate hook, elapsed time or **Mark ready** cannot authorize
+   dispatch. **Take control** ends the run and discards its queued handoff.
 
-1. **Keep the reason and the next step.** Persist the actual cause of each hold separately from
-   pause intent and turn completion. A later result must not overwrite an earlier blocker with a
-   generic reconciliation message. Retain the original checkpoint evidence, authorized next
-   action, command and input revisions, frozen group and policy, turn budget and result identity.
-   Preserve the shared brief and each assignment's role and review target. Never infer the
-   recipient from terminal focus.
-   Track keyboard acquisition, admitted input, confirmed writes, pre-write refusals and uncertain
-   writes separately. Store sequence numbers and counts without recording keystrokes. A byte
-   count alone cannot identify a reply or prove that a prompt was submitted.
-2. **Handle input without losing the handoff.** Keep concurrent writers and per-index holds,
-   with the global fallback for unknown scope. Prefer an answer bound to the agent's current
-   question. Check all overlapping writers, their generations and final admitted sequences.
-   Wait for active input to drain. Stop another client's live writer only with explicit consent.
-   If synthesis is due and the ordinary checkpoint is missing, verify every required draft
-   against its captured identity, hash, exact completion and original baseline. Never
-   create a fresh checkpoint that erases intervening changes. Where the only open question is
-   the owner's intent after typing, the confirmation above authorizes just that next step.
-   Missing or conflicting execution evidence still requires inspection.
-3. **Recover automatically on startup.** Have the server inspect every durable owner before
-   dispatch, including those beyond recent history. Revalidate each worktree independently
-   so one blocked run cannot stall the others. Restore waiting decisions, distinguish
-   never-claimed turns from possibly sent turns, and observe a surviving worker in place.
-   For a delivered turn, wait for its own correlated completion. For a validated result,
-   recheck its saved successor. An in-progress dispatch at shutdown requires a delivery
-   receipt or inspection. Never recreate the assignment from its prompt or transcript.
-   Invalidate old browser writer grants and refresh live evidence.
-   Settle unused keyboard periods automatically when the durable record proves no input
-   was admitted and no writer or pending send survives. Cover idle checkouts with no active run
-   as well as those with a queued handoff. A disconnect, elapsed time or restart alone proves nothing.
-   Reopening a saved conversation under [ADR-0021](docs/adr/ADR-0021-project-entry-and-agent-launch.md)
-   gives it a new instance. It cannot inherit a frozen execution. Preserve stopped intent and
-   keep setup, launch and Background effects under their own recovery rules.
-4. **Use one server decision for startup, live events and confirmation.** In `ControlPlane`,
-   recheck the exact workspace/index, branch, HEAD, worktree fingerprint, agent registration,
-   tmux and CLI generation, prompt echo, command/session/source-turn IDs and provider-specific
-   background evidence. Verify Plan roster, epoch, brief, revisions and hashes or the committed
-   publication and journal as applicable. Before entering Implementation, recheck the first actor
-   and confirmed handoff against the exact plan, brief and checkout. Keep plan approval, relay
-   choice and branch consent independent. Never infer a missing choice from the checkout's default.
-   A restored display status, a file on disk or a model's judgment cannot advance a run.
-   Recheck on relevant events and use bounded read-only checks for transient waits. Surface a
-   persistent blocker in Attention without polling the provider continuously. An unchanged
-   wait should never produce repeated prompts, notices or model jobs.
-5. **Advance once.** In one `WorkflowStore` transaction compare the original owner, command,
-   policy, budget, input, checkpoint and activity revisions. Record the decision and its evidence,
-   consume the result once and create at most one successor, or reuse an already planned one.
-   Recheck at the normal dispatcher claim. Ignore duplicate or stale events. A competing writer
-   or changed revision invalidates the attempt. Never replay an uncertain delivery, bypass approval,
-   or schedule from a browser effect. Background may explain the decision. Recovery works
-   with Background disabled and every browser closed.
+**Open policy question.** Allowing an owner to attest that a named agent is idle would
+change the evidence requirement. It needs a separate decision and amendments to
+ADR-0011 and ADR-0020 before implementation. Keep this outside the provider work.
+Uncertain deliveries must never be replayed. If step 1 finds no way to verify activity
+for an installed provider, address [owner attestation](docs/OPEN-DECISIONS.md) next.
+Without that evidence, saved handoffs and decisions that depend on it stay under inspection.
+
+**Exit checks.** Use a disposable checkout, private tmux server and one backend on the
+agents' hook port. Close browsers and disable Background. Record the installed versions
+and results separately from the simulated terminal tests.
+
+| Restart case | Required outcome |
+| --- | --- |
+| Both Discuss turns were delivered and one answer was saved before restart | Keep ownership until the surviving agent returns its verified answer. Complete with both answers and no further dispatch, even if the first agent stays quiet. |
+| Both original workers report their own turns after restart | Verify the drafts and send one synthesis when authorized. Duplicate reports add no turns. |
+| Restart twice after saving a synthesis or Stage review but before claim | Without proof for a quiet agent, keep the same assignment under inspection. With complete proof, send it once without charging again. |
+| Restart at a Plan decision | Block approval while proof is missing. Once verified, restore the original choice and wait for the owner. |
+| Disabled hooks, a journal gap, a replaced process or only a report from another server | Name the blocker, keep ownership and dispatch nothing. Repeat with an unselected writer sharing the index. |
 
 ### Recovery acceptance
 
 - Reproduce the two-draft case with a clarification during the last turn. Verify **one synthesis,
-  zero repeated drafts**, unchanged hashes and one budget charge. A verified reply needs no
-  prompt. Ambiguous manual intent needs one confirmation. Changed evidence cancels it.
+  zero repeated drafts**, unchanged hashes and one additional budget charge. Test both
+  orderings of the write receipt and result capture. A verified earlier answer needs no
+  prompt. An overlapping write needs one revision-bound confirmation when all other checks
+  pass. Race two confirmations and invalidate stale consent on new evidence.
 - Restart before claim, during delivery, while a worker runs, after completion, after saving a
   successor and at a human checkpoint. Repeat the restart. Each safe automatic case proceeds
   without manual reconciliation. Every ambiguous send has zero repeat deliveries. Include an
@@ -137,30 +105,35 @@ hold and the queued handoff.
   Check Plan, committed peer relay, fixed roles and the existing Stage relay restrictions.
   Test a restart while the owner is choosing a relay and after the choice is recorded.
   Neither case may substitute another relay or start implementation twice.
-  Count automatic continuations, prompts and takeovers by reason so needless prompts are visible.
+- Compare the counts of automatic continuations, prompts and takeovers by reason in SQLite.
+  The owner-facing breakdown remains planned.
 
 ## Proposed app-wide assistance and completion work
 
 Keep the owner's standing permissions and exact one-use grants for [Background](docs/BACKGROUND-ASSISTANT.md).
 Attention, recovery and notices must work even when no model is available.
 
-The five increments below carry forward the December 12 choices. Land them in order.
+The five increments below carry forward the December 12 choices. As of December 14, land W4 first,
+then W3 and W0. W1 and W2 follow once Background is in use.
 Update [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md),
 [ADR-0023](docs/adr/ADR-0023-app-tools-and-delegated-authority.md) and the relevant guides with
 each behavior. The numeric limits explicitly marked proposed still need validation.
 
 ### W0 · Qualify a Claude Code release locally
 
-The current Background adapter accepts only releases listed in `web/scripts/background-native.mjs`.
-An upgrade can leave a working CLI ineligible. Offer **Qualify this release for Background** in
-CLI installations and from the version diagnostic. Keep the built-in list and let an owner
-qualify an additional exact executable on this host.
+The built-in list in `web/scripts/background-native.mjs` covers Claude Code 2.1.288 and
+2.1.289. Both probe scripts currently invoke `claude` by name and reject unlisted versions.
+Offer **Qualify this release for Background** in CLI installations and from the version
+diagnostic. Keep the built-in list and let an owner qualify an exact executable on
+this host. Qualification applies to Background jobs only, independent of restart evidence.
 
 - Preview the canonical path, version, SHA-256 and two synthetic probes. Explain that they
   consume the configured login's provider allowance.
   Require owner confirmation. Run `web/scripts/background-native-probe.ts` and
   `web/scripts/background-action-probe.ts` in sequence against that absolute executable in a
-  private temporary environment. Preserve manual probe defaults, bounded output and deadlines.
+  private temporary environment. Allow an unlisted version only for the confirmed probes
+  until both pass. Keep ordinary job admission and manual probe defaults intact. Bound output
+  and enforce deadlines.
   Verify scoped reads, structured evidence and an action that waits for confirmation and runs once.
 - Serialize probes against one another and upgrades of that executable. Recheck identity before
   recording both successes. Store probe results, model when known and time in SQLite. Show the
@@ -222,9 +195,14 @@ Offer one opt-in HTTPS destination with server, topic, optional access token, Co
 and **Send test notice**. Keep details off by default. Store the token as a host secret. Exclude
 it from API responses, logs, outbox records and the knowledge base.
 
-- Enqueue in the same transaction as a new open item, a material change to its primary reason
-  or title, or a proposal waiting for the owner. Deduplicate by item ID and revision or pending
-  action ID. No notice on resolution, repeated observation or explanation changes alone.
+- Enqueue in the same transaction that opens an actionable Attention item or changes its
+  primary reason or title. Deduplicate by item ID and revision. At derivation, read
+  `run.recovery.state` because pending checks and inspections share the `completion_gate`
+  facet. A transition from `pending` to `confirm` or `inspect` warrants one notice. Skip
+  transient checks, routine manual waits, the owner's Pause, resolution, repeated observations
+  and changes to the explanation alone.
+- Include uncertain setup items with W3. With W2, send a separate notice when a proposal
+  awaits an owner decision and deduplicate it by pending action ID.
 - Publish bounded JSON from the host to the confirmed destination. Send a minimal deterministic
   title, a link to `?attention=<itemId>` and applicable expiry. Exclude model text and credentials.
   Include project details only by opt-in. Verify the issue is still current. Never redirect an old
@@ -237,9 +215,10 @@ it from API responses, logs, outbox records and the knowledge base.
   A proposed cap of 20 notices per hour coalesces overflow into one later summary.
 - Use a local fake receiver to test one request per key, recurrence, a changed destination,
   non-ASCII text, rate limiting, redaction, rejection, timeout, disconnect, server error and
-  restart. Test phone navigation to open and resolved items with AI disabled.
+  restart. With AI disabled, test pending → resolved (zero notices), pending → inspection
+  (one notice across restarts) and phone navigation to open and resolved items.
 
-**End-to-end exit.** In a disposable task, follow a real blocker through assessment, pending
+**After W0–W4.** In a disposable task, follow a real blocker through assessment, pending
 proposal, phone notice, one approval and a verified outcome in Attention and Log. Repeat with
 saved permission, refusal and uncertainty. Defer the operation catalog (W5), audit export (W6),
 assessment replay corpus, additional channels and providers. A later operation catalog can
@@ -255,7 +234,7 @@ before switching sockets. Deliver I2–I7 in order.
 ### I2 · Use recorded membership everywhere
 
 1. **Protect existing stores.** The original full settlement check covers pre-schema-20 upgrades.
-   Add a distinct transition for enforcement on newer stores, including schema 27. Share the
+   Add a distinct transition for enforcement on newer stores, including schema 28. Share the
    read-only preflight with `npm --prefix web run upgrade:check`. List unresolved owners,
    deliveries, input, setup, Finish, launch, replacement, CLI upgrade, Helper and Background
    operations before changing anything. Keep refused stores intact for the previous version.
@@ -303,12 +282,12 @@ direct request or become a participant after restart. Keep history and inspectio
 ## Migration and implementation sequence
 
 Keep the original step numbers for cross-references. [Open decisions](docs/OPEN-DECISIONS.md)
-tracks longer direct Stage requests, retention of discussion answers and provider support
-for concurrent turns.
+tracks longer direct Stage requests, retention of discussion answers, provider support
+for concurrent turns and owner attestation for quiet agents after restart.
 
 | Step | Remaining work |
 | --- | --- |
-| 3 · Recovery | [Resume interrupted handoffs](#peer-relay-and-restart-recovery) with the original participants, approval choices and turn budget. Preserve deliberate pauses and takeover semantics. |
+| 3 · Recovery | [Verify activity across restart](#quiet-agents-after-restart) for quiet agents. Keep inspection and ownership wherever a provider cannot supply proof. |
 | 4–6 · Planning | Decide how to support native plan mode, queued guidance and membership changes without losing the approved brief or reusing stale endorsements. |
 | 7 · Larger planning groups | Validate adapter evidence, permissions, replacement and recovery before enabling three or more planners. Protect independent outputs and finalized drafts. Keep implementation limited to one or two members. |
 | 8 · Remote work | Require exact published commits, divergence handling, host-specific grants and frozen plan transfer. Remote workers and optional PRs remain deferred. |

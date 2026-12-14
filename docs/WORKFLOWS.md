@@ -159,11 +159,22 @@ use **Recheck handoff** after inspection. The server limits automatic retries.
 ### Recovering a handoff
 
 At startup the server checks each owned checkout independently, including
-assignments outside recent history. A never-claimed assignment can proceed.
+assignments outside recent history. A never-claimed assignment can proceed
+once the controller verifies the checkout, the saved results and every writer.
 A delivered turn waits for its own result. A claimed command with no conclusive
 receipt stays held for inspection. A saved manual decision, Pause, objection,
 turn limit or missing Plan approval, branch consent or relay choice stays in force.
 A relaunched agent cannot inherit an earlier instance's assignment.
+
+An agent still working at restart can report its own completion. If **Inspect the
+handoff** names a quiet agent, check its terminal and hook connection. The run keeps
+the checkout and its queued work. **Recheck handoff** checks for fresh evidence
+from the original agent.
+
+If the agent finished its turn before shutdown, the installed adapters cannot verify
+its activity during the outage. A session startup, an earlier idle badge, a duplicate
+completion or a new prompt cannot verify that turn. If the evidence remains unavailable,
+the handoff stays under inspection. Use **Take control** only to end the run.
 
 When typing may have changed the task, Console and Attention show the checkout,
 last result, keyboards and proposed recipient. Inspect the panes, including
@@ -386,7 +397,11 @@ automatic continuation and the turn limit come from Collaboration settings.
 Accepted changes are staged and the final commit is separate. On task branches,
 Control opens on **Commit relay** with Commit and Commit & relay in the menu.
 Choose **Stage relay** for a run that reviews the index and worktree. The readiness check lists the writers it will stop and the manual input it will
-reconcile for this checkout before starting Stage relay.
+reconcile for this checkout before starting Stage relay. If the first reviewer
+objects and automatic continuation is enabled, the other peer receives the
+objection and your original review context together. If the full correction
+exceeds 2,000 UTF-8 bytes including its command marker, the run pauses before
+anything is sent to that peer.
 
 - **Start Plan** confirms the selected group and settings and starts one or two independent drafts together. Planning grants no permission to edit project files or switch branches.
 - **Send:** one standalone instruction with no automatic commit, branch setup, or relay. It uses the same exact-instance confirmation and execution ownership, but does not invoke the commit-handoff skill or require a clean checkout. An explicit user instruction is needed to authorize a commit. Branch and handoff settings apply only to committed relay actions. A saved continuation preference never silently arms a chain or creates a competing writer. A Send refused before anything reaches the terminal, for example because the agent's CLI executable is missing, ends its run and releases the checkout; the refusal is shown, the draft is kept, and Relaunch or another start needs no Take control.
@@ -435,9 +450,11 @@ The update goes to the live prompt. A paused controller stays paused and keeps
 its original assignment. **Take control** ends that assignment. If the prompt
 changes before delivery, inspect the new prompt and confirm again.
 
-A literal answer bound to an acknowledged turn holds the handoff until that same
-turn finishes with a valid result and clear activity. The saved policy then applies
-automatically. A detail, key or free-form input can require the confirmation above.
+An answer delivered before its acknowledged turn reports completion follows the
+saved policy once that turn has a valid result and clear activity. If the report
+arrives before typing starts, AltCLI refuses the answer. If it arrives during the
+write, inspect the handoff before continuing, even when result validation finishes
+later. A detail, key or free-form input can also require confirmation.
 If the last draft lacked an input checkpoint, the server can still verify all
 draft receipts, captured hashes and the original baseline before synthesis.
 An uncertain write is never replayed. Stage keeps its manual-input restriction.
