@@ -5,6 +5,34 @@
 
 Date: 2026-09-22. Status: implementation proposal from the approved terminal-input plan; installed-provider and physical-device acceptance remain open.
 
+## December 13, 2026 amendment
+
+[ADR-0017](ADR-0017-phase-orchestration-and-evidence.md#handoff-recovery-december-13-2026)
+and [ADR-0020](ADR-0020-native-terminals.md#keyboard-recovery-amendment-december-13-2026)
+supersede the manual-only continuation and blanket restart restrictions below.
+During concurrent planning, each acknowledged author can receive a reply for
+their own active draft. A verified reply followed by the original turn's valid
+result can resume the saved policy. A write that overlaps completion still
+requires inspection. Preserve the original checkpoint and invalidate its old
+confirmation when the controller restarts. An authorized role change at a
+waiting boundary updates only the recorded policy and next action.
+
+### Returning from Terminal to Control
+
+Codex can report the same native start again when the owner adds detail during
+a turn. A new sequence number in the same observation stream leaves the original
+receipt valid when the rest of the start, including the prompt, is identical.
+
+When keyboard input leaves a modern assignment paused, the owner can send an
+inspected text update to a later, active terminal prompt in the same CLI
+conversation. Keep the assigned command, registration, session and source turn
+intact. Bind the update separately to the new source turn and start time.
+Recheck the foreground CLI, pane, checkout, live hook and pairing slot before
+typing. A display badge alone cannot identify the recipient. The input check
+also covers the listed keyboards. This path preserves the pause and any fault,
+grants no handoff authority and cannot answer a checkpoint or send keys.
+Explicit Pause, Stage, Discuss and human objections retain their restrictions.
+
 ## Decision
 
 A running modern Plan, Implementation or standalone assignment may receive an explicit human update, literal answer, Enter, or separately confirmed Escape. The current holder alone is eligible. The composer remains editable when delivery is blocked. The original assignment's follow-up policy stays frozen; an update adds no commit, review, branch or integration authority. Legacy staging keeps its existing contract.

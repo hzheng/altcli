@@ -304,6 +304,23 @@ test('two writers join one original period without revoking or resetting each ot
   assert.equal(period.writers.find(w=>w.connectionId===first.opened.connectionId)!.lastInputSeq,2);
   assert.equal(period.writers.find(w=>w.connectionId===second.opened.connectionId)!.lastInputSeq,1);
 });
+test('recovery settles only unused or pre-write refused grants and never forgets an unconfirmed write', async () => {
+  const first = await connect(), second = await connect('/demo/other');
+  const unused = await grant(first), attempted = await grant(second);
+  await assert.rejects(plane.terminals.input(first.opened.connectionId, { generation: unused.generation, seq: 2, encoding: 'utf8', data: 'gap' }), /sequence gap/);
+  const period = plane.authority.get(unused.manualSession!.id);
+  assert.deepEqual(period.writers[0]!.frames, { admitted: 1, confirmed: 0, refused: 1, uncertain: 0, finalSeq: 2 });
+  const pending = attempted.manualSession!;
+  plane.authority.frame(pending.id, second.opened.connectionId, attempted.generation, 1, 'admitted');
+  plane.authority.markInput(pending.id, second.opened.connectionId, attempted.generation, 4, 1);
+  await plane.terminals.shutdown();
+  plane = new ControlPlane(new Controller(plane.config, store, new MockAdapter())); await plane.recovered;
+  assert.equal(plane.authority.get(period.id).reconciliationRequired, false);
+  assert.equal(plane.authority.get(pending.id).reconciliationRequired, true);
+  assert.equal(plane.authority.get(pending.id).live, false);
+  assert.equal(plane.authority.get(pending.id).writers[0]!.frames!.uncertain, 1);
+  assert.equal(plane.authority.blockedFor([period.scope!.indexPath]), false);
+});
 test('restart or disconnect retains the barrier even when terminal feature is disabled',async()=>{
   const c=await connect();await grant(c);c.socket.close();await settle();assert.equal(plane.authority.pending()[0]!.live,false);assert.equal(plane.authority.blocked,true);
   const recovered=new InputAuthority(store);assert.equal(recovered.blocked,true);plane.config.terminalEnabled=false;

@@ -48,6 +48,14 @@ export function runAttention(run: RelayRun, execution: Execution | undefined, ch
     participants: run.participants.map((p) => p.label), commandId: run.currentCommandId };
   const destination: AttentionDestination = { surface: 'control-access', repository: run.repository, runId: run.id };
   const point = checkpoint?.commandId === run.currentCommandId ? { revision: checkpoint.revision, fault: checkpoint.fault } : null;
+  if (run.recovery && run.pauseCause !== 'user') {
+    const { state, detail, next, result, writers } = run.recovery;
+    const facets: RunBlocker[] = [state === 'confirm' ? 'input_review' : 'completion_gate'];
+    const title = state === 'confirm' ? 'Confirm the next step' : state === 'pending' ? 'Handoff pending' : 'Inspect the handoff';
+    return { key: runKey(run.id), kind: 'run', facets, subject, title: `${title} · ${PHASES[phaseOf(run)]}`,
+      detail: flatten([result, detail, next, ...writers].join(' ')), destination,
+      fingerprint: digest([subject, state, detail, next, result, writers.map(w => w.replace(/ · \d+ writes$/, ''))]) };
+  }
   if (run.status === 'paused') {
     const facets: RunBlocker[] = [];
     if (current?.status === 'uncertain') facets.push('delivery_uncertain');

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LaunchBatch, LaunchInstance } from '../src/contracts/launches.ts';
 import type { WorktreeRenameConfirm } from '../src/contracts/projects.ts';
-import { MockAdapter } from '../src/server/adapters/mock.ts';
+import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
+import { AgentActivityTracker } from '../src/server/agent-activity.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
 import { Controller } from '../src/server/controller.ts';
 import { Store } from '../src/server/store.ts';
@@ -610,6 +611,50 @@ test('schema 24 migration preserves a unique predecessor and fails closed on a f
       assert.ok(migrated.db.prepare('SELECT 1 FROM launch_reservations').get());
     }finally{migrated.close();}
   }finally{rmSync(copy,{recursive:true,force:true});}
+});
+
+test('listeners share current activity for display only and a restart keeps dated history for the exact CLI', async t => {
+  const {agentFor,importAgentJournal,saveAgent}=await import('../src/server/agent-records.ts');
+  const {finish,reserve,streamKey}=await import('../src/server/observation-spool.mjs');
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const adapter=new MockAdapter(), session={...mockSessions()[0]!,cliPid:'10',registrationId:crypto.randomUUID(),worktree:null};
+  adapter.foregrounds.set(session.id,session.cliPid);
+  change(i=>{i.identity=session.identity;i.sessionId='$5';i.windowId='@3';});
+  const item=read().items[0]!,agent=agentFor(store.db,item)!,origin={pid:session.cliPid,start:'Mon Dec  7 12:15:01 2026'};
+  agent.cliStart=origin.start;agent.journalRoot=join(directory,'hook-events');saveAgent(store.db,agent);
+  const key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
+  const listener=()=>new AgentActivityTracker(adapter,undefined,store.db);
+  const sender=listener(),viewer=listener();
+  assert.equal(viewer.read(session,true).lastReported,null);
+  t.mock.timers.tick(1);
+  viewer.confirmReady(session,null);
+  assert.equal(sender.read(session,true).state,'ready');
+  assert.equal(sender.read(session).state,'unknown');
+  t.mock.timers.tick(1);
+  assert.equal(listener().read(session,true).lastReported,'ready');
+  const startedAt=new Date().toISOString(),sessionId=crypto.randomUUID();
+  for(const event of ['turn_started','turn_complete'] as const){
+    const settled=event==='turn_complete',at=new Date().toISOString();
+    const spool=finish(reserve(agent.journalRoot,key),{event,origin,provider:'codex',session:sessionId,turn:'one',startedAt,settled,at});
+    importAgentJournal(store.db,item);
+    const offline=listener().read(session,true);
+    assert.equal(offline.state,'unknown');
+    assert.equal(offline.lastReported,settled?'idle':'working');
+    await sender.record({source:'codex',event,sessionId,sourceTurnId:'one',startedAt,settled,spool,
+      identity:session.identity,cliPid:session.cliPid,paneId:session.identity.paneId,socketPath:session.identity.socketPath},session);
+    assert.equal(viewer.read(session,true).state,settled?'idle':'working');
+    assert.equal(viewer.settledTurn(session),false);
+    assert.equal(viewer.settledForGit(session),false);
+    t.mock.timers.tick(1);
+  }
+  const restarted=listener(),history=restarted.read(session,true);
+  assert.equal(history.state,'unknown');
+  assert.equal(history.lastReported,'idle');
+  assert.equal(restarted.read(session).state,'unknown');
+  assert.throws(()=>restarted.confirmReady(session,null),/Activity changed/);
+  assert.equal(restarted.read({...session,cliPid:'11'},true).lastReported,undefined);
+  store.db.prepare("UPDATE hook_spool_cursors SET gap='missed event' WHERE stream=?").run(key);
+  assert.equal(restarted.read(session,true).lastReported,undefined);
 });
 
 test('only a contiguous journal and exact provider boundary publish activity, including a human acknowledgement',async()=>{

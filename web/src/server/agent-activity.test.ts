@@ -68,6 +68,24 @@ test('an exact interruption ends activity without certifying completion and cann
   await tracker.record({ ...interrupted, sourceTurnId: 'newer', startedAt: '2026-09-20T02:00:00.000Z' }, session);
   expect(tracker.read(session).state).toBe('working');
 });
+test('a manual follow-up must still occupy the unassigned native slot in the same conversation', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'altcli-terminal-binding-'));
+  const start = event();
+  const path = join(directory, `${contextKey(session.identity, start.sessionId)}.codex.json`);
+  try {
+    await tracker.record(start, session);
+    expect(tracker.terminalTurn(session, 'another-session')).toBeUndefined();
+    expect(tracker.terminalTurn(session, start.sessionId!)).toEqual({ sourceTurnId: start.sourceTurnId, startedAt: start.startedAt });
+    writeFileSync(path, JSON.stringify({ phase: 'active', context: start }));
+    expect(await hasCurrentNativeBinding(start, directory)).toBe(true);
+    for (const change of [{ commandId: 'another-assignment' }, { cliPid: '101' }, { sourceTurnId: 'new-turn' }]) {
+      writeFileSync(path, JSON.stringify({ phase: 'active', context: { ...start, ...change } }));
+      expect(await hasCurrentNativeBinding(start, directory)).toBe(false);
+    }
+    await tracker.record({ ...start, event: 'turn_complete', settled: true }, session);
+    expect(tracker.terminalTurn(session, start.sessionId!)).toBeUndefined();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 test('fresh interruption after backend restart requires the exact interrupted native binding', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'altcli-interrupt-binding-'));
   const input = event({ event: 'turn_interrupted', settled: false, backgroundState: 'unknown' });

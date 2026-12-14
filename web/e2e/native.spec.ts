@@ -76,6 +76,30 @@ test('a worktree hold stays visible in status but does not enter another workspa
     expect(removed.ok(),await removed.text()).toBe(true);
   }
 });
+test('a stopped pre-upgrade keyboard waits for the next action without an Access alert',async({page,request})=>{
+  const terminal=await openKeyboard(page);
+  const id=(await state(request)).manualSessions![0]!.id;
+  await page.route('**/api/v1/state',async route=>{
+    const response=await route.fetch(),body:WorkflowState=await response.json();
+    for(const m of body.manualSessions??[])if(m.id===id&&!m.live){
+      m.recoveryRequired=true;
+      for(const writer of m.writers)delete writer.frames;
+    }
+    await route.fulfill({response,json:body});
+  });
+  await chooseKeyboard(page,'Nobody (observe only)');
+  await expect(page.getByRole('button',{name:'Access · you',exact:true})).toBeVisible();
+  await expect(badge(terminal,'Observing · manual input unresolved')).toHaveCount(0);
+  const access=await openAccess(page);
+  await expect(access.getByRole('list',{name:'Other notes'})).toContainText('Review the earlier input');
+  await expect(access).not.toContainText('Earlier input may have run commands');
+  await openCard(page,'Codex');
+  const control=activeControl(page);
+  await control.getByLabel('Instruction for Codex').fill('Inspect the task');
+  await expect(control.getByRole('list',{name:'Consequences of proceeding'})).toContainText('3 bytes');
+  await expect(await readiness(page)).not.toBeChecked();
+  expect((await state(request)).manualSessions?.find(m=>m.id===id)).toMatchObject({live:false,reconciliationRequired:true,bytes:3});
+});
 test('terminal status is informational; focus and keys in Display admit nothing, and the Terminal toggle starts a writer',async({page,request},info)=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
   const status=page.locator('.topbar').getByRole('img',{name:'Input: 0 active',exact:true});
@@ -99,7 +123,9 @@ test('terminal status is informational; focus and keys in Display admit nothing,
 test('Display stops input, Terminal starts it again, and a toggle on a failed or refused connection reconnects first',async({page,request})=>{
   const terminal=await openKeyboard(page),toggle=terminal.getByRole('button',{name:'Terminal mode',exact:true});
   const live=async()=>((await state(request)).manualSessions??[]).flatMap(m=>m.writers.filter(w=>w.live));
-  await toggle.click();await expect(badge(terminal,'Observing · manual input unresolved')).toBeVisible();
+  await toggle.click();await expect(badge(terminal,'Observing')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Access · you',exact:true})).toBeVisible();
+  await expect(badge(terminal,'Observing · manual input unresolved')).toHaveCount(0);
   await expect.poll(async()=>(await live()).length).toBe(0);expect((await state(request)).manualSessions![0]!.reconciliationRequired).toBe(true);
   await toggle.click();await expect(badge(terminal,'Typing enabled')).toBeVisible();
   const first=(await live())[0]!;
@@ -110,7 +136,9 @@ test('Display stops input, Terminal starts it again, and a toggle on a failed or
   const second=(await live())[0]!;expect(second.connectionId).not.toBe(first.connectionId);
   expect((await state(request)).manualSessions![0]!.recoveryRequired).toBe(true);
   // A refused request leaves Display; toggling again resets the connection and succeeds.
-  await toggle.click();await expect(badge(terminal,'Observing · manual input unresolved')).toBeVisible();
+  await toggle.click();await expect(badge(terminal,'Observing')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Access · you',exact:true})).toBeVisible();
+  await expect(badge(terminal,'Observing · manual input unresolved')).toHaveCount(0);
   await page.route('**/api/v1/terminals/*/keyboard',route=>route.fulfill({status:409,json:{error:{code:'INPUT_BUSY',message:'Fixture operation in flight.'}}}),{times:1});
   await toggle.click();await expect(terminal.getByRole('status')).toContainText('Toggle Terminal again to reset the connection');
   await expect(badge(terminal,'Typing enabled')).toHaveCount(0);
@@ -741,6 +769,16 @@ test('several browsers can type independently while unresolved input and replace
     await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.writers.filter(w=>w.live).length).toBe(2);
     await chooseKeyboard(page,'Nobody (observe only)');await expect(badge(remote,'Typing enabled')).toBeVisible();
     await chooseKeyboard(other,'Nobody (observe only)');
+    await expect(other.getByRole('button',{name:'Access · you',exact:true})).toBeVisible();
+    await expect(badge(remote,'Observing · manual input unresolved')).toHaveCount(0);
+    // A write without a receipt still needs immediate inspection, even with both keyboards stopped.
+    await other.route('**/api/v1/state',async route=>{
+      const response=await route.fetch(),body:WorkflowState=await response.json();
+      const frames=body.manualSessions![0]!.writers[0]!.frames!;
+      frames.admitted++;frames.uncertain++;
+      await route.fulfill({response,json:body});
+    });
+    await recheckConsole(other);
     const unresolved=badge(remote,'Observing · manual input unresolved');
     await expect(unresolved).toBeVisible();await unresolved.click();
     await expect(other.getByRole('region',{name:'Control access',exact:true})).toBeVisible();
@@ -777,6 +815,37 @@ test('a Terminal toggle that reconnects first keeps focus where the user moved i
     const elsewhere=page.getByRole('status',{name:'Worktree details',exact:true});await elsewhere.focus();release();
     await expect(badge(card,'Typing enabled')).toBeVisible();await expect(elsewhere).toBeFocused();
   } finally {release();}
+});
+test('Control sends a detail to a terminal follow-up after leaving Terminal without taking over',async({page,request})=>{
+  await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
+  const codex=await openCard(page,'Codex');await codex.getByRole('radiogroup',{name:'After send'}).locator('input[value="nothing"]').check();
+  await codex.getByLabel('Instruction for Codex').fill('Explain this change.');
+  await (await readiness(page)).check();await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
+  await expect.poll(async()=>(await state(request)).runs.some(r=>r.status==='running'&&!!r.standalone)).toBe(true);
+  const s=await state(request),run=s.runs.find(r=>r.status==='running'&&!!r.standalone)!;
+  const turn=s.executions.find(e=>e.commandId===run.currentCommandId)!,agent=run.participants.find(p=>p.id===turn.agentId)!;
+  const native={source:agent.agentType,paneId:agent.identity.paneId,socketPath:agent.identity.socketPath,identity:agent.identity,
+    cliPid:agent.cliPid,sessionId:crypto.randomUUID(),sourceTurnId:crypto.randomUUID(),startedAt:new Date().toISOString()};
+  const assigned={...native,commandId:turn.commandId,prompt:turn.wireText};
+  await post(request,'events',{...assigned,event:'turn_started'});
+  await takeKeyboard(page);
+  const followUp={...native,sourceTurnId:crypto.randomUUID(),startedAt:new Date().toISOString(),prompt:'What about edge cases?'};
+  await post(request,'events',{...followUp,event:'turn_started'});
+  await post(request,'events',{...assigned,event:'turn_complete',settled:true,backgroundState:'clear'});
+  await chooseKeyboard(page,'Nobody (observe only)');await showSurface(page,'Control');
+  const update=page.getByRole('region',{name:'Input for Codex',exact:true});
+  await expect(update).toContainText('terminal follow-up in progress');
+  await expect(page.locator('#altcli-control details.take-control-here')).not.toHaveAttribute('open','');
+  await update.getByLabel('Add detail for Codex').fill('Include empty input.');
+  const inspected=update.getByRole('checkbox',{name:/I inspected Codex/});
+  await expect(update.getByRole('list',{name:'Consequences of proceeding'})).toContainText('Manual terminal input (3 bytes)');
+  await inspected.check();
+  await update.getByRole('button',{name:'Send update to Codex'}).click();
+  await expect.poll(async()=>(await state(request)).interactions?.find(r=>r.input.runId===run.id)?.status).toBe('delivered');
+  const after=await state(request);
+  expect(after.runs.find(r=>r.id===run.id)?.status).toBe('paused');
+  expect(after.interactions?.find(r=>r.input.runId===run.id)?.input).toMatchObject({text:'Include empty input.',sourceTurnId:native.sourceTurnId,
+    terminalTurn:{sourceTurnId:followUp.sourceTurnId,startedAt:followUp.startedAt}});
 });
 for(const leave of ['Lock','another workspace'] as const)for(const purpose of ['update','literal answer'] as const)test(`a pending owned-run ${purpose} is never sent after ${leave} unmounts its composer while holds clear`,async({page,request})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();

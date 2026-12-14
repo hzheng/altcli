@@ -8,6 +8,24 @@ This documentation-only change does not enable the described features.
 
 Relationship: Extends ADR-0011 for new phase-aware workflows; retains its identity, ownership, and no-blind-replay guarantees.
 
+## Handoff recovery, December 13, 2026
+
+Implemented locally for Plan and committed work and review. This supersedes the
+earlier automatic pause on restart. Preserve the original draft assignments and
+the shared brief. If a clarification overlapped the final draft, synthesis can
+proceed without a checkpoint only after checking every required draft's original
+receipt, captured text and hash, roster and epoch, exact lifecycle and unchanged
+checkout. An existing conflicting checkpoint still blocks. Never capture a
+replacement checkpoint to erase an intervening edit.
+
+A reply delivered to the acknowledged assignment still needs that assignment's
+validated completion. Ambiguous typing needs a revision-bound owner decision
+under ADR-0020. Revalidate the publication, journal and exact candidate for a
+committed successor. Keep the authorized first actor, role and review range.
+A Plan decision, branch consent and the Stage or Commit choice remain independent.
+A manual wait, objection, explicit pause or exhausted budget survives restart.
+Discuss can only finish collecting its independently requested answers.
+
 ## Local implementation update — September 19, 2026
 
 Plan and Implementation now share the durable run owner, lifecycle correlation,
@@ -19,7 +37,7 @@ advances the run. Missing or invalid results pause; late files are not retried.
 Approval checks exact plan/hash/brief/policy and current-command identities, and
 the first Implementation turn is created in the same transaction as the freeze.
 Confirmed branch setup retains its separate once-only persisted claim. Restart
-restores evidence and pauses without replay, including at a manual checkpoint.
+restores evidence and preserves manual checkpoints under the amendment above.
 Both initial commands are reserved before the first delivery. Each takes the
 transport in turn without waiting for the other draft. The controller serializes
 final captures so the last capture checks the first planner’s saved bytes. Each

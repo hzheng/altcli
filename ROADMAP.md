@@ -1,8 +1,8 @@
 # AltCLI roadmap
 
-**December 13, 2026.** The next priority is preserving a handoff when an agent
-asks for clarification or the backend restarts. Continue automatically only when
-the controller can prove the next turn is authorized and unsent.
+**December 13, 2026.** Priority 1 is implemented locally. Installed-provider and physical-device
+validation remain open. Continue automatically only when the controller can prove
+the next turn is authorized and unsent.
 
 | Priority | Next work | Success for the owner |
 | --- | --- | --- |
@@ -23,26 +23,21 @@ continue the same run. Reserve **Take control** for ending it.
 ### When a clarification interrupts planning
 
 A two-agent Plan can have both drafts finalized, automatic continuation enabled and the first
-planner queued for synthesis. If manual input overlaps completion, the controller can still end
-up paused with a faulted keyboard hold and no usable checkpoint. **Take control** stops the run
-and releases ownership. The owner loses the queued handoff even though the drafts survive.
+planner queued for synthesis. Before this change, manual input overlapping completion
+could leave the controller paused with a faulted keyboard hold and no usable
+checkpoint. **Take control** would discard the queued handoff.
 
-Today, `WorkflowStore.recover()` pauses owned runs, `InteractionStore.recover()` invalidates live
-checkpoints and `InputAuthority` marks outstanding keyboard periods for inspection. Automatic
-agent recovery can reopen a conversation, but it leaves the workflow paused. **Recheck and relay**
-covers a narrow Implementation completion case. **Review input and continue** needs a valid checkpoint.
-
-**Proposed change.** Recover the original run and decide the next action from recorded facts.
-Start with Plan handoffs between agents, then apply the same rules to committed work and review.
-Record the changes to [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
+**Local implementation.** Recover the original run and decide the next action from
+recorded facts. The controller rechecks Plan, committed work and review independently
+for each affected worktree. See the amendments to [ADR-0011](docs/adr/ADR-0011-server-owned-relay-runs.md),
 [ADR-0017](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) and
-[ADR-0020](docs/adr/ADR-0020-native-terminals.md) with the implementation.
+[ADR-0020](docs/adr/ADR-0020-native-terminals.md).
 
 Follow the [saved collaboration choices](docs/WORKFLOWS.md#shared-control). After Plan,
 restore the confirmed Stage or Commit handoff. If the owner has yet to choose, wait.
 The staging contract stays intact. Automatic recovery of a Stage turn still requires
-equivalent evidence and a separate decision on manual input. Discuss ends with independent
-answers. Recovery must never turn those answers into a new request.
+equivalent evidence. Manual input during Stage keeps its inspection and takeover
+restriction. Discuss ends with independent answers. Recovery must never turn those answers into a new request.
 
 ### Decide automatically whenever the evidence permits
 

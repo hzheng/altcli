@@ -8,6 +8,7 @@ export interface RunStatus { phrase: string; step: RunStep }
 
 /** What the owned run is doing, as one phrase, and its next step. A state with no known continuation offers takeover, never one. */
 export function runStatus(run: RelayRun, checkpoints: Checkpoint[]): RunStatus {
+  if (run.recovery) return { phrase: run.recovery.state === 'confirm' ? run.recovery.next : run.recovery.detail, step: 'inspect_handoff' };
   const label = (id: string) => run.participants.find((p) => p.id === id)?.label ?? id;
   const next = run.implementation?.next;
   if (run.status === "paused") {

@@ -6,6 +6,24 @@ Supersedes: ADR-0008's use of delivery release as the only worktree gate;
 ADR-0009/0010's informational-only events, prompt-only correlation and browser-owned
 continuation. Earlier decisions remain historical context.
 
+## Recovery amendment, December 13, 2026
+
+This amendment supersedes the original blanket restart pause and click-only
+completion gate. Enumerate durable owners independently of history. A transport
+receipt must match the claimed command and recipient. Observe delivered turns
+in place, drain buffered events once and hold any possibly sent command without
+a receipt. Never reconstruct an assignment from terminal text. A fresh CLI
+instance cannot inherit an execution.
+
+Use the same server decision at startup, on later evidence and on explicit
+confirmation. Compare the owner, command, policy, budget, checkpoint, writers
+and scoped activity inside the transaction that consumes the result. Claim each
+saved assignment once under the ordinary delivery checks. A changed identity,
+missing evidence or conflicting result keeps ownership. Retry transient
+observations on a bounded schedule and on new evidence. Record automatic
+decisions, prompts, confirmations and takeovers by cause in SQLite. Viewing an
+issue performs no dispatch. Stage retains branch, fingerprint and input gates.
+
 ## Context
 
 The manual console evolved into automatic turn-taking. Browser state, identical
@@ -217,20 +235,19 @@ response cannot overwrite a newer native binding. A recorded Stop still ends a
 legacy (no `prompt_id`) overlap, so the next legacy start keeps its command marker
 while the earlier slot waits for clear background evidence.
 
-For Implementation only, a completion/background pause retains its correlated
-completion independently of recent history. A later clear observation updates the
-gate without resuming. The explicit **Recheck and relay** action requires inspection
-of every checkout writer and the displayed command/observation revision. It verifies
-the frozen instances, settled completion, source-specific background evidence,
-current publication and clean exact checkout. Claude needs an exact clear Stop;
-Codex may reread its differential process evidence. New lifecycle activity during
-validation invalidates the decision. The transaction consumes the publication and
-applies the frozen policy once; the existing dispatcher still owns delivery.
+Plan and committed Implementation retain the correlated completion independently
+of recent history. A later clear observation triggers a server recheck. Explicit
+rechecks name the displayed command and observation revision. Each path verifies
+the original workers, settled completion, source-specific background evidence,
+captured result and exact checkout. Claude needs an exact clear Stop. Codex may
+reread its differential process evidence. Activity during validation invalidates
+the decision. The transaction consumes the result and applies the frozen policy
+once. The existing dispatcher owns delivery.
 
-Other pauses revoke this path: explicit human pause, restart, unrelated prompt,
-uncertain transport, changed instance or manual-input reconciliation. No command is
-replayed, and no missing lifecycle binding is reconstructed from artifacts or
-history. Published/observed, accepted-for-relay and task-success remain distinct.
+An explicit pause, unrelated prompt, uncertain transport or changed instance
+blocks automatic recovery. The December amendment governs startup and manual
+input. No command is replayed, and no missing lifecycle binding is reconstructed
+from artifacts or history. Published/observed, accepted-for-relay and task-success remain distinct.
 
 ### Human policy and browser lifetime
 
@@ -262,8 +279,7 @@ reconciling partial input, then releases ownership without claiming success. A
 plain Send refused before any input is written (a rejected receipt) needs no
 takeover: it has no successor, so its run ends at once with the refusal as its
 reason and releases ownership. Any other refused or uncertain turn pauses with
-ownership retained. A backend restart pauses owned runs and never replays them. There is no automatic
-resume after restart in this first implementation.
+ownership retained. The December 13 recovery amendment governs restart and automatic continuation.
 
 ### Git and installation boundaries
 

@@ -65,6 +65,6 @@ export async function sharedDatabaseWarning(database: string): Promise<string | 
     if (!candidates.size) return;
     const owners = await databaseUsers(database, [...candidates.keys()]);
     const others = [...new Set(owners.flatMap(pid => candidates.get(pid) ?? []))].filter(port => port !== current);
-    if (others.length) return `AltCLI on port ${current} shares this database with AltCLI on ${others.length === 1 ? 'port' : 'ports'} ${others.join(', ')}. Each server sees only its own live agent reports. Once active work finishes, keep one server running on the port your agents use.`;
+    if (others.length) return `AltCLI on port ${current} shares this database with AltCLI on ${others.length === 1 ? 'port' : 'ports'} ${others.join(', ')}. The Console can show shared activity reports. Automatic handoffs still need direct reports. Once active work finishes, keep one server running on the port your agents use.`;
   } catch { /* A failed process inspection must not block the console or imply a conflict. */ }
 }

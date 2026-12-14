@@ -25,6 +25,7 @@ import type { CommitAssignment, Group } from '../src/contracts/implementation.ts
 import type { LaunchBatch } from '../src/contracts/launches.ts';
 import type { PlanDecision, PlanResult, PlanStart, PlanningAssignment } from '../src/contracts/planning.ts';
 import type { HookEvent, ManagedSession } from '../src/contracts/workflow.ts';
+import { acquireKeyboard } from './lib/keyboard.ts';
 import { png, upload } from './lib/images.ts';
 
 // Real disposable Git/SQLite/files, fake terminal delivery and correlated lifecycle evidence.
@@ -299,18 +300,26 @@ for (const fault of ['same-commit branch switch','missing answer','dirty checkou
     if (fault === 'wrong identity') writeFileSync(assignment(id).resultPath, JSON.stringify({ identity: { commandId: randomUUID() }, text: 'other' }));
     if (fault === 'same-commit branch switch') git('switch', 'main');
     if (fault === 'dirty checkout') appendFileSync(join(root, 'app.txt'), 'unexpected edit');
-    if (fault === 'restart') plane.workflow.recover();
+    if (fault === 'restart') {
+      plane = new ControlPlane(new Controller(config(), store, adapter)); await plane.recovered;
+      assert.equal(run(id).status, 'running'); assert.equal(run(id).discussion!.answers.length, 0);
+      await complete(id, { cliPid: '100', startedAt: '2026-12-13T10:00:00.000Z' });
+      assert.equal(plane.workflow.owner(run(id).lockKey), id);
+      await complete(other, { cliPid: '101', startedAt: '2026-12-13T10:00:01.000Z' });
+      assert.equal(run(id).status, 'completed'); assert.equal(sent.length, 2);
+      assert.equal(plane.workflow.owner(run(id).lockKey), null);
+      assert.deepEqual(run(id).discussion!.answers.map(a => a.text), ['first answer', 'peer answer']);
+      return;
+    }
     if (fault === 'unknown activity') adapter.processes = async () => { throw Error('unavailable'); };
     await complete(id, fault === 'unknown activity' ? { backgroundState: 'unknown' } : {});
-    if (fault !== 'restart') {
-      assert.equal(run(id).status, 'running'); assert.ok(run(id).discussion!.turns![0]!.error);
-      assert.equal(run(id).discussion!.answers.length, 0);
-    } else assert.equal(run(id).status, 'paused');
+    assert.equal(run(id).status, 'running'); assert.ok(run(id).discussion!.turns![0]!.error);
+    assert.equal(run(id).discussion!.answers.length, 0);
     assert.equal(plane.workflow.owner(run(id).lockKey), id);
     await complete(other); await plane.submitDiscussion(input);
     assert.equal(run(id).status, 'paused'); assert.equal(sent.length, 2);
     assert.equal(plane.workflow.owner(run(id).lockKey), id);
-    if (fault !== 'restart') assert.deepEqual(run(id).discussion!.answers.map(a => a.text),
+    assert.deepEqual(run(id).discussion!.answers.map(a => a.text),
       fault === 'same-commit branch switch' || fault === 'dirty checkout' ? [] : ['peer answer']);
   });
 }
@@ -922,6 +931,119 @@ test('a plans root that is a link or lies inside the checkout is refused before 
   const nested = join(inside, 'real'); mkdirSync(nested);
   await assert.rejects(validatePlanPaths({ ...planning, directory: join(nested, input.requestId) }), /inside the checkout/);
 });
+/** Recovery fixtures supply the current native generations, and no unaccounted shell in the checkout. */
+function recoveryPanes() {
+  const list = adapter.listPanes.bind(adapter);
+  adapter.listPanes = async () => (await list()).filter(p => ['%0', '%1'].includes(p.identity.paneId));
+}
+function nativeTurn(id: string) {
+  const t = plane.workflow.execution(id)!;
+  return { cliPid: t.agentId === 'codex' ? '100' : '101', startedAt: '2026-12-13T10:00:00.000Z' };
+}
+async function restarted() {
+  await plane.terminals.shutdown();
+  store.close(); store = new Store(join(directory, 'metadata'));
+  plane = new ControlPlane(new Controller(config(), store, adapter));
+  await plane.recovered;
+}
+for (const reply of ['answer', 'detail', 'keyboard'] as const) test(`recovery grants exactly one synthesis after a clarification via ${reply}`, async () => {
+  recoveryPanes();
+  const input = request(), id = input.requestId;
+  await plane.submitPlan(input);
+  const last = run(id).planning!.drafts.claude!.commandId;
+  await plane.recordEvent(event(last, { ...nativeTurn(last), event: 'turn_started' }));
+  publish(id, 'Original Codex draft'); await complete(id, nativeTurn(id));
+  if (reply === 'keyboard') {
+    const keyboard = await acquireKeyboard(plane, 'claude');
+    await plane.terminals.input(keyboard.opened.connectionId, { generation: keyboard.result.generation, seq: 1, encoding: 'utf8', data: 'yes' });
+  } else await plane.submitInteraction({ requestId: randomUUID(), runId: id, commandId: last, agentId: 'claude',
+    registrationId: input.registrations.claude!, sessionId: 'session-claude', sourceTurnId: `turn-${last}`,
+    expectedRevision: 0, purpose: reply, text: 'Keep the first choice.', confirmPresent: true });
+  const original = publish(last, 'Original Claude draft');
+  const done = event(last, nativeTurn(last));
+  await plane.recordEvent(done);
+  if (reply !== 'answer') {
+    assert.equal(run(id).recovery?.state, 'confirm', run(id).recovery?.detail);
+    const stale = run(id).recovery!.revision;
+    store.db.prepare('DELETE FROM checkpoints WHERE run_id=?').run(id);
+    await restarted();
+    const held = run(id);
+    assert.equal(held.recovery?.state, 'confirm', held.recovery?.detail);
+    assert.equal(plane.interactions.checkpoint(id), undefined);
+    const confirm = { action: 'resume' as const, runId: id, expectedCommandId: last, expectedRevision: held.recovery!.revision, confirmReady: true as const };
+    await assert.rejects(async () => plane.action({ ...confirm, expectedRevision: stale }), /revision/);
+    const decisions = await Promise.allSettled([plane.action(confirm), plane.action(confirm)]);
+    assert.equal(decisions.filter(d => d.status === 'fulfilled').length, 1, JSON.stringify(decisions));
+  }
+  const result = run(id);
+  assert.equal(result.status, 'running', result.recovery?.detail);
+  assert.equal(result.automaticTurns, 2);
+  assert.equal(assignment(result.currentCommandId).identity.action, 'synthesize');
+  assert.deepEqual(assignment(result.currentCommandId).drafts!.map(d => d.document.hash), [planHash('Original Codex draft'), original.outputHash]);
+  await plane.recordEvent(done);
+  await restarted(); await restarted();
+  assert.equal(run(id).currentCommandId, result.currentCommandId);
+  assert.equal(sent.length, reply === 'keyboard' ? 3 : 4); // Raw typing bypasses the command transport.
+  assert.equal(plane.authority.pending().length, 0);
+  assert.equal(plane.workflow.turns(id).length, 3);
+  assert.equal((store.db.prepare("SELECT count(*) n FROM recovery_decisions WHERE action='prompt'").get() as {n:number}).n, reply === 'answer' ? 0 : 1);
+});
+test('recovery observes both surviving planners and drains one completion per draft', async () => {
+  recoveryPanes();
+  const input = request(), id = input.requestId; await plane.submitPlan(input);
+  const other = run(id).planning!.drafts.claude!.commandId;
+  await plane.recordEvent(event(other, { ...nativeTurn(other), event: 'turn_started' }));
+  await restarted();
+  publish(id); publish(other);
+  await Promise.all([id, other, other].map(command => plane.recordEvent(event(command, nativeTurn(command)))));
+  await waitFor(() => sent.length === 3);
+  const saved = run(id);
+  assert.equal(assignment(saved.currentCommandId).identity.action, 'synthesize');
+  assert.equal(saved.automaticTurns, 2);
+  await restarted();
+  assert.equal(sent.length, 3); assert.equal(run(id).currentCommandId, saved.currentCommandId);
+});
+for (const changed of [false, true]) test(`recovery of a saved synthesis checks every draft receipt (changed=${changed})`, async () => {
+  recoveryPanes();
+  const id = request().requestId;
+  await plane.submitPlan(request({requestId:id}));
+  const other = run(id).planning!.drafts.claude!.commandId;
+  publish(id); await complete(id, nativeTurn(id));
+  publish(other);
+  const claim = plane.workflow.claim.bind(plane.workflow);
+  plane.workflow.claim = () => null; // Shutdown between the grant transaction and dispatcher claim.
+  await complete(other, nativeTurn(other));
+  plane.workflow.claim = claim;
+  const saved = run(id);
+  assert.equal(plane.workflow.execution(saved.currentCommandId)!.status, 'planned');
+  if (changed) writeFileSync(plane.workflow.execution(id)!.planning!.resultPath, '{}');
+  await restarted(); await restarted();
+  assert.equal(sent.length, changed ? 2 : 3, run(id).recovery?.detail);
+  assert.equal(run(id).currentCommandId, saved.currentCommandId);
+  assert.equal(run(id).automaticTurns, saved.automaticTurns);
+  assert.equal(plane.workflow.owner(saved.lockKey), id);
+  if (changed) assert.match(run(id).recovery!.detail, /draft receipt/);
+});
+for (const relay of ['commit','stage'] as const) test(`recovery waits for the explicit relay choice then preserves the unsent ${relay} grant`, async () => {
+  recoveryPanes(); plane.config.legacyEnabled = true;
+  const input = request({ requireApproval: false }); input.implementation.relay = null;
+  const id = input.requestId; await plane.submitPlan(input);
+  for (let n = 0; n < 4; n++) {
+    const command = run(id).currentCommandId; publish(command); await complete(command, nativeTurn(command));
+  }
+  await restarted(); await restarted();
+  assert.equal(run(id).status, 'waiting'); assert.equal(run(id).planning!.frozen, null); assert.equal(sent.length, 4);
+  plane.config.legacyEnabled = true;
+  plane.workflow.claim = () => null;
+  await plane.decidePlan(decision(id, {relay}));
+  const saved = run(id).planning!.frozen!;
+  assert.equal(saved.implementation.relay, relay);
+  await restarted(); await restarted();
+  assert.equal(sent.length, 5, run(id).recovery?.detail);
+  assert.equal(run(id).currentCommandId, saved.transitionId);
+  assert.deepEqual(run(id).planning!.frozen, saved);
+  assert.equal(plane.workflow.execution(saved.transitionId)?.agentId, input.implementation.agentId);
+});
 test('unknown background and restart never fill a draft slot or replay assignments', async () => {
   const input = request(); await plane.submitPlan(input); publish(input.requestId); await complete(input.requestId, { backgroundState: 'unknown', settled: false });
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).planning!.drafts.codex!.status, 'running');
@@ -996,9 +1118,18 @@ test('finalized peer drafts and unassigned plan.md are protected before the draf
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).planning!.drafts.claude!.status, 'running'); assert.equal(sent.length, 2);
 });
 test('checkpoint restart preserves captured text, roster, endorsements and ownership without dispatch', async () => {
-  const input = request(); await plane.submitPlan(input); await finishPlan(input.requestId); const saved = run(input.requestId).planning;
+  recoveryPanes();
+  const input = request(); await plane.submitPlan(input);
+  for (let n = 0; n < 4; n++) {
+    const command = run(input.requestId).currentCommandId; publish(command); await complete(command, nativeTurn(command));
+  }
+  const saved = run(input.requestId).planning;
   plane = new ControlPlane(new Controller(config(), store, adapter)); assert.deepEqual(run(input.requestId).planning, saved);
-  assert.equal(run(input.requestId).status, 'paused'); assert.equal(sent.length, 4); await assert.rejects(plane.decidePlan(decision(input.requestId)), /settled/);
+  await plane.recovered;
+  assert.equal(run(input.requestId).status, 'waiting'); assert.equal(sent.length, 4);
+  assert.equal(plane.workflow.owner(run(input.requestId).lockKey), input.requestId);
+  await plane.decidePlan(decision(input.requestId));
+  assert.equal(sent.length, 5); assert.equal(run(input.requestId).planning!.frozen!.authority, 'human');
 });
 test('v5 upgrade preserves stored runs and groups and marks phase-aware data as incompatible with older schedulers', async () => {
   // Upgrades start from a settled store (ADR-0024; refusal is covered in registry.test.ts): the human took this run over first.
@@ -1058,7 +1189,7 @@ test('input at final Plan turn holds preauthorized Implementation until checkpoi
   await plane.recordEvent(event(commandId, { event: 'turn_started' }));
   await plane.submitInteraction({ requestId: randomUUID(), runId: input.requestId, commandId, agentId: p.id, registrationId: p.registrationId,
     sessionId: `session-${p.id}`, sourceTurnId: `turn-${commandId}`, expectedRevision: 0, confirmPresent: true, purpose: 'detail', text: 'Include the validation steps.' });
-  publish(commandId); await complete(commandId);
+  publish(commandId); await complete(commandId, nativeTurn(commandId));
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).implementation, undefined); assert.equal(sent.length, 2);
   await assert.rejects(plane.decidePlan(decision(input.requestId)), /settled planning boundary/i);
   const cp = plane.interactions.checkpoint(input.requestId)!; assert.ok(cp);

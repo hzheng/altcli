@@ -44,6 +44,14 @@ source acknowledgment/session identity, unknown background state, delivery races
 long-running work beyond history limits, budget, restart and human takeover. Git
 identity tests create disposable repositories, subdirectories and linked worktrees.
 
+For handoff recovery, the planning and implementation suites interrupt the
+dispatcher before claim, during delivery, after a receipt, at a saved successor
+and at human choices. They check delivery and budget counts, unchanged drafts,
+repeated restarts, invalidations and concurrent confirmations. Terminal broker
+tests exercise unused grants, pre-write refusals and uncertain writes. The
+browser suite exercises dismissal and stale confirmation against simulated
+state. These fixtures cannot establish installed-provider coverage.
+
 Image attachment tests use synthetic images and isolated data directories. `web/src/server/image-structure.test.ts`
 covers the PNG/JPEG structural rules; `web/scripts/attachments.test.ts` covers authentication before
 allocation, limits, time bounds, quotas under concurrency, symlink/hard-link/containment refusal,

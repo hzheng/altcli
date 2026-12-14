@@ -33,14 +33,15 @@ import { newPlanning, planAgreed, repeatsApproval, sameConsent } from './plannin
 import { assertPlanArtifacts, assertPlanBaseline, capturePlanResult, planRoot } from './planning-documents.ts';
 import { ProjectCatalog, type SessionRenames } from './projects.ts';
 import { installedInside } from './cli-install.ts';
-import { AgentActivityTracker } from './agent-activity.ts';
+import { digest, exactCompletion, recoveryDescription, verifiedAnswer, verifyPlan, verifyPublication } from './handoff-recovery.ts';
+import { AgentActivityTracker, hasCurrentNativeBinding } from './agent-activity.ts';
 import { agentFor, agentRecords } from './agent-records.ts';
 import type { WorktreeCreateInput, WorktreeDiscardConfirm, WorktreeDiscardFinish, WorktreeDiscardInput, WorktreeIntegrateRequest, WorktreeIntegrationInput, WorktreeIntegrationRelease, WorktreePreviewInput, WorktreeRemovalInput, WorktreeRemoveInput, WorktreeRenameConfirm, WorktreeRenameInput, WorktreeUpdateInput, WorktreeUpdateRequest } from '../contracts/projects.ts';
 import type { Checkpoint, CheckpointInput, InteractionInput, InteractionRecord } from '../contracts/interactions.ts';
 import type { RelayRun } from '../contracts/workflow.ts';
 import { InteractionStore } from './interaction-store.ts';
 import { parseCheckpoint, parseInteraction } from '../core/interaction-validation.ts';
-import { InputAuthority } from './input-authority.ts';
+import { accounted, InputAuthority } from './input-authority.ts';
 import { scopesFor, type InputScopes } from '../core/input-scope.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
 import type { DirectoryAgent, LaunchInstance } from '../contracts/launches.ts';
@@ -93,6 +94,10 @@ export class ControlPlane {
   private lifecycleObservations = 0;
   /** Claude's Stop blocks its CLI until our HTTP response returns and the reporting hook exits. */
   private readonly completingHooks = new Map<string, Map<string, Set<string>>>();
+  readonly recovered: Promise<void>;
+  private readonly restartTurns = new Set<string>();
+  private readonly checking = new Map<string, Promise<void>>();
+  private readonly wakeups = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly draftCompletions = new Map<string, Promise<HookReceipt>>();
   /** Ephemeral identity proposals. Discovery never writes registrations or starts work. */
   private readonly discovered = new Map<string, ManagedSession>();
@@ -123,7 +128,7 @@ export class ControlPlane {
       if (!session.registrationId) this.store.saveSession({ ...session, registrationId: randomUUID(),
         worktree: { root: session.repository, gitDir: `${session.repository}/.git`, indexPath: `${session.repository}/.git/index` } } as ManagedSession);
     }
-    this.workflow.recover();
+    const owners = this.workflow.recover();
     this.authority = new InputAuthority(this.store);
     this.launches = new LaunchService(this.config, this.store, this.projects, this.authority, tree => {
       const hold = this.checkoutHold(tree);
@@ -144,7 +149,7 @@ export class ControlPlane {
         const cli=agentType==='codex'?'Codex':'Claude Code';
         const port=backendPort();
         if(port && hookPort && hookPort!==port)throw new AppError('HOOK_PORT_MISMATCH',
-          `This ${cli} session reports activity to port ${hookPort}. AltCLI on port ${port} cannot see when it finishes. Once work finishes, run just this version of AltCLI on port ${hookPort} and open Relaunch there. Leave the tmux session running.`,409);
+          `This ${cli} session reports activity to port ${hookPort}. AltCLI on port ${port} needs a direct idle report for Relaunch. Once work finishes, run just this version of AltCLI on port ${hookPort} and open Relaunch there. Leave the tmux session running.`,409);
         if(port && !hookPort)throw new AppError('UNKNOWN_ACTIVITY',
           `AltCLI cannot verify that ${cli} is idle or which port receives its activity. Check that the session’s hooks report to port ${port}, then recheck after a completed turn.`,409);
         throw new AppError('UNKNOWN_ACTIVITY',`AltCLI cannot verify that ${cli} is idle. If the session is already idle, complete a new turn there so ${cli} can report it. Then choose Recheck. Marking the agent ready by hand won’t enable Relaunch.`,409);
@@ -177,6 +182,23 @@ export class ControlPlane {
       remove: async (input, parent) => { await this.workspaces(); return this.projects.remove(input, (worktree) => this.removalGuard(worktree), (worktree) => this.archiveJournal(worktree.root), parent); },
       discard: async (input, parent) => { await this.workspaces(); return this.projects.discard(input, (worktree) => this.removalGuard(worktree), (worktree) => this.archiveJournal(worktree.root), parent); },
       reconcileChild: (kind, requestId) => kind === 'removal' ? this.projects.reconcileRemoval(requestId) : this.projects.reconcileDiscard(requestId) });
+    for (const id of owners) {
+      const run = this.workflow.run(id);
+      if (run) for (const turn of this.workflow.executionsFor(run)) this.restartTurns.add(turn.commandId);
+    }
+    this.authority.onChange = s => {
+      if (!s.reconciliationRequired) for (const affected of s.runs) this.queueRecovery(affected.id);
+      if (s.reconciliationRequired && (!s.live || s.runs.some(r => this.workflow.run(r.id)?.interaction?.disposition))) this.queueKeyboard(s.id);
+    };
+    for (const period of this.authority.pending()) this.settleKeyboard(period);
+    this.recovered = Promise.all(owners.map(async id => {
+      try { await this.startupRun(id); }
+      catch (error) {
+        const run = this.store.db.open && this.workflow.run(id);
+        if (run && this.workflow.owner(run.lockKey) === id)
+          this.workflow.pause(id, `Startup evidence could not be verified. ${messageOf(error)}`);
+      }
+    })).then(() => {});
   }
   /** Finish branch (ADR-0013): preview and confirm closing the app-launched sessions of a task worktree, then its removal or discard. */
   async previewFinish(value: unknown) { await this.workspaces(); return this.finish.preview(value); }
@@ -383,22 +405,23 @@ export class ControlPlane {
         prior = this.authority.get(prior.id);
         if (!prior.reconciliationRequired) throw new AppError('MANUAL_CHANGED', 'Manual input changed during admission. Inspect the current period.', 409);
       }
+      const periodId = prior?.id ?? randomUUID();
       const known = new Set(prior?.runs.map(r => r.id) ?? []);
       for (const run of runs) if (!known.has(run.id)) {
         const cp = this.interactions.checkpoint(run.id);
-        this.workflow.beginKeyboard(run.id);
+        this.workflow.beginKeyboard(run.id, periodId);
         // Preserve the original checkpoint bytes/evidence; never recapture away intervening work.
         if (run.status === 'waiting' && cp?.kind === 'waiting' && cp.commandId === run.currentCommandId) this.interactions.saveCheckpoint({ ...cp, kind: 'interaction', revision: cp.revision + 1 });
-        else if (run.status === 'paused') this.interactions.invalidate(run.id, 'Keyboard acquisition cannot restore an already paused run.');
+        else if (run.status === 'paused' && !run.interaction?.disposition) this.interactions.invalidate(run.id, 'Keyboard acquisition cannot restore an already paused run.');
       }
       const now = new Date().toISOString();
-      return this.authority.save({ scope, id: prior?.id ?? randomUUID(), revision: prior?.revision ?? 0, bootId: this.authority.bootId,
+      return this.authority.save({ scope, id: periodId, revision: prior?.revision ?? 0, bootId: this.authority.bootId,
         clientInstanceId: prior?.clientInstanceId ?? input.clientInstanceId, connectionId: prior?.connectionId ?? connectionId,
         generation: prior?.generation ?? generation, target: prior?.target ?? input.target, live: true, reconciliationRequired: true,
         targets: [...(prior?.targets ?? []), ...(prior?.targets.some(t => isDeepStrictEqual(t, input.target)) ? [] : [input.target])],
-        recoveryRequired: prior?.recoveryRequired ?? false, writers: [...(prior?.writers ?? []).filter(w => w.live && w.connectionId !== connectionId),
+        recoveryRequired: prior?.recoveryRequired ?? false, writers: [...(prior?.writers ?? []),
           { connectionId, clientInstanceId: input.clientInstanceId, generation, target: input.target, identity: resolved.identity, sessionId: resolved.sessionId,
-            revision: 1, live: true, bytes: 0, inputMayHaveOccurred: false }],
+            revision: 1, live: true, bytes: 0, inputMayHaveOccurred: false, frames: { admitted: 0, refused: 0, confirmed: 0, uncertain: 0, finalSeq: 0 } }],
         inputMayHaveOccurred: prior?.inputMayHaveOccurred ?? false, bytes: prior?.bytes ?? 0, createdAt: prior?.createdAt ?? now, updatedAt: now,
         reason: scope ? `Keyboard input holds ${scope.root}.` : 'Keyboard input holds every worktree on this server.', panes,
         runs: [...(prior?.runs ?? []), ...runs.filter(r => !known.has(r.id)).map(r => ({ id: r.id, commandId: r.currentCommandId, priorStatus: r.status }))] });
@@ -493,7 +516,17 @@ export class ControlPlane {
       const session = sessions.find(s => s.id === snapshot.agentId);
       if (session) Object.assign(snapshot, unavailableLaunchSnapshot(session, launches, recoveries));
     }
-    return { ...base, sharedDatabaseWarning: await warning, commands, sessions, liveLaunchSessionIds: liveIds, recoveries, groups: this.workspaceGroups(discovery), autoRecovery: this.config.autoRecovery === true, legacyEnabled: this.config.legacyEnabled === true, runs: this.workflow.runs(), executions: this.workflow.activeExecutions(), instances, activities,
+    const runs = this.workflow.runs();
+    const executions = await Promise.all(this.workflow.activeExecutions().map(async turn => {
+      const run = runs.find(r => r.id === turn.runId);
+      const member = run?.participants.find(p => p.id === turn.agentId);
+      if (!run || !member || !this.workflow.canUpdateTerminal(run, turn) ||
+          !instances.some(i => i.agentId === member.id && i.status === 'current') ||
+          !sessions.some(s => s.id === member.id && s.registrationId === member.registrationId)) return turn;
+      const terminalTurn = await this.terminalFollowUp(member, turn);
+      return terminalTurn ? { ...turn, terminalTurn } : turn;
+    }));
+    return { ...base, sharedDatabaseWarning: await warning, commands, sessions, liveLaunchSessionIds: liveIds, recoveries, groups: this.workspaceGroups(discovery), autoRecovery: this.config.autoRecovery === true, legacyEnabled: this.config.legacyEnabled === true, runs, executions, instances, activities,
       manualSessions: this.authority.pending(), interactions: this.interactions.recent(), checkpoints: this.interactions.activeCheckpoints() };
   }
   /** Same CLI process as at registration? A registration made before pids were recorded stays unknown until renewed. */
@@ -1054,7 +1087,8 @@ export class ControlPlane {
       : this.discovered.get(session.id)?.registrationId !== input.registrationId) throw new AppError('TARGET_CHANGED', 'The registration changed during status recovery.', 409);
     this.unlocked(session);
     if (this.store.activeFor(session.repository)) throw new AppError('TURN_ACTIVE', 'Reconcile the pending delivery before resetting activity.', 409);
-    return this.activity.confirmReady(session, input.expectedUpdatedAt);
+    // Another listener can receive a hook between reading the displayed report and saving this acknowledgement.
+    return this.store.db.transaction(() => this.activity.confirmReady(session, input.expectedUpdatedAt)).immediate();
   }
   removePair(id: string): void {
     const pair = this.store.pairs().find((p) => p.id === id);
@@ -1084,8 +1118,8 @@ export class ControlPlane {
         this.projects.assertWorktreeReady(session.repository);
         this.authority.assertAutomated(scopesFor(session.worktree));
         if (this.workflow.owner(session.worktree?.indexPath ?? session.repository)) throw new AppError('RUN_ACTIVE', 'A run owns this worktree. Let it finish or take control before clearing context.', 409);
-        const activity = this.activity.read(session);
-        if (activity.state === 'working') throw new AppError('AGENT_WORKING', 'This agent is working. Wait for it to finish before clearing context.', 409);
+        const activity = this.activity.read(session, true);
+        if (activity.state === 'working' || this.activity.read(session).state === 'working') throw new AppError('AGENT_WORKING', 'This agent is working. Wait for it to finish before clearing context.', 409);
         if (activity.updatedAt !== input.expectedActivityUpdatedAt) throw new AppError('ACTIVITY_CHANGED', 'Agent activity changed. Inspect the terminal and confirm again.', 409);
       };
       available();
@@ -1145,7 +1179,8 @@ export class ControlPlane {
         throw new AppError('EXTERNAL_AGENT','Select live managed agents before starting a relay.',409);
     }
     if (fresh && unbound) this.bindMembers(participants);
-    const turn = this.workflow.start(input, participants, pair?.id ?? null);
+    const fingerprint = fresh && input.stage ? await this.readWorktree(participants[0]!.repository).catch(() => undefined) : undefined;
+    const turn = this.workflow.start(input, participants, pair?.id ?? null, undefined, undefined, undefined, [], undefined, fingerprint);
     await this.pump(turn.runId);
     const record = this.store.get(turn.commandId);
     if (!record) throw new AppError('RUN_PAUSED', 'The run is paused before delivery. Nothing was replayed.', 409);
@@ -1175,6 +1210,7 @@ export class ControlPlane {
     const run = this.workflow.run(turn.runId);
     if (!run?.stage) return null;
     try {
+      if (this.restartTurns.has(turn.commandId)) await this.validateMembers(run.participants, run.participants[0]?.cwd, false, 'observe');
       if (run.planning) await assertPlanArtifacts(run.planning);
       const { branch, head } = await this.stageCheckout(run.repository);
       return { branch, head };
@@ -1459,7 +1495,7 @@ export class ControlPlane {
       if (this.repeatsFrozenApproval(input, authority)) return;
       throw new AppError('PLAN_CHANGED', 'This run already entered Implementation with a different or unverifiable decision. Inspect the run.', 409);
     }
-    if (run.status !== 'waiting' || !plan.current) throw new AppError('PLAN_BOUNDARY', 'Wait for a captured plan and a settled planning boundary.', 409);
+    if (run.status !== 'waiting' || this.restartTurns.has(run.currentCommandId) || !plan.current) throw new AppError('PLAN_BOUNDARY', 'Wait for a captured plan and a settled planning boundary.', 409);
     let turn: Execution;
     // A concurrent identical decision may freeze the plan during any step below, and its branch setup then fails this caller's own
     // baseline or branch checks. An exact repeat is acknowledged without a second setup or dispatch; anything else keeps its refusal.
@@ -1500,19 +1536,27 @@ export class ControlPlane {
   }
   /** Exactly one caller can claim a planned turn; browsers never create continuation commands. */
   private async pump(runId: string): Promise<void> {
-    if (this.authority.blockedFor(this.runScopes(runId)) || this.completingHooks.has(runId)) return;
+    const run = this.workflow.run(runId);
+    if (!run || run.pauseRequested || !['running','paused','waiting'].includes(run.status) || this.completingHooks.has(runId)) return;
+    if (run.blockedHandoff || run.interaction?.active || run.recovery || this.restartTurns.has(run.currentCommandId)) {
+      await this.recoverRun(runId);
+      return;
+    }
+    if (this.authority.blockedFor(this.runScopes(runId))) return;
     return this.authority.automated(() => this.pumpAdmitted(runId), this.runScopes(runId));
   }
   private async pumpAdmitted(runId: string): Promise<void> {
     if (this.completingHooks.has(runId)) return;
-    const run = this.workflow.run(runId); if (!run || run.discussion || (run.planning?.step === 'drafts' && run.planning.required.length > 1)) return;
-    if (run.planning && !run.implementation && !run.stage && run.status === 'waiting' && !run.restoredCheckpoint && !run.planning.next && run.autoContinue && !run.planning.request.requireApproval && planAgreed(run.planning)) {
-      const plan = run.planning;
-      if (!plan.request.implementation.relay || !plan.request.implementation.branch) return;
+    const run = this.workflow.run(runId); if (!run || run.recovery || run.pauseRequested || run.discussion || (run.planning?.step === 'drafts' && run.planning.required.length > 1)) return;
+    if (this.automaticEntry(run)) {
+      const plan = run.planning!;
       try { await this.decidePlan({ runId, expectedCommandId: run.currentCommandId, expectedRevision: plan.current!.revision, expectedHash: plan.current!.hash,
         expectedBriefRevision: plan.briefRevision, expectedPolicyRevision: plan.policyRevision, action: 'approve', confirmReady: true }, 'automatic'); }
       catch (error) { if (!this.workflow.run(runId)?.planning?.frozen) this.workflow.pause(runId, `Plan-to-Implementation validation stopped: ${messageOf(error)}`); }
       return;
+    }
+    if (this.restartTurns.has(run.currentCommandId) || this.nativeIn([run.lockKey]).active) {
+      this.queueRecovery(run.id); return;
     }
     const turn = this.workflow.claim(run.currentCommandId); if (!turn) return;
     await this.dispatch(turn);
@@ -1522,6 +1566,9 @@ export class ControlPlane {
   }
   private async dispatch(turn: Execution): Promise<void> {
     await this.deliver(turn);
+    await this.drainBuffered(turn);
+  }
+  private async drainBuffered(turn: Execution) {
     for (const pending of this.workflow.pendingEvents(turn.commandId)) {
       const delivered = this.workflow.execution(turn.commandId)!;
       const evidence = pending.event === 'turn_complete' && pending.backgroundState === 'unknown' ? await this.evidence(delivered, pending.reporterPid) : null;
@@ -1613,13 +1660,15 @@ export class ControlPlane {
           }
         }
         // Codex notify carries no background-work fields, so the server keeps its own evidence: what ran under the pane before this turn.
-        if (participant.agentType === 'codex') baseline = await this.adapter.processes(participant).catch(() => null);
+        // Input review and handoff recovery compare every run kind's later processes with it, including a Claude plain Send.
+        baseline = await this.adapter.processes(participant).catch(() => null);
         // A handoff instruction is judged against the worktree as it was just before delivery.
         if (this.handsOff(turn)) worktree = await this.readWorktree(participant.worktree!.root).catch(() => null);
         if (run.standalone) this.assertKeyboardSettlement(run.standalone);
         if (run.implementation?.request.requestId === turn.commandId) this.assertKeyboardSettlement(run.implementation.request);
         if ((run.implementation || run.planning || run.standalone || run.discussion) && this.workflow.run(run.id)?.status !== 'running') throw new AppError('RUN_PAUSED', 'Run paused before dispatch.', 409);
         this.launches.assertDispatchComponents(participant);
+        this.workflow.beforeDelivery(turn.commandId, baseline, worktree);
       } });
       this.workflow.delivered(record.id, record, baseline, worktree);
     } catch { this.workflow.dispatchFailed(turn.commandId); }
@@ -1666,7 +1715,7 @@ export class ControlPlane {
   }
   /** The worktree digest at completion of a handoff instruction, so the store can tell a result from a question or a no-op. Null when unreadable. */
   private async worktreeDigest(turn: Execution): Promise<string | null> {
-    if (!this.handsOff(turn)) return null;
+    if (!this.handsOff(turn) && !this.workflow.run(turn.runId)?.stage) return null;
     const participant = this.workflow.run(turn.runId)!.participants.find((s) => s.id === turn.agentId)!;
     return this.readWorktree(participant.worktree!.root).catch(() => null);
   }
@@ -1675,6 +1724,12 @@ export class ControlPlane {
     if(input.event==='session_ended'||input.event==='session_started'&&input.startSource&&['fork','clear','compact'].includes(input.startSource)){
       this.launches.importObservations(input.paneId);
       return {accepted:false,reason:'Session transition observed for display.',event:null};
+    }
+    const prior = this.workflow.priorReceipt(input);
+    if (prior) {
+      const turn = this.workflow.execution(input.commandId!);
+      if (turn) this.deferClaudeHook(turn, input, prior);
+      return prior;
     }
     this.lifecycleRevision++; this.lifecycleObservations++;
     try { return await this.recordObservedEvent(input); }
@@ -1705,12 +1760,15 @@ export class ControlPlane {
       const session = observed;
       // Input holds can apply a saved disposition when preflight rejects, even before a checkpoint exists.
       // Revoke them and blocked handoffs; other pauses keep their reason and recovery path.
-      for (const run of this.workflow.runs().filter((r) => (r.implementation || r.planning || r.discussion) && (
+      for (const run of this.ownedRuns().filter((r) => (r.implementation || r.planning || r.discussion || (r.stage && input.commandId)) && (
         ['running','waiting'].includes(r.status) ||
         (r.status === 'paused' && (r.blockedHandoff || (r.interaction?.active && !r.interaction.fault)))
       ))) {
         const previous = input.commandId ? this.workflow.execution(input.commandId) : undefined;
-        if (session?.worktree?.indexPath === run.lockKey && (!input.commandId || !this.workflow.assigned(run, input.commandId)) && previous?.status !== 'finished') this.workflow.pause(run.id, 'Another prompt started on this checkout outside its current assignment. Reconcile all writers.');
+        const known = previous?.status === 'finished' && previous.sessionId === input.sessionId &&
+          previous.sourceTurnId === input.sourceTurnId && previous.completion?.startedAt === input.startedAt &&
+          previous.completion?.cliPid === input.cliPid && previous.completion?.prompt === input.prompt;
+        if (session?.worktree?.indexPath === run.lockKey && (!input.commandId || !this.workflow.assigned(run, input.commandId) || previous?.status === 'finished') && !known) this.workflow.pause(run.id, 'Another prompt started on this checkout outside its current assignment. Reconcile all writers.');
       }
     }
     // A person or the CLI itself can submit a prompt outside the controller.
@@ -1727,13 +1785,24 @@ export class ControlPlane {
     const receipt = turn ? await this.receiveTurn(turn, input, evidence, worktree) : this.workflow.receive(input);
     if (turn) { await this.captureCheckpoint(turn.runId); await this.pump(turn.runId); }
     // A held run's checkpoint needs settled activity from every checkout agent; later evidence from any of them may complete it.
-    for (const held of this.ownedRuns()) if (held.id !== turn?.runId && held.interaction?.active && !held.interaction.fault && held.interaction.disposition) await this.captureCheckpoint(held.id);
+    for (const held of this.ownedRuns()) if (held.id !== turn?.runId && (!key || key === held.lockKey) &&
+        (held.recovery || held.blockedHandoff || (held.interaction?.active && !held.interaction.fault && held.interaction.disposition))) {
+      await this.captureCheckpoint(held.id);
+      this.queueRecovery(held.id);
+    }
     return receipt;
   }
   private async receiveTurn(turn: Execution, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null): Promise<HookReceipt> {
     const receive = async () => {
+      const resumed = this.restartTurns.has(turn.commandId);
       const receipt = this.workflow.receive(input, evidence, worktree, await this.publication(turn, input), await this.planCapture(turn, input),
-        input.event === 'turn_complete' ? await this.stageObservation(turn) : null, await this.captureAnswer(turn, input));
+        input.event === 'turn_complete' ? await this.stageObservation(turn) : null, await this.captureAnswer(turn, input), resumed);
+      if (resumed && receipt.accepted && input.event === 'turn_complete' && this.workflow.execution(turn.commandId)?.status === 'finished') {
+        this.restartTurns.delete(turn.commandId);
+        const run = this.workflow.run(turn.runId)!;
+        // A Stage successor must still pass the saved checkout fingerprint and current writer checks.
+        if (run.stage && run.currentCommandId !== turn.commandId) this.restartTurns.add(run.currentCommandId);
+      }
       this.deferClaudeHook(turn, input, receipt);
       return receipt;
     };
@@ -1787,7 +1856,17 @@ export class ControlPlane {
       this.completingHooks.delete(runId);
       await this.captureCheckpoint(runId); await this.pump(runId);
     } catch (error) {
-      if (this.store.db.open) this.workflow.pause(runId, `Claude hook exit could not be verified. ${messageOf(error)} Inspect the worker and take over; no command was replayed.`);
+      if (!this.store.db.open) return;
+      const run = this.workflow.run(runId);
+      if (!run || run.pauseRequested || this.workflow.owner(run.lockKey) !== runId) return;
+      const completed = this.workflow.execution(commandId)!;
+      const detail = `Claude hook exit could not be verified. ${messageOf(error)}`;
+      if (completed.completion?.cliPid && completed.completion.startedAt && !run.interaction?.fault) {
+        const current = this.workflow.execution(run.currentCommandId)!;
+        this.workflow.reportRecovery(run, { state: 'pending', evidence: this.recoveryEvidence(run), detail,
+          ...recoveryDescription(run, current, this.authority.pending([run.lockKey])) });
+        this.queueRecovery(runId);
+      } else this.workflow.pause(runId, `${detail} Inspect the worker and take over. No command was replayed.`);
     } finally {
       const pending = this.completingHooks.get(runId);
       if (pending?.get(commandId) === barrier) {
@@ -1796,7 +1875,25 @@ export class ControlPlane {
       }
     }
   }
-  async submitInteraction(value: InteractionInput): Promise<InteractionRecord> { return this.authority.automated(() => this.submitInteractionAdmitted(value), this.runScopes(value.runId)); }
+  /** A live, unassigned follow-up in this exact conversation. Never rebind the held execution. */
+  private async terminalFollowUp(member: ManagedSession, turn: Execution) {
+    const start = turn.nativeStart ?? turn.completion?.startedAt;
+    if (!start || !turn.sessionId || !member.cliPid) return;
+    const target = this.activity.terminalTurn(member, turn.sessionId);
+    if (!target || target.sourceTurnId === turn.sourceTurnId || target.startedAt <= start) return;
+    if (this.config.mode === 'tmux' && !await hasCurrentNativeBinding({ ...target, event: 'turn_started',
+      source: member.agentType, sessionId: turn.sessionId, identity: member.identity, paneId: member.identity.paneId,
+      socketPath: member.identity.socketPath, cliPid: member.cliPid })) return;
+    return target;
+  }
+  async submitInteraction(value: InteractionInput): Promise<InteractionRecord> {
+    const result = await this.authority.automated(() => this.submitInteractionAdmitted(value), this.runScopes(value.runId));
+    if (!result.input.terminalTurn && this.workflow.run(value.runId)?.interaction?.disposition) {
+      await this.captureCheckpoint(value.runId);
+      await this.pump(value.runId);
+    }
+    return result;
+  }
   private async submitInteractionAdmitted(value: InteractionInput): Promise<InteractionRecord> {
     const input = parseInteraction(value);
     if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
@@ -1805,32 +1902,42 @@ export class ControlPlane {
     const participant = run?.participants.find((p) => p.id === input.agentId);
     if (!run || !participant) throw new AppError('INTERACTION_CHANGED', 'The current worker is no longer bound.', 409);
     const prior = run.interaction;
+    const scopes = [run.lockKey];
+    const native = this.nativeIn(scopes);
     let record: InteractionRecord = { input, repository: run.repository, status: 'recorded', error: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     this.store.db.transaction(() => {
       if (this.interactions.pending(run.id) || this.store.activeFor(run.repository)) throw new AppError('DELIVERY_PENDING', 'Inspect the unresolved input before sending again.', 409);
+      if (input.terminalTurn && (native.active || !isDeepStrictEqual(input.terminalTurn, this.activity.terminalTurn(participant, input.sessionId))))
+        throw new AppError('INTERACTION_CHANGED', 'The terminal follow-up changed. Inspect the agent again. Nothing was sent.', 409);
       this.workflow.beginInteraction(input); this.interactions.save(record);
     }).immediate();
     try {
       await this.validateMembers([participant], participant.cwd);
+      if (input.terminalTurn && !isDeepStrictEqual(input.terminalTurn, await this.terminalFollowUp(participant, this.workflow.execution(input.commandId)!)))
+        throw new AppError('INTERACTION_CHANGED', 'The terminal follow-up changed before typing.', 409);
       const current = this.workflow.run(run.id)!; const turn = this.workflow.execution(input.commandId);
-      if (current.status !== 'running' || current.pauseRequested || current.interaction?.fault || turn?.status !== 'delivered') throw new AppError('INTERACTION_CHANGED', 'The assignment changed before typing.', 409);
+      if (input.terminalTurn) {
+        this.authority.assertAutomated(scopes);
+        if (!turn || !this.workflow.canUpdateTerminal(current, turn) || current.interaction?.revision !== input.expectedRevision + 1 ||
+            this.nativeIn(scopes).revision !== native.revision || !isDeepStrictEqual(input.terminalTurn, this.activity.terminalTurn(participant, input.sessionId)))
+          throw new AppError('INTERACTION_CHANGED', 'The terminal follow-up changed before typing.', 409);
+      } else if (current.status !== 'running' || current.pauseRequested || current.interaction?.fault || !this.workflow.assigned(current, input.commandId) || turn?.status !== 'delivered' || turn.completion) throw new AppError('INTERACTION_CHANGED', 'The assignment changed before typing.', 409);
     } catch (error) {
       record = { ...record, status: 'rejected', error: messageOf(error), updatedAt: new Date().toISOString() };
       this.store.db.transaction(() => { this.interactions.save(record); this.workflow.rejectInteraction(run.id, prior); }).immediate();
-      await this.captureCheckpoint(run.id); await this.pump(run.id);
       return record;
     }
     record = { ...record, status: 'sending', updatedAt: new Date().toISOString() }; this.interactions.save(record);
     try {
       if (input.purpose === 'key') await this.adapter.press(participant, input.key!);
       else await this.adapter.send(participant, input.text!);
-      record = { ...record, status: 'delivered', updatedAt: new Date().toISOString() };
+      record = { ...record, status: 'delivered', updatedAt: new Date().toISOString(),
+        ...(!input.terminalTurn && this.workflow.execution(input.commandId)?.completion ? { overlappedCompletion: true as const } : {}) };
     } catch (error) {
       record = { ...record, status: 'uncertain', error: messageOf(error), updatedAt: new Date().toISOString() };
       this.workflow.pause(run.id, 'Terminal input may have occurred. Inspect it; it will never be replayed.');
     }
     this.interactions.save(record);
-    await this.captureCheckpoint(run.id);
     return record;
   }
   /** Only an actually validated original result can establish a checkpoint. */
@@ -1840,7 +1947,7 @@ export class ControlPlane {
     const result = run.implementation ? turn.implementation?.published : run.planning ? turn.planning?.captured : run.standalone ? { commandId: turn.commandId } : null;
     return result ? JSON.stringify({ result, next: run.implementation?.next ?? run.planning?.next, plan: run.planning?.current, brief: run.planning?.briefRevision, policy: run.implementation?.revision ?? run.planning?.policyRevision }) : null;
   }
-  private async checkpointMembers(run: RelayRun): Promise<ManagedSession[]> {
+  private async checkpointMembers(run: RelayRun, recovery = false): Promise<ManagedSession[]> {
     const discovery = await this.workspaceInventory();
     if (discovery.error) throw new AppError('UNKNOWN_ACTIVITY', 'Pane inventory is unavailable.', 409);
     const workspaces = discovery.directories.filter((w) => w.worktree.indexPath === run.lockKey);
@@ -1849,18 +1956,18 @@ export class ControlPlane {
     if (!run.participants.every((p) => sessions.some((s) => s.id === p.id && s.registrationId === p.registrationId))) throw new AppError('TARGET_CHANGED', 'A participant is missing or changed.', 409);
     for (const s of sessions) {
       await this.validateMembers([s], s.cwd, true, 'observe');
-      if (this.config.mode !== 'mock' && !['idle','ready'].includes(this.activity.read(s).state)) throw new AppError('UNKNOWN_ACTIVITY', 'Every checkout agent must have current settled native activity.', 409);
+      if (!recovery && this.config.mode !== 'mock' && !['idle','ready'].includes(this.activity.read(s).state)) throw new AppError('UNKNOWN_ACTIVITY', 'Every checkout agent must have current settled native activity.', 409);
     }
     return sessions.sort((a, b) => a.id.localeCompare(b.id));
   }
   private async captureCheckpoint(id: string): Promise<void> {
-    if (this.completingHooks.has(id)) return;
+    if (this.completingHooks.has(id) || this.restartTurns.has(this.workflow.run(id)?.currentCommandId ?? '')) return;
     const scopes = this.runScopes(id), revision = this.nativeIn(scopes).revision;
     const run = this.workflow.run(id); if (!run || this.nativeIn(scopes).active || this.interactions.pending(id)) return;
     const kind = run.status === 'waiting' && !run.interaction?.active ? 'waiting' : run.interaction?.active && !run.interaction.fault && run.interaction.disposition ? 'interaction' : null;
     const result = kind && this.checkpointResult(run); if (!kind || !result) return;
     const existing = this.interactions.checkpoint(id);
-    if (existing?.commandId === run.currentCommandId && existing.result === result && existing.kind === kind) return; // Never refresh away intervening work or faults.
+    if (existing?.commandId === run.currentCommandId) return; // Never refresh away intervening work or faults.
     const expected = JSON.stringify(run);
     try {
       const sessions = await this.checkpointMembers(run);
@@ -1949,7 +2056,7 @@ export class ControlPlane {
     if (!cp || !run || cp.fault || cp.commandId !== input.commandId || run.currentCommandId !== input.commandId || cp.revision !== input.expectedRevision ||
       (input.action === 'restore' ? cp.kind !== 'waiting' || !Object.keys(cp.external).length : cp.kind !== 'interaction') ||
       Object.values(cp.external).some((e) => e.state !== 'clear') || this.interactions.pending(run.id) || this.store.activeFor(run.repository) || this.checkpointResult(run) !== cp.result) throw new AppError('CHECKPOINT_CHANGED', 'This checkpoint is incomplete, changed or uncertain. Inspect it; takeover may be required.', 409);
-    const expected = JSON.stringify(run);
+    const stamp = this.recoveryEvidence(run);
     const scopes = this.runScopes(run.id), nativeRevision = this.nativeIn(scopes).revision;
     if (this.nativeIn(scopes).active) throw new AppError('CHECKPOINT_CHANGED', 'Native activity is still being observed.', 409);
     const sessions = await this.checkpointMembers(run);
@@ -1961,23 +2068,34 @@ export class ControlPlane {
       if (processes.some((p) => !(s.agentType === 'codex' && isCodexHelper(p.command)) && !cp.processes[s.id]?.some((b) => b.pid === p.pid && b.command === p.command))) throw new AppError('BACKGROUND_ACTIVE', 'New background processes remain. Inspect all checkout writers.', 409);
     }
     if (await this.readWorktree(run.repository) !== cp.fingerprint || (this.config.mode !== 'mock' && await currentBranch(run.repository) !== cp.branch)) throw new AppError('CHECKPOINT_CHANGED', 'The checkout changed after the validated result.', 409);
+    if (input.action === 'review_input') {
+      const periods = run.interaction?.keyboardIds?.map(id => this.authority.get(id)) ?? [];
+      await this.verifyHandoff(run, this.workflow.turns(run.id), this.workflow.execution(run.currentCommandId)!, periods);
+    }
     this.store.db.transaction(() => {
       if (this.interactions.duplicateDecision(input)) return;
-      if (this.nativeIn(scopes).active || this.nativeIn(scopes).revision !== nativeRevision || JSON.stringify(this.workflow.run(run.id)) !== expected || this.interactions.checkpoint(run.id)?.revision !== cp.revision || this.interactions.pending(run.id)) throw new AppError('CHECKPOINT_CHANGED', 'New activity invalidated this confirmation.', 409);
+      if (this.nativeIn(scopes).active || this.nativeIn(scopes).revision !== nativeRevision || this.recoveryEvidence(this.workflow.run(run.id)!) !== stamp || this.interactions.checkpoint(run.id)?.revision !== cp.revision || this.interactions.pending(run.id)) throw new AppError('CHECKPOINT_CHANGED', 'New activity invalidated this confirmation.', 409);
+      if (run.interaction?.keyboardIds?.some(id => !accounted(this.authority.get(id)))) throw new AppError('INPUT_PENDING', 'A keyboard write cannot be accounted for. Inspect it before takeover.', 409);
       if (input.action === 'restore') this.workflow.restoreCheckpoint(run.id, input.commandId);
-      else this.workflow.reconcileInput(run.id, input.commandId);
-      this.interactions.decide(input);
+      else this.workflow.decideRecovery(this.workflow.run(run.id)!, stamp, () => this.recoveryEvidence(this.workflow.run(run.id)!),
+        'confirmed', 'checkpoint', () => this.workflow.reconcileInput(run.id, input.commandId));
+      this.interactions.decide(input, this.workflow.run(run.id)?.status === 'waiting');
     }).immediate();
     if (input.action === 'review_input') { await this.captureCheckpoint(run.id); await this.pump(run.id); }
   }
   action(input: RunAction): void | Promise<void> {
+    if (input.action === 'resume' || input.action === 'inspect') {
+      if (backgroundAuthorization()) throw new AppError('OWNER_REQUIRED', 'Only the owner may confirm this handoff.', 403);
+      return this.recoverRun(input.runId, input);
+    }
     if (input.action === 'pause') { this.interactions.invalidate(input.runId, backgroundAuthorization()?.decision === 'policy' ? 'Background paused under the owner’s saved permission; takeover remains explicit.' : 'Explicit human pause requires takeover.'); this.workflow.pause(input.runId); }
-    else if (input.action === 'recheck') return this.authority.automated(() => this.recheckHandoff(input), this.runScopes(input.runId));
+    else if (input.action === 'recheck') return this.recoverRun(input.runId, input);
     else if (input.action === 'continue') {
       this.authority.assertAutomated(this.runScopes(input.runId));
       const owned = this.workflow.run(input.runId); if (owned) this.projects.assertWorktreeReady(owned.repository);
       if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
       if (input.confirmReady !== true || !input.expectedCommandId) throw new AppError('READINESS_REQUIRED', 'Confirm readiness for the current manual handoff.');
+      if (this.restartTurns.has(input.expectedCommandId)) throw new AppError('HANDOFF_CHANGED', 'Wait for the saved handoff to be checked.', 409);
       this.workflow.continue(input.runId, input.expectedCommandId); return this.pump(input.runId);
     }
     else {
@@ -1989,32 +2107,368 @@ export class ControlPlane {
       this.interactions.invalidate(input.runId, `${decisionActor()} takeover ended this checkpoint.`); this.workflow.takeover(input.runId);
     }
   }
-  private async recheckHandoff(input: RunAction): Promise<void> {
-    if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
-    if (input.confirmReady !== true || !input.expectedCommandId || !input.expectedRevision) throw new AppError('READINESS_REQUIRED', 'Inspect every checkout writer and confirm the current blocked handoff.');
-    const run = this.workflow.run(input.runId); const turn = this.workflow.execution(input.expectedCommandId);
-    const completion = turn?.completion;
-    const participant = run?.participants.find(p => p.id === turn?.agentId);
-    if (!run?.implementation || run.status !== 'paused' || run.pauseRequested || run.interaction?.active ||
-      run.currentCommandId !== input.expectedCommandId || run.blockedHandoff?.revision !== input.expectedRevision ||
-      turn?.status !== 'delivered' || !completion || completion.cliPid !== participant?.cliPid || !completion.cliPid || !completion.startedAt ||
-      completion.sessionId !== turn.sessionId || completion.sourceTurnId !== turn.sourceTurnId || this.interactions.pending(run.id)) {
-      throw new AppError('HANDOFF_CHANGED', 'This handoff lacks current completion evidence or requires separate reconciliation.', 409);
-    }
-    const expected = JSON.stringify(run); const revision = this.lifecycleRevision;
-    if (this.lifecycleObservations) throw new AppError('HANDOFF_CHANGED', 'Lifecycle evidence is still arriving. Recheck after it settles.', 409);
-    await this.validateMembers(run.participants, run.implementation.cwd);
-    const evidence = completion.source === 'codex' && completion.backgroundState === 'unknown' ? await this.evidence(turn) : null;
-    const background = evidence?.state ?? completion.backgroundState;
-    if (completion.settled !== true || background !== 'clear') throw new AppError('BACKGROUND_PENDING', 'Waiting for a current, correlated clear completion. An idle-looking terminal cannot replace this evidence.', 409);
-    const publication = await this.publication(turn, completion);
-    if (!publication?.publication) throw new AppError('INVALID_PUBLICATION', publication?.error ?? 'No validated handoff result was found.', 409);
-    if (run.blockedHandoff.publishedSha && run.blockedHandoff.publishedSha !== publication.publication.sha) throw new AppError('HANDOFF_CHANGED', 'The published commit changed after completion. Reconcile the checkout.', 409);
-    if (this.lifecycleObservations || this.lifecycleRevision !== revision || JSON.stringify(this.workflow.run(run.id)) !== expected || this.interactions.pending(run.id)) {
-      throw new AppError('HANDOFF_CHANGED', 'New activity invalidated this confirmation. Refresh and inspect the run.', 409);
-    }
-    this.workflow.recheck(run.id, turn.commandId, input.expectedRevision, publication, evidence);
-    await this.pump(run.id);
+  private schedule(key: string, delay: number, work: () => Promise<void> | void) {
+    if (this.wakeups.has(key)) return;
+    const timer = setTimeout(() => {
+      this.wakeups.delete(key);
+      if (this.store.db.open) void Promise.resolve().then(work).catch(() => {}); // Failure leaves the durable gate intact.
+    }, delay);
+    timer.unref(); this.wakeups.set(key, timer);
   }
-  changePolicy(input: PolicyChange): void { this.workflow.changePolicy(input); }
+  private queueRecovery(id: string, attempt = 0) {
+    const delay = [100, 400, 1200, 3000][attempt];
+    if (delay !== undefined) this.schedule(id, delay, () => this.recoverRun(id, undefined, attempt + 1));
+  }
+  private queueKeyboard(id: string, attempt = 0) {
+    if (attempt > 3) return;
+    this.schedule('keyboard:' + id, 100 * 2 ** attempt, () => {
+      const period = this.authority.get(id);
+      if (!period.reconciliationRequired) return;
+      if (this.authority.busyFor(scopesFor(period.scope))) { this.queueKeyboard(id, attempt + 1); return; }
+      this.settleKeyboard(period);
+      for (const affected of period.runs) this.queueRecovery(affected.id);
+    });
+  }
+  private settleKeyboard(period: ManualSession) {
+    if (period.live || period.inputMayHaveOccurred) return;
+    try { this.assertNativeBoundary(period.scope ?? null); } catch { return; }
+    this.store.db.transaction(() => {
+      if (!this.authority.settleUnused(period)) return;
+      for (const affected of period.runs) {
+        const run = this.workflow.run(affected.id), hold = run?.interaction;
+        if (!run || !hold?.active || !hold.keyboardIds?.length || hold.requests?.length || this.authority.blockedFor([run.lockKey])) continue;
+        if (hold.keyboardIds.every(id => {
+          const s = this.authority.get(id);
+          return accounted(s) && !s.inputMayHaveOccurred && !s.reconciliationRequired;
+        })) this.workflow.releaseUnusedInput(run.id);
+      }
+    }).immediate();
+  }
+  private async startupRun(id: string) {
+    const run = this.workflow.run(id);
+    if (!run || run.pauseRequested || this.workflow.owner(run.lockKey) !== id) return;
+    // A delivery and its hook can both have landed before the host recorded the receipt.
+    for (const t of this.workflow.executionsFor(run)) if (t.status === 'delivered') await this.drainBuffered(t);
+    if (!this.store.db.open) return;
+    await this.recoverRun(id);
+  }
+  private recoveryEvidence(run: RelayRun) {
+    const { recovery: _display, updatedAt: _at, ...facts } = run;
+    const turns = this.workflow.turns(run.id);
+    const periods = this.authority.sessions().filter(p => run.interaction?.keyboardIds?.includes(p.id) ||
+      (p.reconciliationRequired && (!p.scope || p.scope.indexPath === run.lockKey)));
+    return digest([this.authority.bootId, facts, turns, periods, this.authority.revisionFor([run.lockKey]),
+      this.interactions.checkpoint(run.id), run.interaction?.requests?.map(id => this.interactions.get(id)),
+      this.interactions.pending(run.id), this.nativeIn([run.lockKey]), this.store.activeFor(run.repository),
+      turns.map(t => this.store.get(t.commandId)), this.store.sessions().filter(s => run.participants.some(p => p.id === s.id)),
+      run.implementation?.latestPublication && this.workflow.publicationRecord(run.implementation.latestPublication.entry.commandId)]);
+  }
+  private async verifyWriters(run: RelayRun, turns: Execution[], periods: ManualSession[], cp?: Checkpoint) {
+    const sessions = await this.checkpointMembers(run, true);
+    if (cp && !isDeepStrictEqual(sessions, cp.sessions)) throw new AppError('TARGET_CHANGED', 'Checkout agents changed after the checkpoint.', 409);
+    for (const period of periods) {
+      if (!period.reconciliationRequired && !period.inputMayHaveOccurred && accounted(period)) continue;
+      if (!period.scope || !sameWorktree(period.scope, run.participants[0]!.worktree) || period.runs.some(r => r.id !== run.id) ||
+          !period.runs.some(r => r.id === run.id) || period.writers.some(w => !sessions.some(s => isDeepStrictEqual(w.identity, s.identity))))
+        throw new AppError('INPUT_INVENTORY', 'A keyboard has unknown or overlapping scope. Inspect every affected checkout.', 409);
+      const panes = await this.manualSnapshot(period.scope, period.panes);
+      if (!isDeepStrictEqual(panes.map(p => [p.identity, p.cwd, p.dead]), period.panes.map(p => [p.identity, p.cwd, p.dead])))
+        throw new AppError('INPUT_INVENTORY', 'A pane moved, changed or exited during keyboard input.', 409);
+    }
+    for (const member of sessions) {
+      const last = [...turns].reverse().find(t => t.agentId === member.id && t.completion);
+      const completion = last && exactCompletion(last, member);
+      if (last && !this.workflow.isCorrelated(last)) throw new AppError('HANDOFF_CHANGED', 'The stored completion has no matching lifecycle receipt.', 409);
+      if (this.config.mode !== 'mock' && !this.activity.settledTurn(member, completion)) {
+        const proof = await this.launches.recoveryActivity(member);
+        if (!proof || (completion && (proof.state !== 'idle' || proof.session !== completion.sessionId ||
+            proof.turn !== completion.sourceTurnId || proof.startedAt !== completion.startedAt || proof.origin?.pid !== member.cliPid)))
+          throw new AppError('UNKNOWN_ACTIVITY', `Waiting for current native activity from ${member.label}. Inspect its hook coverage.`, 409);
+      }
+      const processes = await this.adapter.processes(member);
+      const original = last?.baselineProcesses ?? cp?.processes[member.id] ?? [];
+      if (last && !last.baselineProcesses) throw new AppError('UNKNOWN_ACTIVITY', `No process baseline for ${member.label}. Inspect its background work.`, 409);
+      if (processes.some(p => p.pid === completion?.reporterPid || (p.pid !== member.cliPid &&
+          !(member.agentType === 'codex' && isCodexHelper(p.command)) &&
+          (!original.some(b => b.pid === p.pid && b.command === p.command) ||
+           (cp && !cp.processes[member.id]?.some(b => b.pid === p.pid && b.command === p.command))))))
+        throw new AppError('BACKGROUND_ACTIVE', `Waiting for ${member.label}’s reporting hook or new background processes to exit.`, 409);
+    }
+  }
+  private async verifyHandoff(run: RelayRun, turns: Execution[], current: Execution, periods: ManualSession[]) {
+    const saved = this.interactions.checkpoint(run.id);
+    const cp = saved?.commandId === current.commandId ? saved : undefined;
+    const plan = run.planning, impl = run.implementation;
+    if (run.automaticTurns > run.turnLimit || run.lockKey !== run.participants[0]?.worktree?.indexPath ||
+        run.repository !== run.participants[0].worktree.root)
+      throw new AppError('HANDOFF_CHANGED', 'The owner, index or budget changed.', 409);
+    await this.validateMembers(run.participants, run.participants[0]?.cwd, false, 'observe');
+    if (run.attachments) await this.attachments.verify(run.attachments);
+    const active = this.workflow.executionsFor(run);
+    const unsent = active.filter(t => t.status === 'planned');
+    for (const t of unsent) {
+      if (this.store.get(t.commandId) || t.sessionId || t.sourceTurnId || t.completion || this.workflow.pendingEvents(t.commandId).length ||
+          t.input.requestId !== t.commandId || t.agentId !== t.input.agentId || !t.wireText.endsWith(`[altcli-command:${t.commandId}]`))
+        throw new AppError('HANDOFF_CHANGED', 'The saved command cannot be proven unsent. Inspect the delivery.', 409);
+      const member = run.participants.find(p => p.id === t.agentId);
+      const identity = t.implementation?.identity ?? t.planning?.identity;
+      if (!member || (identity && (identity.registrationId !== member.registrationId || identity.agentId !== t.agentId ||
+          identity.commandId !== t.commandId || identity.runId !== run.id)))
+        throw new AppError('HANDOFF_CHANGED', 'The original recipient or its registration changed.', 409);
+      if (t.implementation && (!impl || t.implementation.identity.parent !== impl.expectedParentSha ||
+          t.implementation.identity.policyRevision !== impl.revision || t.implementation.identity.turn !== impl.turn ||
+          t.implementation.identity.base !== impl.acceptedSha ||
+          (t.implementation.identity.action !== 'work' && (t.implementation.identity.reviewHead !== impl.candidateSha ||
+            t.implementation.identity.reviewBase !== impl.acceptedSha || t.implementation.identity.action !== (impl.policy === 'peer' ? 'review_and_improve' : 'review'))) ||
+          (impl.policy === 'worker_reviewer' && (t.agentId === impl.workerId) !== (t.implementation.identity.action === 'work')) ||
+          (impl.turn === 1 && t.agentId !== impl.request.agentId)))
+        throw new AppError('HANDOFF_CHANGED', 'The original revision range or assigned role changed.', 409);
+      if (t.planning && (!plan || t.planning.identity.epoch !== plan.epoch ||
+          (t.planning.identity.action === 'synthesize' && t.agentId !== plan.required[0]) ||
+          t.planning.identity.baseline !== plan.request.baseline.head || t.planning.identity.briefRevision !== plan.briefRevision ||
+          t.planning.identity.rosterRevision !== plan.group.revision || t.planning.identity.policyRevision !== plan.policyRevision ||
+          t.planning.identity.inputHash !== (plan.current?.hash ?? null) || t.planning.identity.inputRevision !== (plan.current?.revision ?? null)))
+        throw new AppError('HANDOFF_CHANGED', 'The original planning revision or roster changed.', 409);
+      if (t.continuation && !t.previousCommandId) throw new AppError('HANDOFF_CHANGED', 'This grant lacks its predecessor.', 409);
+      if (t.previousCommandId) {
+        const prior = turns.find(previous => previous.commandId === t.previousCommandId);
+        if (prior?.status !== 'finished' || !this.workflow.isCorrelated(prior)) throw new AppError('HANDOFF_CHANGED', 'The preceding completion is missing.', 409);
+        const predecessor = (prior.planning ? plan?.participants : run.participants)?.find(p => p.id === prior.agentId);
+        if (!predecessor) throw new AppError('HANDOFF_CHANGED', 'The original author is missing.', 409);
+        exactCompletion(prior, predecessor);
+      }
+      if (plan?.frozen?.transitionId === t.commandId && (t.agentId !== plan.frozen.implementation.agentId ||
+          t.previousCommandId !== plan.frozen.checkpointCommandId))
+        throw new AppError('HANDOFF_CHANGED', 'The confirmed first actor or Plan approval changed.', 409);
+      if (run.stage && t.commandId !== plan?.frozen?.transitionId && (!t.stageFingerprint || await this.readWorktree(run.repository) !== t.stageFingerprint))
+        throw new AppError('HANDOFF_CHANGED', 'The Stage worktree fingerprint changed or is missing. Inspect the checkout.', 409);
+    }
+    if (run.stage) {
+      await this.assertStageBinding(run);
+      if (plan?.frozen?.transitionId === current.commandId) await assertPlanBaseline(plan);
+    }
+    if (run.discussion) await this.discussionBaseline(run.repository, run.discussion.request.baseline, run.discussion.fingerprint);
+    if (plan) {
+      const outputs = active.filter(t => t.planning && t.status === 'delivered').map(t => t.planning!.identity.outputPath);
+      await verifyPlan(this.workflow, run, turns, outputs);
+    }
+    if (impl && !run.blockedHandoff) {
+      if (impl.latestPublication) {
+        const last = turns.find(t => t.commandId === impl.latestPublication!.entry.commandId);
+        if (!last) throw new AppError('HANDOFF_CHANGED', 'Missing committed turn.', 409);
+        await verifyPublication(this.workflow, run, last);
+      }
+      await assertWorktreeInput(run.repository, impl.setup === 'pending' ? impl.consent.branch : impl.branch,
+        impl.expectedParentSha, impl.turn === 1 && !impl.latestPublication ? impl.initialWorktreeFingerprint : undefined);
+    }
+    if (current.status === 'finished' && current.planning) await this.assertCheckpointResult(run);
+    if (cp && (cp.fault || Object.values(cp.external).some(e => e.state !== 'clear') || cp.result !== this.checkpointResult(run) ||
+        await this.readWorktree(run.repository) !== cp.fingerprint ||
+        (this.config.mode !== 'mock' && await currentBranch(run.repository) !== cp.branch)))
+      throw new AppError('CHECKPOINT_CHANGED', cp.reason ?? 'The original checkpoint changed. Inspect the checkout.', 409);
+    const hold = run.interaction;
+    if (hold?.active && hold.origin === 'keyboard' && !periods.length)
+      throw new AppError('INPUT_INVENTORY', 'The affected keyboard generations are missing. Inspect the original writers.', 409);
+    const bound = (periods.length || hold?.requests?.length) && periods.every(s => !s.inputMayHaveOccurred && !s.live && accounted(s)) &&
+      (hold?.requests ?? []).every(id => {
+        const record = this.interactions.get(id);
+        return record && (record.status === 'rejected' || verifiedAnswer(run, turns, record));
+      });
+    if (hold?.disposition && !cp && !(bound && (plan || impl)) && !(plan?.next?.action === 'synthesize' && !impl))
+      throw new AppError('CHECKPOINT_CHANGED', 'No verified original input checkpoint is available. Inspect every writer.', 409);
+    await this.verifyWriters(run, turns, periods, cp);
+  }
+  /** Single decision for startup, native observations, writer drains and explicit owner confirmation. */
+  private async recoverRun(id: string, input?: RunAction, attempt = 0): Promise<void> {
+    const run = this.workflow.run(id);
+    const stale = () => new AppError('HANDOFF_CHANGED', 'New activity invalidated this confirmation or the handoff lacks current completion evidence. Inspect the current revision.', 409);
+    const gate = run?.blockedHandoff;
+    if (input && (!run || input.confirmReady !== true || input.expectedCommandId !== run.currentCommandId ||
+        !input.expectedRevision || input.expectedRevision !== (input.action === 'recheck' ? gate?.revision : run.recovery?.revision) ||
+        (input.action === 'resume' && run.recovery?.state !== 'confirm'))) throw stale();
+    if (!run || this.workflow.owner(run.lockKey) !== id || run.pauseRequested || (run.status === 'paused' && !gate && !run.interaction?.disposition)) {
+      if (input) throw stale();
+      return;
+    }
+    const checking = this.checking.get(id);
+    if (checking && input?.action === 'recheck') {
+      await checking;
+      return this.recoverRun(id, input);
+    }
+    if (checking || this.completingHooks.has(id)) {
+      if (input) throw stale();
+      this.queueRecovery(id, attempt); return;
+    }
+    const current = this.workflow.execution(run.currentCommandId);
+    if (!current) return;
+    const startup = this.restartTurns.has(current.commandId);
+    const held = run.interaction?.active ? run.interaction : undefined;
+    const planned = this.workflow.executionsFor(run).filter(t => t.status === 'planned');
+    const surviving = current.status === 'delivered' && !gate;
+    if (!startup && !run.recovery && !gate && !held?.disposition && !planned.length) return;
+    if (this.interactions.pending(id) && !startup && !input) return;
+    const scopes = [run.lockKey];
+    const periods = this.authority.pending(scopes);
+    const expected = this.recoveryEvidence(run);
+    const evidence = () => this.recoveryEvidence(this.workflow.run(id)!);
+    const affected = this.authority.sessions().filter(s => held?.keyboardIds?.includes(s.id) || periods.some(p => p.id === s.id));
+    const description = recoveryDescription(run, current, affected);
+    const show = (state: 'confirm' | 'pending' | 'inspect', detail: string) => {
+      if (this.store.db.open && expected === evidence()) this.workflow.reportRecovery(run, { ...description, state, detail, evidence: expected });
+    };
+    let release!: () => void;
+    this.checking.set(id, new Promise<void>(resolve => { release = resolve; }));
+    let pump = false;
+    try {
+      if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'The host has disabled input. The saved handoff remains held.', 403);
+      if (this.interactions.pending(id)) {
+        const uncertain = this.interactions.recent().some(r => r.input.runId === id && r.status === 'uncertain');
+        if (uncertain) throw new AppError('INPUT_UNCERTAIN', 'An input write has an unknown outcome. Inspect the terminal. It will not be repeated.', 409);
+        throw new AppError('INPUT_PENDING', 'Waiting for the input receipt.', 409);
+      }
+      if (this.store.activeFor(run.repository)) throw new AppError('DELIVERY_PENDING', 'A transport reservation is unresolved. Inspect the delivery.', 409);
+      if (this.nativeIn(scopes).active || this.authority.busyFor(scopes)) throw new AppError('INPUT_BUSY', 'Waiting for input and native observations to drain.', 409);
+      if (run.implementation?.setup !== 'pending') this.assertNativeBoundary(run.participants[0]!.worktree);
+      if (this.workflow.executionsFor(run).some(t => t.status === 'uncertain' || t.status === 'dispatching'))
+        throw new AppError('DELIVERY_PENDING', 'A delivery has no reliable receipt. Inspect it before taking control.', 409);
+      if (surviving) {
+        await this.validateMembers(run.participants, run.participants[0]?.cwd, false, 'observe');
+        if (run.stage) await this.assertStageBinding(run);
+        if (run.planning && !run.planning.frozen) await assertPlanBaseline(run.planning);
+        if (run.implementation && await currentBranch(run.repository) !== run.implementation.branch) throw new AppError('BRANCH_CHANGED', 'The worker changed branches.', 409);
+        if (!planned.length) {
+          if (run.recovery) this.workflow.decideRecovery(run, expected, evidence, 'observe', 'worker', () => {});
+          return; // A surviving worker must finish its own turn. Never redispatch it.
+        }
+      }
+      if (run.standalone && !held?.disposition || !run.implementation && !run.planning && !run.discussion && !run.stage && !run.standalone)
+        throw new AppError('HANDOFF_CHANGED', 'This assignment has no recoverable handoff evidence.', 409);
+      if (held?.fault || periods.some(s => !held?.keyboardIds?.includes(s.id)))
+        throw new AppError('INPUT_INVENTORY', 'A keyboard or its original hold cannot be verified. Inspect all affected writers.', 409);
+      const keyboards = held?.keyboardIds?.map(key => this.authority.get(key)) ?? [];
+      if (keyboards.some(s => s.writers.some(w => !w.frames || w.frames.uncertain)))
+        throw new AppError('INPUT_UNCERTAIN', 'A keyboard write has no reliable receipt. Inspect the affected terminal.', 409);
+      if (keyboards.some(s => !accounted(s))) throw new AppError('INPUT_PENDING', 'Waiting for admitted keyboard input to drain.', 409);
+      if (input?.action === 'resume' && run.recovery?.evidence !== expected) throw stale();
+      const turns = this.workflow.turns(id);
+      let publication: PublicationResult | null = null;
+      let capture: PlanCapture | null = null;
+      let background: BackgroundEvidence | null = null;
+      if (gate) {
+        const member = run.participants.find(p => p.id === current.agentId);
+        if (!member || gate.commandId !== current.commandId || current.status !== 'delivered') throw stale();
+        const completion = exactCompletion(current, member);
+        if (completion.backgroundState === 'unknown') {
+          background = await this.evidence(current);
+          if (background?.state !== 'clear') throw new AppError('BACKGROUND_PENDING', 'Waiting for a current, correlated clear completion and no surviving processes.', 409);
+        }
+        publication = await this.publication(current, completion);
+        capture = await this.planCapture(current, completion);
+        if (!publication?.publication && !capture?.captured) throw new AppError('INVALID_PUBLICATION', publication?.error ?? capture?.error ?? 'Missing result.', 409);
+      }
+      if (evidence() !== expected) throw stale();
+      await this.verifyHandoff(run, turns, current, keyboards);
+      if (!this.store.db.open) return;
+      if (this.nativeIn(scopes).active || this.authority.busyFor(scopes) || evidence() !== expected) throw stale();
+      if (run.status === 'waiting' && !this.automaticEntry(run)) {
+        if (run.recovery) this.workflow.decideRecovery(run, expected, evidence, 'observe', 'waiting', () => {});
+        this.restartTurns.delete(current.commandId);
+        return;
+      }
+      if (gate) {
+        this.workflow.decideRecovery(run, expected, evidence, 'automatic', 'completion', () =>
+          this.workflow.recheck(id, current.commandId, gate.revision, publication, background, capture));
+        this.restartTurns.delete(current.commandId);
+        pump = true;
+      } else {
+        const records = held?.requests?.map(request => this.interactions.get(request)) ?? [];
+        if (records.some(r => !r)) throw stale();
+        const ambiguous = !!held && ((!keyboards.length && !records.length) || keyboards.some(s => s.live || s.inputMayHaveOccurred) ||
+          records.some(r => r!.status !== 'rejected' && !verifiedAnswer(run, turns, r!)));
+        if (ambiguous && input?.action !== 'resume') {
+          show('confirm', 'Manual input may have changed the task. Confirm the listed keyboards and the next step.');
+          return;
+        }
+        if (held && !held.disposition) return;
+        const commitDecision = (stamp: string) => this.workflow.decideRecovery(run, stamp, evidence,
+          ambiguous ? 'confirmed' : 'automatic', ambiguous ? 'manual_input' : records.some(r => r?.status === 'delivered') ? 'answer' : held ? 'unused_input' : 'restart', () => {
+            for (const period of periods) {
+              const s = this.authority.get(period.id);
+              if (s.live || !accounted(s)) throw stale();
+              this.authority.save({ ...s, reconciliationRequired: false, recoveryRequired: false, reason: 'Input reviewed for this handoff.' });
+            }
+            if (held) {
+              this.workflow.reconcileInput(id, current.commandId);
+              const saved = this.interactions.checkpoint(id);
+              if (saved?.commandId === current.commandId && this.workflow.run(id)?.status === 'waiting') this.interactions.keepWaiting(saved);
+            }
+          });
+        if (ambiguous && periods.length) {
+          const native = this.nativeIn(scopes).revision;
+          const checkpoint = this.interactions.checkpoint(id)?.revision;
+          await this.authority.acquire(async () => {
+            if (evidence() !== expected) throw stale();
+            await this.terminals.stopForRecovery(periods);
+            const stopped = periods.map(p => this.authority.get(p.id));
+            if (this.nativeIn(scopes).revision !== native || checkpoint !== this.interactions.checkpoint(id)?.revision ||
+                stopped.some((s, i) => s.live || s.revision !== periods[i]!.revision + periods[i]!.writers.filter(w => w.live).length ||
+                  s.writers.some((w, j) => w.generation !== periods[i]!.writers[j]?.generation || !isDeepStrictEqual(w.frames, periods[i]!.writers[j]?.frames)))) throw stale();
+            const stamp = evidence();
+            await this.verifyHandoff(run, turns, current, stopped);
+            commitDecision(stamp);
+          }, scopes);
+        } else commitDecision(expected);
+        this.restartTurns.delete(current.commandId);
+        for (const t of planned) this.restartTurns.delete(t.commandId);
+        pump = true;
+      }
+    } catch (error) {
+      if (!this.store.db.open) return;
+      const transient = error instanceof AppError && ['INPUT_BUSY','BACKGROUND_ACTIVE','BACKGROUND_PENDING','UNKNOWN_ACTIVITY','INPUT_PENDING'].includes(error.code);
+      if (this.workflow.owner(run.lockKey) === id) {
+        show(transient ? 'pending' : 'inspect', messageOf(error));
+        if (transient || expected !== evidence()) this.queueRecovery(id, attempt);
+      }
+      if (input) throw error;
+    } finally { this.checking.delete(id); release(); }
+    if (!pump || !this.store.db.open) return;
+    const next = this.workflow.run(id)!;
+    if (next.interaction?.active && next.interaction.disposition || next.blockedHandoff) {
+      await this.captureCheckpoint(id); await this.recoverRun(id); return;
+    }
+    if (next.status === 'running' && (next.implementation?.setup === 'pending' || next.discussion || next.planning?.step === 'drafts') &&
+        !this.authority.blockedFor(scopes)) {
+      await this.authority.automated(async () => {
+        if (next.implementation?.setup === 'pending') await this.setupImplementation(id);
+        if (next.discussion || next.planning?.step === 'drafts') {
+          for (const t of this.workflow.executionsFor(next)) {
+            const claim = this.workflow.claim(t.commandId);
+            if (claim) await this.dispatch(claim);
+          }
+        }
+      }, scopes);
+    }
+    if (next.status === 'waiting') await this.captureCheckpoint(id);
+    await this.pump(id);
+  }
+  private automaticEntry(run: RelayRun) {
+    const plan = run.planning;
+    return !!plan && !run.implementation && !run.stage && run.status === 'waiting' && !run.restoredCheckpoint &&
+      !plan.next && run.autoContinue && !plan.request.requireApproval && planAgreed(plan) &&
+      !!plan.request.implementation.relay && !!plan.request.implementation.branch;
+  }
+  changePolicy(input: PolicyChange): void {
+    this.store.db.transaction(() => {
+      if (this.restartTurns.has(input.expectedCommandId)) throw new AppError('HANDOFF_CHANGED', 'Wait for the saved handoff to be checked.', 409);
+      const cp = this.interactions.checkpoint(input.runId);
+      const run = this.workflow.run(input.runId);
+      this.workflow.changePolicy(input);
+      // A confirmed policy edit changes the authorized next role only. Preserve the original
+      // checkout, processes, captured output and any evidence of intervening activity.
+      if (run && cp?.commandId === run.currentCommandId && !cp.fault && cp.result === this.checkpointResult(run)) {
+        const result = this.checkpointResult(this.workflow.run(input.runId)!)!;
+        this.interactions.saveCheckpoint({ ...cp, revision: cp.revision + 1, result });
+      }
+    }).immediate();
+  }
 }

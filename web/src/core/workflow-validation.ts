@@ -79,11 +79,11 @@ export function parseHook(value: unknown): HookEvent {
 export function parseRunAction(value: unknown): RunAction {
   const body = object(value);
   if (Object.keys(body).some((k) => !['runId', 'action', 'confirmReady', 'expectedCommandId', 'expectedRevision'].includes(k))) throw new AppError('UNKNOWN_FIELD', 'Unknown field.');
-  if (!['pause','takeover','continue','recheck'].includes(String(body.action))) throw new AppError('INVALID_ACTION', 'Unknown run action.');
+  if (typeof body.action !== 'string' || !['pause','takeover','continue','recheck','resume','inspect'].includes(body.action)) throw new AppError('INVALID_ACTION', 'Unknown run action.');
   if (body.action !== 'pause' && body.confirmReady !== true) throw new AppError('READINESS_REQUIRED', 'Inspect every participant and stop all writers before changing ownership.');
   return { runId: requestId(body.runId), action: body.action as RunAction['action'], ...(body.confirmReady === true ? { confirmReady: true } : {}),
-    ...(['continue', 'recheck'].includes(String(body.action)) || (body.action === 'takeover' && body.expectedCommandId !== undefined) ? { expectedCommandId: requestId(body.expectedCommandId) } : {}),
-    ...(body.action === 'recheck' ? { expectedRevision: requestId(body.expectedRevision) } : {}) };
+    ...(['continue', 'recheck', 'resume', 'inspect'].includes(body.action) || (body.action === 'takeover' && body.expectedCommandId !== undefined) ? { expectedCommandId: requestId(body.expectedCommandId) } : {}),
+    ...(['recheck','resume','inspect'].includes(body.action) ? { expectedRevision: requestId(body.expectedRevision) } : {}) };
 }
 export function parseWorkspaceReset(value: unknown): WorkspaceReset {
   const body = object(value);

@@ -1484,7 +1484,7 @@ components:
     ManualSession: {"type":"object","properties":{"id":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":0},"bootId":{"type":"string","format":"uuid"},"clientInstanceId":{"type":"string","format":"uuid"},"connectionId":{"type":"string","format":"uuid"},"generation":{"type":"string","format":"uuid"},"target":{"$ref":"#/components/schemas/TerminalTarget"},"live":{"type":"boolean"},"reconciliationRequired":{"type":"boolean"},"inputMayHaveOccurred":{"type":"boolean"},"bytes":{"type":"integer","minimum":0},"createdAt":{"type":"string"},"updatedAt":{"type":"string"},"reason":{"type":"string"},"panes":{"type":"array","items":{"type":"object","properties":{"identity":{"$ref":"#/components/schemas/PaneIdentity"},"cwd":{"type":"string"},"processes":{"type":"array","items":{"$ref":"#/components/schemas/ProcessRecord"}},"agent":{"type":"boolean"},"command":{"type":"string"},"dead":{"type":"boolean"}},"required":["identity","cwd","processes"],"additionalProperties":false}},"runs":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"commandId":{"type":"string"},"priorStatus":{"type":"string"}},"required":["id","commandId","priorStatus"],"additionalProperties":false}},"humanDecision":{"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"note":{"type":"string","minLength":1,"maxLength":1000},"at":{"type":"string"}},"required":["requestId","note","at"],"additionalProperties":false},"settlement":{"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"nativeRevision":{"type":"integer","minimum":0},"keyboardRevision":{"type":"integer","minimum":1}},"required":["requestId","nativeRevision","keyboardRevision"],"additionalProperties":false},"writers":{"type":"array","items":{"$ref":"#/components/schemas/ManualWriter"}},"recoveryRequired":{"type":"boolean"},"targets":{"type":"array","items":{"$ref":"#/components/schemas/TerminalTarget"}},"scope":{"anyOf":[{"$ref":"#/components/schemas/WorktreeIdentity"},{"type":"null"}],"description":"Captured worktree identity. Null or absent historical scope covers every worktree."},"backgroundDecision":{"type":"object","properties":{"requestId":{"type":"string"},"note":{"type":"string"},"at":{"type":"string"},"authorization":{"$ref":"#/components/schemas/BackgroundAuthorization"}},"required":["requestId","note","at","authorization"],"additionalProperties":false}},"required":["id","revision","bootId","clientInstanceId","connectionId","generation","target","live","reconciliationRequired","inputMayHaveOccurred","bytes","createdAt","updatedAt","reason","panes","runs","writers","recoveryRequired","targets"],"additionalProperties":false}
     KeyboardSettlement: {"type":"object","properties":{"manualSessionId":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991}},"required":["manualSessionId","revision"],"additionalProperties":false}
     KeyboardInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"action":{"enum":["acquire","release","releaseSettled"]},"expectedGeneration":{"type":"string","format":"uuid"},"confirmReady":{"type":"boolean"},"expectedRevision":{"type":"integer","minimum":1,"maximum":9007199254740991,"description":"Only for releaseSettled. Requires the aggregate manual-period revision inspected at confirmation; later input refuses the release."},"handoffRequestId":{"type":"string","format":"uuid","description":"Only for releaseSettled with expectedRevision. Binds the settlement to this exact subsequent command request."},"expectedBootId":{"type":"string","format":"uuid"}},"required":["requestId","action","expectedGeneration","expectedBootId"],"additionalProperties":false}
-    ManualWriter: {"type":"object","properties":{"connectionId":{"type":"string","format":"uuid"},"clientInstanceId":{"type":"string","format":"uuid"},"generation":{"type":"string","format":"uuid"},"target":{"$ref":"#/components/schemas/TerminalTarget"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991},"live":{"type":"boolean"},"bytes":{"type":"integer","minimum":0},"lastInputSeq":{"type":"integer","minimum":1,"maximum":9007199254740991},"inputMayHaveOccurred":{"type":"boolean"},"identity":{"anyOf":[{"$ref":"#/components/schemas/PaneIdentity"},{"type":"null"}]},"sessionId":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["connectionId","clientInstanceId","generation","target","revision","live","bytes","inputMayHaveOccurred","identity","sessionId"],"additionalProperties":false}
+    ManualWriter: {"type":"object","properties":{"frames":{"type":"object","properties":{"admitted":{"type":"integer","minimum":0},"confirmed":{"type":"integer","minimum":0},"refused":{"type":"integer","minimum":0},"uncertain":{"type":"integer","minimum":0},"finalSeq":{"type":"integer","minimum":0}},"required":["admitted","confirmed","refused","uncertain","finalSeq"],"additionalProperties":false},"connectionId":{"type":"string","format":"uuid"},"clientInstanceId":{"type":"string","format":"uuid"},"generation":{"type":"string","format":"uuid"},"target":{"$ref":"#/components/schemas/TerminalTarget"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991},"live":{"type":"boolean"},"bytes":{"type":"integer","minimum":0},"lastInputSeq":{"type":"integer","minimum":1,"maximum":9007199254740991},"inputMayHaveOccurred":{"type":"boolean"},"identity":{"anyOf":[{"$ref":"#/components/schemas/PaneIdentity"},{"type":"null"}]},"sessionId":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["connectionId","clientInstanceId","generation","target","revision","live","bytes","inputMayHaveOccurred","identity","sessionId"],"additionalProperties":false}
     KeyboardBatch: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"expectedBootId":{"type":"string","format":"uuid"},"manualSessionId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":1,"maximum":9007199254740991},"writers":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"connectionId":{"type":"string","format":"uuid"},"generation":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991}},"required":["connectionId","generation","revision"],"additionalProperties":false}},"confirmReady":{"const":true},"handoffRequestId":{"type":"string","format":"uuid"}},"required":["requestId","expectedBootId","manualSessionId","expectedRevision","writers"],"additionalProperties":false}
     KeyboardResult: {"type":"object","properties":{"generation":{"type":"string","format":"uuid"},"manualSession":{"anyOf":[{"$ref":"#/components/schemas/ManualSession"},{"type":"null"}]},"writer":{"type":"boolean"},"reason":{"type":"string"}},"required":["generation","manualSession","writer","reason"],"additionalProperties":false}
     NativeInput: {"type":"object","properties":{"generation":{"type":"string","format":"uuid"},"seq":{"type":"integer","minimum":0},"encoding":{"enum":["utf8","binary"]},"data":{"type":"string"}},"required":["generation","seq","encoding","data"],"additionalProperties":false}
@@ -3223,12 +3223,26 @@ components:
         completion: {"enum":["pending","finished"],"description":"Completion captured by the controller. Finished does not mean a paused run resumed or the task succeeded."}
       required: [accepted, reason, event]
       additionalProperties: false
+    RunRecovery:
+      type: object
+      additionalProperties: false
+      required: [state, revision, evidence, detail, next, result, writers]
+      properties:
+        state: {enum: [pending, inspect, confirm]}
+        revision: {type: string, format: uuid}
+        evidence: {type: string, pattern: '^[a-f0-9]{64}$'}
+        detail: {type: string}
+        next: {type: string}
+        result: {type: string}
+        recipient: {type: string}
+        writers: {type: array, items: {type: string}}
     RelayRun:
       type: "object"
       properties:
         interaction: {"$ref":"#/components/schemas/InteractionHold"}
         restoredCheckpoint: {"type":"boolean"}
         blockedHandoff: {"$ref":"#/components/schemas/BlockedHandoff"}
+        recovery: {$ref: '#/components/schemas/RunRecovery'}
         pauseCause: {"enum":["user","restart"],"description":"Typed cause of a pause no other field shows: an explicit owner-authorized Pause (including saved Background permission) or a backend restart. Reason and action audit identify the actor. Absent otherwise; cleared whenever the run is not paused."}
         id: {"type":"string","format":"uuid"}
         repository: {"type":"string"}
@@ -3268,6 +3282,11 @@ components:
         continuation: {"type":"boolean"}
         baselineProcesses: {"oneOf":[{"type":"null"},{"type":"array","items":{"type":"object","properties":{"pid":{"type":"string"},"command":{"type":"string"}},"required":["pid","command"],"additionalProperties":false}}]}
         baselineWorktree: {"type":["string","null"]}
+        previousCommandId: {type: string, format: uuid}
+        stageFingerprint: {type: string}
+        pendingResult: {type: string}
+        nativeStart: {type: string, format: date-time}
+        terminalTurn: {$ref: '#/components/schemas/TerminalTurn'}
         completion: {"$ref":"#/components/schemas/EventInput"}
         implementation: {"$ref":"#/components/schemas/ImplementationTurn"}
         planning: {"$ref":"#/components/schemas/PlanTurn"}
@@ -3277,10 +3296,10 @@ components:
       type: "object"
       properties:
         runId: {"type":"string","format":"uuid"}
-        action: {"enum":["pause","takeover","continue","recheck"]}
+        action: {"enum":["pause","takeover","continue","recheck","resume","inspect"],"description":"Resume confirms the displayed input hold and its exact next step. Inspect rechecks the saved policy without granting consent."}
         confirmReady: {"const":true}
-        expectedCommandId: {"type":"string","format":"uuid","description":"Required with continue and recheck. Optional with takeover: when given, a run whose current command differs is refused with 409 and nothing changes."}
-        expectedRevision: {"type":"string","format":"uuid","description":"Required with recheck, together with expectedCommandId and confirmReady. Matches the current blocked handoff observation."}
+        expectedCommandId: {"type":"string","format":"uuid","description":"Required with continue, recheck, resume and inspect. Optional with takeover: when given, a run whose current command differs is refused with 409 and nothing changes."}
+        expectedRevision: {"type":"string","format":"uuid","description":"Matches the blocked handoff revision for recheck or the recovery revision for resume and inspect. Include expectedCommandId and confirmReady."}
       required: ["runId","action"]
       additionalProperties: false
     Ok:
@@ -3546,6 +3565,9 @@ components:
         agentId: {"$ref":"#/components/schemas/AgentId"}
         state: {"type":"string","enum":["ready","working","idle","interrupted","unknown"]}
         updatedAt: {"type":["string","null"],"format":"date-time"}
+        lastReported:
+          description: Display history at updatedAt for a current CLI whose present activity is unknown. Null means this process has yet to report. Never grants readiness.
+          enum: [ready, working, idle, interrupted, null]
         detail: {"type":"string"}
       required: ["agentId","state","updatedAt","detail"]
       additionalProperties: false
@@ -3563,9 +3585,17 @@ components:
       required:
       - agentId
       - status
-    InteractionInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"agentId":{"$ref":"#/components/schemas/AgentId"},"registrationId":{"type":"string","format":"uuid"},"sessionId":{"type":"string"},"sourceTurnId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0},"confirmPresent":{"const":true},"purpose":{"enum":["detail","answer","key"]},"text":{"type":"string","description":"Literal text, at most 2000 UTF-8 bytes; no command markers or terminal controls."},"key":{"enum":["Enter","Escape"]},"confirmInterrupt":{"const":true}},"required":["requestId","runId","commandId","agentId","registrationId","sessionId","sourceTurnId","expectedRevision","confirmPresent","purpose"],"additionalProperties":false,"description":"detail/answer require text and forbid key/confirmInterrupt. key forbids text; Escape requires confirmInterrupt=true. Reserves the whole-run hold before terminal bytes; does not grant new work or commit authority."}
-    InteractionRecord: {"type":"object","properties":{"input":{"$ref":"#/components/schemas/InteractionInput"},"repository":{"type":"string"},"status":{"enum":["recorded","sending","delivered","rejected","uncertain"]},"createdAt":{"type":"string"},"updatedAt":{"type":"string"},"error":{"type":["string","null"]}},"required":["input","repository","status","createdAt","updatedAt","error"],"additionalProperties":false}
-    InteractionHold: {"type":"object","properties":{"origin":{"const":"keyboard"},"revision":{"type":"integer","minimum":0},"active":{"type":"boolean"},"fault":{"type":"boolean"},"disposition":{"enum":["complete","automatic","waiting","plan"]}},"required":["revision","active","fault"],"additionalProperties":false}
+    TerminalTurn:
+      description: A live, unassigned prompt in the same CLI session. Present on an execution only in Console state when an inspected update can target that prompt.
+      type: object
+      properties:
+        sourceTurnId: {type: string, pattern: '^[A-Za-z0-9:_-]{1,200}$'}
+        startedAt: {type: string, format: date-time}
+      required: [sourceTurnId, startedAt]
+      additionalProperties: false
+    InteractionInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"agentId":{"$ref":"#/components/schemas/AgentId"},"registrationId":{"type":"string","format":"uuid"},"sessionId":{"type":"string"},"sourceTurnId":{"type":"string"},"terminalTurn":{"$ref":"#/components/schemas/TerminalTurn"},"expectedRevision":{"type":"integer","minimum":0},"confirmPresent":{"const":true},"purpose":{"enum":["detail","answer","key"]},"text":{"type":"string","description":"Literal text, at most 2000 UTF-8 bytes; no command markers or terminal controls."},"key":{"enum":["Enter","Escape"]},"confirmInterrupt":{"const":true}},"required":["requestId","runId","commandId","agentId","registrationId","sessionId","sourceTurnId","expectedRevision","confirmPresent","purpose"],"additionalProperties":false,"description":"Detail and answer require text and forbid key and confirmInterrupt. Key forbids text. Escape requires confirmInterrupt=true. Only detail accepts terminalTurn, a separate active follow-up in the same session. The original command and sourceTurnId stay bound to the paused owner. Input grants no handoff or commit authority."}
+    InteractionRecord: {"type":"object","properties":{"overlappedCompletion":{"const":true},"input":{"$ref":"#/components/schemas/InteractionInput"},"repository":{"type":"string"},"status":{"enum":["recorded","sending","delivered","rejected","uncertain"]},"createdAt":{"type":"string"},"updatedAt":{"type":"string"},"error":{"type":["string","null"]}},"required":["input","repository","status","createdAt","updatedAt","error"],"additionalProperties":false}
+    InteractionHold: {"type":"object","properties":{"keyboardIds":{"type":"array","items":{"type":"string","format":"uuid"}},"requests":{"type":"array","items":{"type":"string","format":"uuid"}},"priorReason":{"type":"string"},"origin":{"const":"keyboard"},"revision":{"type":"integer","minimum":0},"active":{"type":"boolean"},"fault":{"type":"boolean"},"disposition":{"enum":["complete","automatic","waiting","plan"]}},"required":["revision","active","fault"],"additionalProperties":false}
     CheckpointInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},"action":{"enum":["review_input","restore"]},"confirmReady":{"const":true}},"required":["requestId","runId","commandId","expectedRevision","action","confirmReady"],"additionalProperties":false}
     ExternalActivity: {"type":"object","properties":{"agentId":{"$ref":"#/components/schemas/AgentId"},"sessionId":{"type":"string"},"sourceTurnId":{"type":"string"},"cliPid":{"type":"string"},"startedAt":{"type":"string"},"state":{"enum":["working","clear","unknown"]},"startEvidence":{"type":"string"},"finishEvidence":{"type":"string"}},"required":["agentId","sessionId","sourceTurnId","cliPid","startedAt","state","startEvidence"],"additionalProperties":false}
     InputCheckpoint: {"type":"object","properties":{"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"revision":{"type":"integer","minimum":0},"kind":{"enum":["interaction","waiting"]},"fingerprint":{"type":"string"},"branch":{"type":["string","null"]},"result":{"type":"string"},"sessions":{"type":"array","items":{"$ref":"#/components/schemas/SessionRegistration"}},"processes":{"type":"object","additionalProperties":{"type":"array","items":{"$ref":"#/components/schemas/ProcessRecord"}}},"external":{"type":"object","additionalProperties":{"$ref":"#/components/schemas/ExternalActivity"}},"fault":{"type":"boolean"},"reason":{"type":["string","null"]},"capturedAt":{"type":"string","format":"date-time"}},"required":["runId","commandId","revision","kind","fingerprint","branch","result","sessions","processes","external","fault","reason","capturedAt"],"additionalProperties":false}

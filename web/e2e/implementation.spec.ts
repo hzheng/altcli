@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { GitChange, Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
-import { recheckConsole, observationTransport, expandWorktree, editSettings, expand, expandActivity, handOff, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
+import { recheckConsole, observationTransport, expandWorktree, editSettings, expand, handOff, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 
 /** UI fixture for a validated proposal held by input elsewhere; actual publication and checkpoint checks live in implementation.test.ts. */
@@ -21,7 +21,7 @@ async function heldHandoff(page: Page, request: APIRequestContext) {
     panes: [], runs: [{ id, commandId: id, priorStatus: 'running' }], writers: [] };
   manual.writers = [{ connectionId: manual.connectionId, clientInstanceId: manual.clientInstanceId, generation: manual.generation,
     target, identity: null, sessionId: null, revision: 2, live: true, bytes: 7, inputMayHaveOccurred: true }];
-  const fixture = { manual: true, checkpoint: true, continued: false, checkpointRevision: 1 };
+  const fixture = { manual: true, checkpoint: true, continued: false, checkpointRevision: 1, recovery: '' };
   await page.route('**/api/v1/state', async route => {
     const response = await route.fetch(); const data: WorkflowState = await response.json(); const run = data.runs.find(r => r.id === id)!;
     const turn = data.executions.find(t => t.commandId === id)!;
@@ -45,6 +45,9 @@ async function heldHandoff(page: Page, request: APIRequestContext) {
     data.checkpoints = fixture.checkpoint ? [{ runId: id, commandId: id, revision: fixture.checkpointRevision, kind: 'interaction',
       capturedAt: now, fingerprint: 'fixture', branch: 'task/held', result: sha, sessions: run.participants, processes: {}, external: {}, fault: false, reason: null }] : [];
     data.activities = run.participants.map(p => ({ agentId: p.id, state: 'idle', updatedAt: now, detail: 'Native turn is idle.' }));
+    if (fixture.recovery && !fixture.continued) run.recovery = { state: 'confirm', revision: fixture.recovery, evidence: 'a'.repeat(64),
+      detail: 'Manual input was recorded.', next: 'Send Codex the review assignment.', recipient: 'Codex',
+      result: 'Verified publication bbbbbbbbbbbb', writers: ['Claude · pane %1 · phone · will stop · 3 writes'] };
     if (fixture.continued) { run.status = 'running'; run.implementation.next = null; run.interaction.active = false; data.checkpoints = []; }
     await route.fulfill({ json: data });
   });
@@ -64,8 +67,31 @@ async function heldHandoff(page: Page, request: APIRequestContext) {
     fixture.continued = true; await route.fulfill({ json: { ok: true } });
   });
   await openGroup(page, group);
-  return { fixture, writes };
+  return { fixture, writes, id };
 }
+
+test('one recovery dialog keeps dismissal read-only and refuses a changed input revision', async ({page, request}) => {
+  const {fixture, writes, id} = await heldHandoff(page, request);
+  fixture.recovery = crypto.randomUUID();
+  const dialog = page.getByRole('dialog', {name: 'Continue with Codex?'});
+  await expect(dialog).toBeVisible(); await expect(dialog).toContainText('pane %1');
+  await expect(dialog).toContainText('Verified publication'); await expect(dialog).toContainText('/demo/project');
+  await dialog.getByRole('button', {name: 'Keep paused'}).click();
+  await expect(dialog).not.toBeVisible(); expect(writes).toEqual([]);
+  await page.getByRole('button', {name: 'Review handoff…'}).click();
+  fixture.recovery = crypto.randomUUID();
+  await expect(dialog.getByRole('alert')).toContainText('activity changed');
+  expect(writes).toEqual([]);
+  await page.route('**/api/v1/runs', async route => {
+    expect(route.request().postDataJSON()).toEqual({ runId: id, action: 'resume', expectedCommandId: id, expectedRevision: fixture.recovery, confirmReady: true });
+    fixture.continued = true;
+    await route.fulfill({json:{ok:true}});
+  });
+  await dialog.getByRole('button', {name: 'Review updated input'}).click();
+  await dialog.getByRole('button', {name: 'Continue with Codex'}).click();
+  await expect.poll(() => writes).toEqual(['/api/v1/runs']);
+  await expect(dialog).not.toBeVisible();
+});
 
 test('a held peer result names the queued reviewer and continues its checkpoint without takeover', async ({ page, request }) => {
   const { fixture, writes } = await heldHandoff(page, request);
@@ -1086,7 +1112,8 @@ test('owned composer sends literal input only to the acknowledged holder and che
   const run = state.runs.find((r) => r.status === 'running' && r.standalone)!;
   const turn = state.executions.find((e) => e.commandId === run.currentCommandId)!; const agent = run.participants.find((p) => p.id === turn.agentId)!;
   const lifecycle = { commandId: turn.commandId, source: agent.agentType, paneId: agent.identity.paneId, socketPath: agent.identity.socketPath, identity: agent.identity,
-    sessionId: 'fixture-input', sourceTurnId: 'fixture-input-turn', prompt: turn.wireText, settled: true, backgroundState: 'clear' };
+    cliPid: agent.cliPid, startedAt: new Date().toISOString(), sessionId: 'fixture-input', sourceTurnId: 'fixture-input-turn',
+    prompt: turn.wireText, settled: true, backgroundState: 'clear' };
   await post(request, 'events', { ...lifecycle, event: 'turn_started' });
   // The inspection check for literal input is shown once, beside the selected agent's input.
   const inspected = update.getByRole('checkbox', { name: /I inspected Codex/ }); await expect(inspected).toBeEnabled({ timeout: 8000 });
@@ -1112,10 +1139,12 @@ test('owned composer sends literal input only to the acknowledged holder and che
   const current: WorkflowState = await (await request.get('/api/v1/state', { headers })).json();
   expect(current.interactions!.filter((r) => r.input.runId === run.id).map((r) => r.input.text)).toEqual(['Explain empty input.', '1']);
   await post(request, 'events', { ...lifecycle, event: 'turn_complete' });
-  await expandActivity(page);
-  const checkpoint = page.getByRole('region', { name: 'Input checkpoint' });
-  await expect(checkpoint.getByRole('checkbox')).toHaveCount(0); await expect(checkpoint.getByRole('button', { name: 'Review input and continue' })).toBeEnabled();
+  const checkpoint = page.getByRole('dialog', { name: 'Finish this run?' });
+  await expect(checkpoint.getByRole('checkbox')).toHaveCount(0);
+  await expect(checkpoint).toContainText('Close this completed run.');
+  const finish = checkpoint.getByRole('button', { name: 'Finish this run' });
+  await expect(finish).toBeEnabled();
   await page.screenshot({ path: info.outputPath('input-checkpoint.png'), fullPage: true });
-  await checkpoint.getByRole('button', { name: 'Review input and continue' }).click();
+  await finish.click();
   await expect(page.getByRole('button', { name: 'Access · you', exact: true })).toBeVisible();
 });

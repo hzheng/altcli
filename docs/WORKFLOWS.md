@@ -149,21 +149,29 @@ observed publication SHA, failed completion gate, and bounded task/cron counts a
 task types when supplied. Task descriptions, commands and cron prompts are excluded.
 For Claude, `stop_hook_active` describes Stop-hook continuation, not task activity;
 only the task and cron registries answer the background question. Missing registries
-remain unknown. Later ordered Stops keep the original command/session/source-turn
-binding and cannot automatically resume a paused run.
+remain unknown. Later ordered Stops keep the original command, session and source
+turn. Once a Stop reports clear, the server checks the reporting processes,
+other checkout writers, publication and checkout again. Codex notify with
+unknown background state requires a fresh process comparison. A verified
+handoff follows the saved policy once. If the evidence stays incomplete,
+use **Recheck handoff** after inspection. The server limits automatic retries.
 
-After inspecting all checkout writers for empty prompts, queued input and background
-work, choose **Recheck and relay**. The server requires the current completion
-observation, verifies unchanged workers, rereads the publication and checkout, and
-applies the frozen continuation policy once. Claude requires a correlated clear
-Stop; Codex notify with unknown background state uses a fresh process comparison.
-Concurrent clicks and stale confirmations cannot dispatch another turn. Opening or
-refreshing the page performs no recovery action.
+### Recovering a handoff
 
-This recovery applies only to the completion/background gate. Explicit pause,
-restart, uncertain delivery, unrelated prompts and manual-input holds require
-their existing reconciliation or takeover. Old runs without retained completion
-evidence cannot be recovered by guessing from a result file or terminal text.
+At startup the server checks each owned checkout independently, including
+assignments outside recent history. A never-claimed assignment can proceed.
+A delivered turn waits for its own result. A claimed command with no conclusive
+receipt stays held for inspection. A saved manual decision, Pause, objection,
+turn limit or missing Plan approval, branch consent or relay choice stays in force.
+A relaunched agent cannot inherit an earlier instance's assignment.
+
+When typing may have changed the task, Console and Attention show the checkout,
+last result, keyboards and proposed recipient. Inspect the panes, including
+unfinished text and queued prompts. **Continue with…** stops the listed live
+keyboards and rechecks the displayed revisions. New input invalidates the
+decision. **Keep paused** dismisses the dialog. Open **Review handoff…** to
+return. **Take control** ends the run. Missing or conflicting evidence requires
+inspection even if a file looks complete. Opening a page never dispatches.
 
 ### Workspace, inventory, and bound group are separate
 
@@ -420,7 +428,21 @@ Use data-directory documents and captured versions for Plan, the handoff journal
 
 The contextual composer changes to **Add detail to this task** while a modern assignment owns the checkout. Only its current acknowledged worker can receive updates. Drafting remains available while sending is blocked. The displayed follow-up policy remains the one already assigned. **Terminal controls** provides a literal answer, Enter, and separately confirmed Escape; numeric answers have no inferred meaning. Inspect the capture and intended dialog before each send. Provider input behavior varies: delivery may steer, queue, dismiss or interrupt, and is never proof of task completion.
 
-Each delivered input holds the whole run, including peer dispatch and final ownership release. After the original result validates, **Review input and continue** requires a new check that all checkout writers are settled, every prompt is empty and no input is queued. It applies the saved continuation or completion once. Missing or unrelated native evidence, invalid results, uncertain transport and restart require deliberate reconciliation; input is never replayed.
+If you typed a follow-up in Terminal, switch back to Display and select the
+same agent in Control. While that follow-up is running in the same conversation,
+inspect the terminal, check the input confirmation and choose **Send update**.
+The update goes to the live prompt. A paused controller stays paused and keeps
+its original assignment. **Take control** ends that assignment. If the prompt
+changes before delivery, inspect the new prompt and confirm again.
+
+A literal answer bound to an acknowledged turn holds the handoff until that same
+turn finishes with a valid result and clear activity. The saved policy then applies
+automatically. A detail, key or free-form input can require the confirmation above.
+If the last draft lacked an input checkpoint, the server can still verify all
+draft receipts, captured hashes and the original baseline before synthesis.
+An uncertain write is never replayed. Stage keeps its manual-input restriction.
+An unused keyboard with all writers stopped and every frame refused before
+writing or no frames admitted can clear automatically.
 
 **Restore checkpoint** is separate. It is available only for a previously validated waiting boundary subsequently paused by exactly observed external native work. Original results, checkout/Plan content, identities and policy must be unchanged and that external work settled. Restoring sends nothing; Next turn or the Plan decision remains explicit. It cannot salvage an unfinished assignment, missing publication or old pause with no checkpoint. See [ADR-0019](adr/ADR-0019-terminal-input-and-checkpoints.md).
 
@@ -432,8 +454,11 @@ In Projects, **Ask an agent to suggest batches** sends a standalone read-only ad
 Expand it for run decisions, agent activity and command history.
 **Review plan** and **Inspect checkpoint** take you directly to the run.
 Check **Status (N)** for group membership, activity evidence and ownership.
-When a pane shows **activity unknown · Mark ready**, inspect its terminal
-before confirming readiness.
+**Connected** means the current CLI has yet to report activity. After a restart,
+**last seen idle** and similar labels describe an earlier report from that exact
+process. Select the label to see when it was recorded. A fresh report can update
+the badge even if another AltCLI server received it through the same database.
+Shared reports and historical badges cannot authorize a handoff or Git operation.
 
 **Run settings** shows the next run’s policy and branch choices. Opening
 **Status (N)**, **Run settings** or **Control access** closes the other two
@@ -463,8 +488,9 @@ Request IDs and input records have separate disclosures. **Other notes** shows r
 guidance immediately. **Take control…** asks once for confirmation and ends this
 checkout's controller run, clears an uncertain-request warning, releases an older delivery hold
 and records your decision on earlier manual input, stopping at the first refusal.
-The Control bar and global Attention entry lead to recovery. For unknown activity,
-use **Mark ready** on the agent’s badge after inspecting its terminal. You can use
+The Control bar and global Attention entry lead to recovery. **Mark ready** is
+optional for ordinary Send. Use it in the agent’s details or on an **activity
+unknown** badge only after inspecting the terminal. You can use
 recovery actions without taking the run’s next step first. The readiness check beside
 each action lists the consequences of any hold and clears those holds when the action
 runs. Terminal observation opens automatically. A terminal's **Terminal /
@@ -472,12 +498,17 @@ Display** toggle enables or ends input on that connection, and toggling again re
 several terminals and browsers can write independently. Each verified worktree has its own manual-input barrier; an unknown target or an older period holds every worktree. Input stays on the original pane; use a desktop client for tmux bindings and navigation.
 Focus grants nothing.
 The heading reports this worktree’s input connections and lists all held scopes. Each terminal's Display toggle stops its own writer
-while retaining the manual barrier; Control access has no separate keyboard list. An acknowledged action
+and leaves the server to account for admitted input. An acknowledged action
 stops the listed writers, local and remote, in the periods covering that action’s worktree (both checkouts for squash), and records the manual input as accepted by human inspection
-before it starts. Disconnect, Lock and restart mark the period for recovery; new writers may still
-join it, and automation waits until it is reconciled. Each original workflow checkpoint review
-remains explicit; faulted/originally paused runs need existing takeover. Input does not interrupt
-an already computing worker.
+before it starts. Disconnect, Lock and restart invalidate the affected grants.
+New writers may still join an unresolved period. After typing stops on an
+unowned checkout, Access leaves past input for review with your next action.
+This includes records from before per-write receipts. The action still requires
+your acknowledgement. A pending or uncertain write, an affected run or a
+server-wide hold stays visible in Access. An unused period can clear once
+all writers have stopped and drained. See [Recovering a handoff](#recovering-a-handoff)
+for the confirmation that preserves the run. Input does not interrupt an already
+computing worker.
 
 Control Send does not require opening a native writer. After an instruction is entered,
 a disabled Send shows its current blocker beside the button. When readiness is the remaining

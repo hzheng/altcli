@@ -74,7 +74,9 @@ setInterval(()=>{if(fs.existsSync(process.argv[3]))process.stdout.write(('output
     const c={socket,seq:0,target:n%2};connections.push(c);return c;
   };
   const grant=async(c:typeof connections[number])=>{const start=performance.now();await broker!.keyboard(c.socket.id,{requestId:randomUUID(),expectedBootId:authority.bootId,expectedGeneration:c.socket.generation,action:'acquire'});c.seq=0;await c.socket.tail;return performance.now()-start;};
-  const stop=async(cs:typeof connections)=>{const m=authority.pending()[0]!;await broker!.stop({requestId:randomUUID(),expectedBootId:authority.bootId,manualSessionId:m.id,expectedRevision:m.revision,writers:cs.map(c=>{const w=m.writers.find(w=>w.connectionId===c.socket.id)!;return {connectionId:w.connectionId,generation:w.generation,revision:w.revision};})});await Promise.all(cs.map(c=>c.socket.tail));};
+  const stop=async(cs:typeof connections)=>{const m=authority.pending()[0]!;await broker!.stop({requestId:randomUUID(),expectedBootId:authority.bootId,manualSessionId:m.id,expectedRevision:m.revision,writers:cs.map(c=>{const active=m.writers.filter(w=>w.live&&w.connectionId===c.socket.id);
+      assert.equal(active.length,1);const w=active[0]!;assert.equal(w.generation,c.socket.generation);
+      return {connectionId:w.connectionId,generation:w.generation,revision:w.revision};})});await Promise.all(cs.map(c=>c.socket.tail));};
   const input=async(c:typeof connections[number],data:string)=>{await broker!.input(c.socket.id,{generation:c.socket.generation,seq:++c.seq,encoding:'utf8',data});expectedBytes[c.target]!+=Buffer.byteLength(data);};
   const clients=async()=>{try{return (await run(['list-clients','-F','#{client_pid}'])).trim().split('\n').filter(Boolean).length;}catch{return 0;}};
   // Captured-only observation preserves the auto-sized worker and still promotes to native input.

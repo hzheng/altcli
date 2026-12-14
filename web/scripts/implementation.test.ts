@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { Store, STORE_SCHEMA } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
+import { AgentActivityTracker } from '../src/server/agent-activity.ts';
 import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
 import { loadConfig } from '../src/server/config.ts';
 import { resolveWorktree } from '../src/server/worktree.ts';
@@ -19,6 +20,7 @@ import { parseActivityReset, parseHook, parseRunAction } from '../src/core/workf
 import { assertIdentity } from '../src/core/policy.ts';
 import type { SessionRegistration } from '../src/contracts/api.ts';
 import { codexCompletion, codexStartState } from '../../hooks/protocol.mjs';
+import { acquireKeyboard } from './lib/keyboard.ts';
 import { png, upload } from './lib/images.ts';
 import { recordManagedPanes } from './lib/managed-launch.ts';
 import type { Group, HandoffEntry, ImplementationStart } from '../src/contracts/implementation.ts';
@@ -170,7 +172,87 @@ async function blockedClaude(clear = false) {
   if (clear) await plane.recordEvent(event(input.requestId, { ...claudeNative, completionSequence: 2 }));
   return { input, sha, active };
 }
-test('ordered Claude background completion stays paused until an explicit, current recheck relays once', async () => {
+async function restartController() {
+  await plane.terminals.shutdown();
+  store.close(); store = new Store(join(directory, 'metadata'));
+  plane = new ControlPlane(new Controller(config(), store, adapter));
+  await plane.recovered;
+}
+const codexNative = { ...claudeNative, cliPid: '100' };
+for (const point of ['planned','claimed','delivered','buffered'] as const) {
+  test(`recovery after shutdown with a ${point} work command never repeats a possible delivery`, async () => {
+    checkpointPanes();
+    const input = request(), id = input.requestId;
+    if (point === 'planned' || point === 'claimed') {
+      const claim = plane.workflow.claim.bind(plane.workflow);
+      plane.workflow.claim = () => null;
+      await assert.rejects(plane.submitImplementation(input), /pending or paused/);
+      if (point === 'claimed') assert.equal(claim(id)?.status, 'dispatching');
+    } else {
+      plane.workflow.delivered = () => {}; // The transport receipt committed first.
+      await plane.submitImplementation(input);
+      assert.equal(plane.workflow.execution(id)!.status, 'dispatching');
+      if (point === 'buffered') {
+        publish(id, true);
+        assert.match(plane.workflow.receive(event(id, codexNative)).reason, /Buffered/);
+      }
+    }
+    await restartController(); await restartController();
+    assert.equal(plane.workflow.owner(run(id).lockKey), id);
+    if (point === 'claimed') {
+      assert.equal(plane.workflow.execution(id)!.status, 'uncertain');
+      assert.match(run(id).reason, /may have occurred/);
+      assert.equal(sent.length, 0);
+      return;
+    }
+    if (point !== 'buffered') {
+      assert.equal(sent.length, 1, run(id).recovery?.detail);
+      assert.equal(plane.workflow.execution(id)!.status, 'delivered');
+      publish(id, true);
+      await complete(id, codexNative);
+    }
+    assert.equal(sent.length, 2, run(id).recovery?.detail);
+    const review = run(id).currentCommandId;
+    assert.equal(plane.workflow.execution(review)!.agentId, 'claude');
+    assert.equal(journal().length, 1);
+    await restartController();
+    publish(review); await complete(review, claudeNative);
+    assert.equal(run(id).status, 'completed', run(id).recovery?.detail);
+    assert.equal(journal().length, 2);
+    assert.equal(sent.length, 2);
+    assert.equal(plane.workflow.owner(run(id).lockKey), null);
+  });
+}
+for (const change of ['none', 'journal', 'HEAD'] as const) {
+  test(`recovery revalidates the saved peer review against Git and the journal after restart (change=${change})`, async () => {
+    checkpointPanes();
+    const input = request(), id = input.requestId;
+    await plane.submitImplementation(input);
+    const proposed = publish(id, true);
+    plane.workflow.claim = () => null; // Stop after publication and the atomic grant.
+    await complete(id, codexNative);
+    const saved = run(id), review = plane.workflow.execution(saved.currentCommandId)!;
+    assert.equal(review.status, 'planned'); assert.equal(review.implementation!.identity.reviewHead, proposed);
+    if (change === 'journal') store.db.prepare('DELETE FROM handoff_journal WHERE command_id=?').run(id);
+    if (change === 'HEAD') {
+      appendFileSync(join(root, 'app.txt'), 'later change\n');
+      git('commit', '-am', 'unexpected commit after publication');
+    }
+    await restartController(); await restartController();
+    assert.equal(run(id).currentCommandId, review.commandId);
+    assert.equal(run(id).automaticTurns, saved.automaticTurns);
+    assert.equal(plane.workflow.owner(saved.lockKey), id);
+    if (change === 'none') {
+      assert.equal(sent.length, 2, run(id).recovery?.detail);
+      assert.equal(plane.workflow.execution(review.commandId)!.status, 'delivered');
+    } else {
+      assert.equal(sent.length, 1);
+      assert.equal(run(id).recovery?.state, 'inspect');
+      assert.equal(plane.workflow.execution(review.commandId)!.status, 'planned');
+    }
+  });
+}
+test('ordered Claude completion waits for every checkout writer, then relays once on fresh clear evidence', async () => {
   const { input, sha, active } = await blockedClaude(); const id = input.requestId;
   assert.equal(run(id).blockedHandoff!.publishedSha, sha); assert.equal(journal().length, 0);
   assert.deepEqual(run(id).blockedHandoff!.backgroundSummary, active.backgroundSummary);
@@ -186,6 +268,8 @@ test('ordered Claude background completion stays paused until an explicit, curre
   assert.equal(run(id).status, 'paused'); assert.equal(sent.length, 1);
   await assert.rejects(async () => plane.action(stale), /current completion evidence/);
   const action = recheck(id);
+  await assert.rejects(async () => plane.action(action), /Every checkout pane/);
+  checkpointPanes();
   const results = await Promise.allSettled([plane.action(action), plane.action(action)]);
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal(sent.length, 2); assert.equal(journal().length, 1); assert.equal(run(id).implementation!.candidateSha, sha);
@@ -229,13 +313,22 @@ test('conflicting payload at one completion sequence requires reconciliation eve
   assert.equal(run(id).status, 'paused'); assert.equal(sent.length, 1);
 });
 test('Codex recheck obtains fresh process evidence without replaying its completion or command', async () => {
-  const input = request(); await plane.submitImplementation(input); publish(input.requestId, true);
+  checkpointPanes(); const input = request(); await plane.submitImplementation(input); publish(input.requestId, true);
   adapter.trees.set('codex', [{ pid: '900', command: 'node' }]);
   await complete(input.requestId, { cliPid: '100', startedAt: claudeNative.startedAt, backgroundState: 'unknown' });
   const action = recheck(input.requestId);
   await assert.rejects(async () => plane.action(action), /correlated clear completion/);
   adapter.trees.set('codex', []);
   await plane.action(action); assert.equal(sent.length, 2); assert.equal(journal().length, 1);
+});
+test('recovery decisions require one valid operation and the exact displayed command and revision', () => {
+  const keys = { runId: randomUUID(), expectedCommandId: randomUUID(), expectedRevision: randomUUID(), confirmReady: true };
+  for (const action of ['resume','inspect']) {
+    assert.deepEqual(parseRunAction({ ...keys, action }), { ...keys, action });
+    assert.throws(() => parseRunAction({ ...keys, action, expectedRevision: undefined }));
+    assert.throws(() => parseRunAction({ ...keys, action, expectedCommandId: undefined }));
+    assert.throws(() => parseRunAction({ ...keys, action: [action] }));
+  }
 });
 test('completion diagnostics and explicit recheck require the bounded contract', () => {
   assert.throws(() => parseRunAction({ runId: randomUUID(), action: 'recheck', confirmReady: true, expectedCommandId: randomUUID() }));
@@ -702,7 +795,7 @@ test('a running Stage relay no longer blocks keyboard claims: it takes a faulted
   git('switch', 'main'); const input = stageStart({ autoContinue: true }); await plane.submit(input);
   const keyboard = await takeNativeKeyboard();
   assert.equal(keyboard.result.writer, true);
-  assert.deepEqual(run(input.requestId).interaction, { revision: 1, active: true, fault: true, origin: 'keyboard' });
+  assert.deepEqual(run(input.requestId).interaction, { revision: 1, active: true, fault: true, origin: 'keyboard', keyboardIds: [keyboard.result.manualSession!.id] });
   await complete(input.requestId, { outcome: 'accept_and_improve' });
   assert.equal(plane.workflow.execution(input.requestId)!.status, 'finished');
   assert.equal(run(input.requestId).status, 'paused'); assert.match(run(input.requestId).reason, /keyboard input held this Stage relay; nothing more was scheduled/);
@@ -776,15 +869,21 @@ test('human escalation pauses fixed-role automation without treating a scope dec
   assert.equal(run(input.requestId).implementation!.next, null);
 });
 test('policy changes are boundary-only, versioned, and never reset the budget or self-review the candidate', async () => {
+  checkpointPanes();
   const input = request({ autoContinue: false }); await plane.submitImplementation(input);
   const change = { runId: input.requestId, expectedCommandId: input.requestId, expectedRevision: 1, policy: 'worker_reviewer' as const, workerId: 'codex', autoContinue: true };
   assert.throws(() => plane.changePolicy(change), /settled manual handoff/);
-  publish(input.requestId, true); await complete(input.requestId);
-  const review = run(input.requestId).currentCommandId; publish(review, true); await complete(review);
+  publish(input.requestId, true); await complete(input.requestId, codexNative);
+  const review = run(input.requestId).currentCommandId; publish(review, true); await complete(review, claudeNative);
+  const cp = plane.interactions.checkpoint(input.requestId)!;
   assert.throws(() => plane.changePolicy({ ...change, expectedCommandId: review }), /cannot become its independent reviewer/);
   plane.changePolicy({ ...change, expectedCommandId: review, workerId: 'claude' });
   assert.equal(run(input.requestId).implementation!.revision, 2); assert.equal(run(input.requestId).automaticTurns, 1); assert.equal(sent.length, 2);
   assert.throws(() => plane.changePolicy({ ...change, expectedCommandId: review, workerId: 'claude' }), /current settled/);
+  await restartController();
+  assert.equal(run(input.requestId).recovery, undefined);
+  assert.equal(sent.length, 2);
+  assert.equal(plane.interactions.checkpoint(input.requestId)!.fingerprint, cp.fingerprint);
   await plane.action({ runId: input.requestId, action: 'continue', expectedCommandId: review, confirmReady: true });
   const next = plane.workflow.execution(run(input.requestId).currentCommandId)!;
   assert.equal(next.implementation!.identity.action, 'review'); assert.equal(next.implementation!.identity.policyRevision, 2); assert.equal(next.agentId, 'codex');
@@ -822,11 +921,16 @@ test('a branch setup conflict is persisted as uncertain and a repeated request n
   assert.equal(git('branch', '--show-current'), 'task/fixture'); assert.equal(sent.length, 0);
 });
 test('restart of a manual wait preserves candidates, findings, policy and ownership without replay', async () => {
-  const input = request({ pauseOnObjection: true }); await plane.submitImplementation(input); publish(input.requestId, true); await complete(input.requestId);
-  const review = run(input.requestId).currentCommandId; publish(review, false, { decision: 'object', reason: 'Repair this candidate.' }); await complete(review);
+  checkpointPanes();
+  const input = request({ pauseOnObjection: true }); await plane.submitImplementation(input); publish(input.requestId, true); await complete(input.requestId, codexNative);
+  const review = run(input.requestId).currentCommandId; publish(review, false, { decision: 'object', reason: 'Repair this candidate.' }); await complete(review, claudeNative);
   assert.equal(run(input.requestId).status, 'waiting'); const snapshot = run(input.requestId).implementation;
   store.close(); store = new Store(join(directory, 'metadata')); plane = new ControlPlane(new Controller(config(), store, adapter));
-  assert.equal(run(input.requestId).status, 'paused'); assert.deepEqual(run(input.requestId).implementation, snapshot); assert.equal(sent.length, 2);
+  await plane.recovered;
+  assert.equal(run(input.requestId).status, 'waiting'); assert.deepEqual(run(input.requestId).implementation, snapshot); assert.equal(sent.length, 2);
+  assert.equal(run(input.requestId).pauseOnObjection, true);
+  assert.equal(run(input.requestId).recovery, undefined);
+  assert.equal(plane.workflow.owner(run(input.requestId).lockKey), input.requestId);
 });
 test('late acknowledged starts do not pause the newer correlated implementation turn', async () => {
   const input = request(); await plane.submitImplementation(input);
@@ -1009,7 +1113,9 @@ test('status recovery refuses changed registrations, replaced CLIs, and owned ru
   const command = request(); await plane.submitImplementation(command);
   plane = new ControlPlane(new Controller(config(), store, adapter));
   await assert.rejects(plane.resetActivity(input), /run owns this worktree/);
-  assert.equal(run(command.requestId).status, 'paused'); assert.equal(sent.length, 1);
+  await plane.recovered;
+  assert.equal(run(command.requestId).status, 'running'); assert.equal(sent.length, 1);
+  assert.equal(plane.workflow.execution(command.requestId)?.status, 'delivered');
 });
 test('a native start arriving during status validation wins over the human reset', async () => {
   const session = store.sessions().find((s) => s.id === 'claude') as ManagedSession;
@@ -1060,6 +1166,24 @@ test('native activity survives pause and takeover; late completion updates activ
   await plane.recordEvent({ ...native, event: 'turn_complete', settled: true, backgroundState: 'clear' });
   assert.equal((await plane.state()).activities!.find((a) => a.agentId === 'codex')!.state, 'working');
   assert.equal(sent.length, 1); assert.equal(plane.workflow.runs().length, 1);
+});
+test('same-turn Codex steering advances the hook journal without disabling Control or accepting a changed prompt', async () => {
+  const { id } = await plane.submitStandalone(instruction());
+  const spool = { key: 'a'.repeat(64), seq: 10 };
+  const start = event(id, { ...codexNative, event: 'turn_started', spool });
+  const receipt = await plane.recordEvent(start);
+  const repeated = { ...start, spool: { ...spool, seq: 11 }, reporterPid: '312' };
+  assert.deepEqual(await plane.recordEvent(repeated), receipt);
+  assert.deepEqual(plane.workflow.receive(repeated), receipt);
+  assert.equal(run(id).status, 'running');
+  const agent = run(id).participants.find(p => p.id === 'codex')!;
+  const update = await plane.submitInteraction({ requestId: randomUUID(), runId: id, commandId: id, agentId: agent.id,
+    registrationId: agent.registrationId, sessionId: start.sessionId!, sourceTurnId: start.sourceTurnId!,
+    expectedRevision: 0, purpose: 'detail', confirmPresent: true, text: 'Include the edge case.' });
+  assert.equal(update.status, 'delivered');
+  assert.equal((await plane.recordEvent({ ...repeated, prompt: 'different' })).accepted, false);
+  assert.equal(run(id).status, 'paused');
+  assert.equal(sent.length, 2);
 });
 test('a steered Codex completion finishes standalone Send exactly once using the original prompt echo', async () => {
   const input = instruction(); await plane.submitStandalone(input);
@@ -1235,8 +1359,10 @@ test('restart preserves the captured unfinished input without redelivery', async
   appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = request(); await plane.submitImplementation(input);
   const fingerprint = run(input.requestId).implementation!.initialWorktreeFingerprint;
   plane = new ControlPlane(new Controller(config(), store, adapter));
+  await plane.recovered;
   assert.equal(run(input.requestId).implementation!.initialWorktreeFingerprint, fingerprint);
-  assert.equal(run(input.requestId).status, 'paused');
+  assert.equal(run(input.requestId).status, 'running');
+  assert.equal(plane.workflow.execution(input.requestId)?.status, 'delivered');
   assert.equal(plane.workflow.owner(`${root}/.git/index`), input.requestId);
   await plane.submitImplementation(input); assert.equal(sent.length, 1);
 });
@@ -1599,7 +1725,7 @@ test('literal update reserves a whole-run hold; validated completion relays once
   assert.equal(first.status, 'delivered'); assert.equal(sent.at(-1), input.text);
   assert.equal((await plane.submitInteraction(input)).status, 'delivered'); assert.equal(sent.length, 2);
   await assert.rejects(plane.submitInteraction({ ...input, text: 'different' }), /different input/);
-  publish(input.runId, true); await complete(input.runId);
+  publish(input.runId, true); await complete(input.runId, codexNative);
   assert.equal(run(input.runId).status, 'paused'); assert.equal(sent.length, 2);
   assert.equal(plane.workflow.owner(`${root}/.git/index`), input.runId);
   const decision = checkpointDecision(input.runId); await plane.reconcileCheckpoint(decision);
@@ -1608,10 +1734,23 @@ test('literal update reserves a whole-run hold; validated completion relays once
 });
 test('input holds final ownership release as well as peer dispatch', async () => {
   const input = await interactionStart({ handoff: false }); await plane.submitInteraction(input);
-  publish(input.runId); await complete(input.runId);
+  publish(input.runId); await complete(input.runId, codexNative);
   assert.equal(run(input.runId).status, 'paused'); assert.equal(run(input.runId).interaction?.disposition, 'complete');
   await plane.reconcileCheckpoint(checkpointDecision(input.runId));
   assert.equal(run(input.runId).status, 'completed'); assert.equal(plane.workflow.owner(`${root}/.git/index`), null); assert.equal(sent.length, 2);
+});
+test('a Claude plain Send keeps a process baseline, so its reviewed update can finish the run', async () => {
+  checkpointPanes(); const input = { ...instruction(), agentId: 'claude' }; await plane.submitStandalone(input);
+  await plane.recordEvent(event(input.requestId, { ...claudeNative, event: 'turn_started' }));
+  const p = run(input.requestId).participants.find((s) => s.id === 'claude')!;
+  const update = { requestId: randomUUID(), runId: input.requestId, commandId: input.requestId, agentId: p.id, registrationId: p.registrationId,
+    sessionId: 'session-claude', sourceTurnId: `turn-${input.requestId}`, expectedRevision: 0, confirmPresent: true as const, purpose: 'detail' as const, text: 'One more detail.' };
+  assert.equal((await plane.submitInteraction(update)).status, 'delivered');
+  assert.ok(plane.workflow.execution(input.requestId)!.baselineProcesses);
+  await plane.recordEvent(event(input.requestId, claudeNative));
+  assert.equal(run(input.requestId).interaction?.disposition, 'complete');
+  await plane.reconcileCheckpoint(checkpointDecision(input.requestId));
+  assert.equal(run(input.requestId).status, 'completed'); assert.equal(plane.workflow.owner(`${root}/.git/index`), null); assert.equal(sent.length, 2);
 });
 test('nonholder and stale revision cannot type; sequential updates keep the original native binding', async () => {
   const input = await interactionStart(); const peer = run(input.runId).participants[1]!;
@@ -1638,7 +1777,7 @@ test('completion wins the preflight race: rejected input restores the saved disp
   const started = new Promise<void>((r) => { entered = r; }); const gate = new Promise<void>((r) => { release = r; });
   adapter.preflight = async () => { entered(); await gate; };
   const pending = plane.submitInteraction(input); await started;
-  publish(input.runId); await complete(input.runId); assert.equal(run(input.runId).status, 'paused'); release();
+  publish(input.runId); await complete(input.runId, { cliPid: '100', startedAt: claudeNative.startedAt }); assert.equal(run(input.runId).status, 'paused'); release();
   assert.equal((await pending).status, 'rejected'); assert.equal(run(input.runId).status, 'completed'); assert.equal(sent.length, 1);
 });
 for (const handoff of [false, true]) test(`external start during input preflight retains ownership and prevents continuation (handoff=${handoff})`, async () => {
@@ -1694,11 +1833,13 @@ test('external completion without start cannot restore a paused checkpoint', asy
   assert.equal(plane.interactions.checkpoint(input.requestId)!.fault, true);
   await assert.rejects(plane.reconcileCheckpoint(checkpointDecision(input.requestId, 'restore')), /checkpoint is incomplete/); assert.equal(sent.length, 2);
 });
-test('restart preserves unresolved input and invalidates checkpoint recovery', async () => {
+test('restart preserves unresolved input and the original checkpoint but invalidates prior confirmations', async () => {
   const input = await interactionStart(); await plane.submitInteraction(input); publish(input.runId, true); await complete(input.runId);
   const decision = checkpointDecision(input.runId);
   plane = new ControlPlane(new Controller(config(), store, adapter));
-  assert.equal(plane.interactions.records().length, 1); assert.equal(plane.interactions.checkpoint(input.runId)!.fault, true);
+  await plane.recovered;
+  assert.equal(plane.interactions.records().length, 1); assert.equal(plane.interactions.checkpoint(input.runId)!.fault, false);
+  assert.ok(plane.interactions.checkpoint(input.runId)!.revision > decision.expectedRevision);
   await assert.rejects(plane.reconcileCheckpoint(decision), /checkpoint is incomplete/); assert.equal(sent.length, 2);
 });
 
@@ -1852,28 +1993,180 @@ test('a released run leaves no checkpoint to scan or restore', async () => {
 });
 
 /** Simulated wire socket; the actual custom-host WebSocket path has a separate real-host probe. */
-async function takeNativeKeyboard() {
-  plane.config.terminalEnabled = true;
-  const session = (await plane.state()).sessions.find(s => s.id === 'codex')!;
-  const { EventEmitter } = await import('node:events');
-  class Socket extends EventEmitter {
-    readyState = 1; bufferedAmount = 0; generation = '';
-    send(text: string) { const f = JSON.parse(text); if (f.type === 'reset') this.generation = f.generation; }
-    close() { if (this.readyState !== 1) return; this.readyState = 3; this.emit('close'); }
-    terminate() { this.close(); }
-  }
-  const opened = await plane.terminals.open({protocol:2, target: { agentId: session.id, registrationId: session.registrationId }, cols: 80, rows: 24, clientInstanceId: randomUUID() });
-  const socket = new Socket(); plane.terminals.connect(socket as unknown as import('ws').WebSocket);
-  socket.emit('message', Buffer.from(JSON.stringify({ ticket: opened.ticket })), false);
-  for (let n = 0; n < 50 && !socket.generation; n++) await new Promise(r => setTimeout(r, 5));
-  const result = await plane.terminals.keyboard(opened.connectionId, { requestId: randomUUID(), action: 'acquire', expectedBootId:plane.authority.bootId,expectedGeneration: socket.generation, confirmReady: true });
-  return { opened, result };
+const takeNativeKeyboard = () => acquireKeyboard(plane, 'codex');
+async function pausedTerminalFollowUp() {
+  checkpointPanes();
+  const { id } = await plane.submitStandalone(instruction());
+  await plane.recordEvent(event(id, { ...codexNative, event: 'turn_started' }));
+  const { opened, result } = await takeNativeKeyboard();
+  await plane.terminals.input(opened.connectionId, { generation: result.generation, seq: 1, encoding: 'utf8', data: 'More context\r' });
+  await complete(id, codexNative);
+  const followUp = externalEvent(id);
+  await plane.recordEvent(followUp);
+  const released = await plane.terminals.keyboard(opened.connectionId, { requestId: randomUUID(), action: 'release',
+    expectedBootId: plane.authority.bootId, expectedGeneration: result.generation });
+  const period = released.manualSession!;
+  const turn = (await plane.state()).executions.find(t => t.commandId === id)!;
+  assert.equal(turn.status, 'finished');
+  assert.deepEqual(turn.terminalTurn, { sourceTurnId: followUp.sourceTurnId, startedAt: followUp.startedAt });
+  const input = { requestId: randomUUID(), runId: id, commandId: id, agentId: turn.agentId,
+    registrationId: run(id).participants.find(p => p.id === turn.agentId)!.registrationId, sessionId: turn.sessionId!,
+    sourceTurnId: turn.sourceTurnId!, terminalTurn: turn.terminalTurn, expectedRevision: run(id).interaction!.revision,
+    purpose: 'detail' as const, confirmPresent: true as const, text: 'Also handle empty input.' };
+  await assert.rejects(plane.submitInteraction(input), /Manual terminal input/);
+  await plane.reconcileManual({ requestId: randomUUID(), manualSessionId: period.id, expectedRevision: period.revision,
+    confirmInspected: true, note: 'Inspected the terminal follow-up.' });
+  return { id, input, followUp };
 }
+test('Control can update a live terminal follow-up after Display without taking over or rebinding the assignment', async () => {
+  const { id, input, followUp } = await pausedTerminalFollowUp();
+  const original = plane.workflow.execution(id), held = run(id);
+  await assert.rejects(plane.submitInteraction({ ...input, purpose: 'answer' }), /Only an update/);
+  await assert.rejects(plane.submitInteraction({ ...input, terminalTurn: undefined }), /assignment or input revision/);
+  const first = await plane.submitInteraction(input);
+  assert.equal(first.status, 'delivered');
+  assert.deepEqual(await plane.submitInteraction(input), first);
+  await assert.rejects(plane.submitInteraction({ ...input, requestId: randomUUID() }), /assignment or input revision/);
+  assert.equal((await plane.submitInteraction({ ...input, requestId: randomUUID(), expectedRevision: input.expectedRevision + 1, text: 'One more detail.' })).status, 'delivered');
+  assert.deepEqual(sent.slice(1), [input.text, 'One more detail.']);
+  await plane.recordEvent({ ...followUp, event: 'turn_complete' });
+  assert.equal((await plane.state()).executions.find(t => t.commandId === id)?.terminalTurn, undefined);
+  assert.deepEqual(plane.workflow.execution(id), original);
+  assert.equal(run(id).interaction?.fault, held.interaction?.fault);
+  assert.equal(run(id).status, 'paused');
+  assert.equal(plane.workflow.owner(held.lockKey), id);
+  assert.equal(plane.workflow.turns(id).length, 1);
+  await plane.terminals.shutdown();
+});
+test('a terminal follow-up that changes during input checks receives no bytes and cannot reuse the old confirmation', async () => {
+  const { id, input, followUp } = await pausedTerminalFollowUp();
+  adapter.preflight = async () => {
+    await plane.recordEvent({ ...followUp, sourceTurnId: 'different', startedAt: new Date(Date.parse(followUp.startedAt!) + 1).toISOString() });
+  };
+  assert.equal((await plane.submitInteraction(input)).status, 'rejected');
+  await assert.rejects(plane.submitInteraction({ ...input, requestId: randomUUID(), expectedRevision: run(id).interaction!.revision }), /follow-up changed/);
+  assert.equal(sent.length, 1);
+  assert.equal(run(id).status, 'paused');
+  await plane.terminals.shutdown();
+});
+test('a follow-up reported on another listener needs a current native receipt and matching journal entry', () => {
+  const tracker = new AgentActivityTracker(adapter, undefined, store.db);
+  const member = store.sessions().find(s => s.id === 'codex') as ManagedSession;
+  const i = member.identity, key = 'b'.repeat(64);
+  const stream = 'live:' + JSON.stringify([member.agentType, i.socketPath, i.serverPid, i.serverStarted, i.paneId, i.panePid, member.cliPid]);
+  const live = { sourceTurnId: 'extra', startedAt: new Date().toISOString(), sessionId: 'same-session',
+    updatedAt: new Date().toISOString(), provenance: 'native', state: 'working', finished: false, spool: { key, seq: 2 } };
+  const write = store.db.prepare('INSERT OR REPLACE INTO agent_activity(stream,value) VALUES(?,?)');
+  write.run(stream, JSON.stringify(live));
+  const current = () => tracker.terminalTurn(member, live.sessionId);
+  assert.equal(current(), undefined);
+  store.db.prepare('INSERT INTO hook_spool_cursors(stream,seq) VALUES(?,?)').run(key, 2);
+  write.run(key, JSON.stringify({ origin: { pid: member.cliPid }, state: 'working', session: live.sessionId, turn: live.sourceTurnId, startedAt: live.startedAt }));
+  assert.equal(current()?.sourceTurnId, 'extra');
+  write.run(stream, JSON.stringify({ ...live, updatedAt: '2020-01-01T00:00:00.000Z' }));
+  assert.equal(current(), undefined);
+  write.run(stream, JSON.stringify(live));
+  store.db.prepare("UPDATE hook_spool_cursors SET gap='missed event' WHERE stream=?").run(key);
+  assert.equal(current(), undefined);
+});
+test('an explicit Pause revokes the terminal follow-up even when the same agent is still working', async () => {
+  const { id, input } = await pausedTerminalFollowUp();
+  await plane.action({ runId: id, action: 'pause' });
+  assert.equal((await plane.state()).executions.find(t => t.commandId === id)?.terminalTurn, undefined);
+  await assert.rejects(plane.submitInteraction(input), /assignment or input revision/);
+  assert.equal(sent.length, 1);
+  await plane.terminals.shutdown();
+});
+test('recovery leaves a partial write under inspection even after the original keyboard disconnects', async () => {
+  checkpointPanes();
+  const input = request(), id = input.requestId;
+  await plane.submitImplementation(input);
+  const {opened, result} = await takeNativeKeyboard();
+  const period = result.manualSession!;
+  plane.authority.frame(period.id, opened.connectionId, result.generation, 1, 'admitted');
+  plane.authority.markInput(period.id, opened.connectionId, result.generation, 7, 1);
+  publish(id, true); await complete(id, codexNative);
+  await restartController();
+  const hold = run(id).recovery!;
+  assert.equal(hold.state, 'inspect'); assert.match(hold.detail, /keyboard write/);
+  await assert.rejects(async () => plane.action({ action: 'resume', runId: id, expectedCommandId: id, expectedRevision: hold.revision, confirmReady: true }));
+  assert.equal(plane.authority.get(period.id).reconciliationRequired, true);
+  assert.equal(sent.length, 1); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+});
+test('recovery clears a drained unused keyboard and advances one work turn without confirmation', async () => {
+  checkpointPanes();
+  const input = request(), id = input.requestId; await plane.submitImplementation(input);
+  const keyboard = await takeNativeKeyboard();
+  publish(id, true); await complete(id, codexNative);
+  assert.equal(run(id).recovery?.state, 'confirm');
+  await plane.terminals.keyboard(keyboard.opened.connectionId, { requestId: randomUUID(), action: 'release',
+    expectedBootId: plane.authority.bootId, expectedGeneration: keyboard.result.generation });
+  await waitFor(() => plane.workflow.execution(run(id).currentCommandId)?.agentId === 'claude' && sent.length === 2);
+  assert.equal(plane.authority.pending().length, 0);
+  assert.equal(run(id).automaticTurns, 1);
+  await plane.terminals.shutdown();
+});
+test('recovery stops exactly the confirmed writers and sends a fixed-role review once', async () => {
+  checkpointPanes(); const input = request({ policy: 'worker_reviewer', workerId: 'codex' });
+  const id = input.requestId;
+  await plane.submitImplementation(input);
+  const first = await takeNativeKeyboard(), second = await takeNativeKeyboard();
+  const type = (seq: number) => plane.terminals.input(first.opened.connectionId, { generation: first.result.generation, seq, encoding: 'utf8', data: 'part' });
+  await type(1); publish(id, true); await complete(id, { cliPid: '100', startedAt: claudeNative.startedAt });
+  const held = run(id);
+  assert.equal(held.recovery?.state, 'confirm', held.recovery?.detail); assert.equal(held.recovery!.writers.length, 2);
+  const confirm = { runId: id, action: 'resume' as const, expectedCommandId: id, expectedRevision: held.recovery!.revision, confirmReady: true as const };
+  await type(2);
+  await assert.rejects(async () => plane.action(confirm), /input changed|invalidated/);
+  assert.equal(plane.authority.pending()[0]!.writers.filter(w => w.live).length, 2); assert.equal(sent.length, 1);
+  await waitFor(() => run(id).recovery?.state === 'confirm' && run(id).recovery?.revision !== confirm.expectedRevision);
+  const latest = { ...confirm, expectedRevision: run(id).recovery!.revision };
+  const results = await Promise.allSettled([plane.action(latest), plane.action(latest)]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1, JSON.stringify(results));
+  assert.equal(sent.length, 2); assert.equal(plane.authority.pending().length, 0);
+  assert.equal(plane.workflow.execution(run(id).currentCommandId)!.implementation!.identity.action, 'review');
+  assert.equal(run(id).automaticTurns, 1); assert.equal(journal().length, 1);
+  await assert.rejects(plane.terminals.input(second.opened.connectionId, { generation: second.result.generation, seq: 1, encoding: 'utf8', data: 'late' }));
+  await plane.terminals.shutdown();
+});
+test('recovery follows a later ordered clear Stop without a browser or another delivery of the work', async () => {
+  checkpointPanes(); const { input, active } = await blockedClaude();
+  const id = input.requestId;
+  await plane.recordEvent(event(id, { ...claudeNative, completionSequence: 2 }));
+  await plane.recordEvent(active);
+  assert.equal(sent.length, 2, run(id).recovery?.detail);
+  assert.equal(journal().length, 1); assert.equal(run(id).automaticTurns, 1);
+});
+test('recovery requires inspection when an answer receipt overlaps the source completion', async () => {
+  const input = await interactionStart();
+  publish(input.runId, true);
+  adapter.send = async () => { await complete(input.runId, codexNative); };
+  const record = await plane.submitInteraction({ ...input, purpose: 'answer' });
+  assert.equal(record.overlappedCompletion, true);
+  assert.equal(run(input.runId).recovery?.state, 'confirm');
+  assert.equal(sent.length, 1);
+});
+test('recovery refuses a checkpoint that lacks native lifecycle evidence', async () => {
+  const input = await interactionStart(); await plane.submitInteraction(input);
+  publish(input.runId, true); await complete(input.runId);
+  assert.equal(run(input.runId).recovery?.state, 'inspect');
+  await assert.rejects(plane.reconcileCheckpoint(checkpointDecision(input.runId)), /completion evidence/);
+  assert.equal(sent.length, 2);
+});
+test('recovery consumes one delivered answer and the terminal report closes the same run', async () => {
+  const input = await interactionStart({ handoff: false });
+  await plane.submitInteraction({ ...input, purpose: 'answer' });
+  publish(input.runId);
+  await complete(input.runId, { cliPid: '100', startedAt: claudeNative.startedAt });
+  assert.equal(run(input.runId).status, 'completed', run(input.runId).recovery?.detail);
+  assert.equal(plane.workflow.owner(run(input.runId).lockKey), null);
+  assert.equal(sent.length, 2);
+});
 test('native keyboard holds a running implementation completion once; release does not dispatch its saved successor', async () => {
   checkpointPanes(); const input = request(); await plane.submitImplementation(input);
   const keyboard = await takeNativeKeyboard();
   assert.equal(run(input.requestId).interaction?.origin, 'keyboard');
-  publish(input.requestId, true); await complete(input.requestId); await complete(input.requestId);
+  publish(input.requestId, true); await complete(input.requestId, codexNative); await complete(input.requestId, codexNative);
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).interaction?.disposition, 'automatic'); assert.equal(sent.length, 1);
   const released = await plane.terminals.keyboard(keyboard.opened.connectionId, { requestId: randomUUID(), action: 'releaseSettled', expectedBootId:plane.authority.bootId,expectedGeneration: keyboard.result.generation, confirmReady: true });
   assert.equal(released.manualSession?.reconciliationRequired, false, released.reason); assert.equal(sent.length, 1);
@@ -1883,7 +2176,7 @@ test('native keyboard holds a running implementation completion once; release do
 test('Review input and continue: after a plain stop and the human input decision, the checkpoint review dispatches the queued successor once, keeping the run', async () => {
   checkpointPanes(); const input = request(); await plane.submitImplementation(input);
   await takeNativeKeyboard();
-  publish(input.requestId, true); await complete(input.requestId);
+  publish(input.requestId, true); await complete(input.requestId, codexNative);
   const held = run(input.requestId);
   assert.equal(held.status, 'paused'); assert.equal(held.interaction?.disposition, 'automatic'); assert.equal(sent.length, 1);
   assert.deepEqual([held.implementation!.next?.agentId, held.implementation!.latestPublication?.entry.commandId], ['claude', input.requestId]);
@@ -1911,7 +2204,7 @@ test('a Claude completion under a keyboard hold captures its checkpoint once the
   checkpointPanes(); const input = request({ agentId: 'claude' }); await plane.submitImplementation(input);
   const keyboard = await takeNativeKeyboard();
   adapter.trees.set('claude', [{ pid: '900', command: 'node' }]);
-  publish(input.requestId, true); await complete(input.requestId, { reporterPid: '900', completionSequence: 1 });
+  publish(input.requestId, true); await complete(input.requestId, { ...claudeNative, reporterPid: '900', completionSequence: 1 });
   assert.equal(run(input.requestId).status, 'paused'); assert.equal(run(input.requestId).interaction?.disposition, 'automatic');
   assert.equal(plane.interactions.checkpoint(input.requestId), undefined); // the reporting Stop hook is still running
   adapter.trees.set('claude', []);

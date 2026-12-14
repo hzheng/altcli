@@ -195,7 +195,7 @@ export function stepAttempt(db:Database.Database,id:string,step:string) {
 }
 
 /** Re-read the disk tail after reading the provider boundary. A cursor by itself can never prove coverage. */
-export function coveredActivity(db:Database.Database,item:LaunchInstance,record:AgentRecord,boundary:{id:string;pid:string;start:string;seq:number}) {
+export function coveredActivity(db:Database.Database,item:LaunchInstance,record:AgentRecord,boundary:{id:string;pid:string;start:string;seq:number},nativeOnly=false) {
   const key=streamKey(item.id,item.identity,item.sessionId,item.windowId);if(!key||item.identity?.panePid!==boundary.pid)return null;
   const row=db.prepare('SELECT c.seq,c.gap,a.value FROM hook_spool_cursors c JOIN agent_activity a ON a.stream=c.stream WHERE c.stream=?').get(key) as {seq:number;gap:string|null;value:string}|undefined;
   if(!row||row.gap||row.seq!==boundary.seq)return null;
@@ -208,7 +208,7 @@ export function coveredActivity(db:Database.Database,item:LaunchInstance,record:
     const liveKey=JSON.stringify([record.provider,i.socketPath,i.serverPid,i.serverStarted,i.paneId,i.panePid,boundary.pid]);
     const live=db.prepare('SELECT value FROM agent_activity WHERE stream=?').get('live:'+liveKey) as {value:string}|undefined;
     const acknowledged=live&&JSON.parse(live.value);
-    if(acknowledged?.humanConfirmed&&acknowledged.spool?.key===key&&acknowledged.spool.seq===row.seq&&
+    if(!nativeOnly&&acknowledged?.humanConfirmed&&acknowledged.spool?.key===key&&acknowledged.spool.seq===row.seq&&
       acknowledged.cliStart===boundary.start&&isTime(acknowledged.updatedAt)&&acknowledged.updatedAt>=saved.at){
       return {...saved,state:'ready' as const,at:acknowledged.updatedAt,detail:acknowledged.provenance==='delegated'
         ?'Readiness was acknowledged under your saved risk permission.':'Readiness was confirmed by you after inspecting the terminal.'};

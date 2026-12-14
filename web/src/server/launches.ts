@@ -475,6 +475,18 @@ export class LaunchService {
       }
     }
   }
+  /** Fresh, gap-free native observations for the original CLI only. A displayed or manually reset badge has no authority. */
+  async recoveryActivity(session: SessionRegistration) {
+    const item = this.batches().flatMap(b => b.items).find(i => !i.closed && isDeepStrictEqual(i.identity, session.identity));
+    if (!item || !this.evidence.activityBoundary || item.phase !== 'observed') return null;
+    if (importAgentJournal(this.store.db, item)) return null;
+    const record = agentFor(this.store.db, item);
+    if (!record || record.intent !== 'running' || record.pendingLaunchId || record.launchId !== item.id) return null;
+    const boundary = await this.evidence.activityBoundary(item, record);
+    if (!boundary || boundary.start !== record.cliStart || digest(record) !== digest(agentFor(this.store.db, item))) return null;
+    const native = coveredActivity(this.store.db, item, record, boundary, true);
+    return native && (native.state === 'idle' || native.state === 'ready') ? native : null;
+  }
   /** Read-side catch-up never initiates recovery effects. A changed or unavailable boundary drops the restored badge. */
   async refreshDisplay(identities:SessionRegistration['identity'][]) {
     if(!this.evidence.activityBoundary)return;

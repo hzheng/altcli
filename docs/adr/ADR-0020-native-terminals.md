@@ -12,6 +12,25 @@
 
 Status: accepted direction; implementation proposal. Setup enables its flag; a missing flag means off.
 
+## Keyboard recovery amendment, December 13, 2026
+
+Schema 28 supersedes the blanket inspection requirement for unused periods.
+Record each acquisition and retain all writer generations. Persist frame admission
+before asynchronous checks, then count confirmed writes, refusals before a write
+and uncertain outcomes without storing terminal bytes. Disconnect and restart
+invalidate grants. Release an unused barrier only when all overlapping writers
+have stopped, queues drained and every admission is accounted for. A legacy
+count, a partial write or an unknown scope with unresolved activity proves
+nothing about user intent.
+
+For an eligible Plan or committed handoff, the owner can inspect and confirm the
+listed keyboards and exactly one proposed action together. Compare revisions
+before revocation, stop only the displayed generations and verify the final
+sequences and original assignment again. Changed evidence requires a fresh
+decision. Never stop a live keyboard automatically. Stage and Discuss retain
+their restrictions. Independent manual reconciliation and takeover remain
+available for unresolved cases.
+
 ## Current contract and amendment precedence
 
 The October 1 scope amendment and September 29 controls below govern current input: **Terminal / Display**
@@ -38,15 +57,14 @@ navigation cannot carry that exemption into workspace terminals
 ([GLOBAL-AI](../GLOBAL-AI.md#native-input-and-recovery)).
 The September 29 amendment below supersedes the earlier single-writer controls. Persist its
 manual barrier and affected whole-run checkpoint holds before input is possible.
-Release/disconnect/restart are not reconciliation or continuation. Never persist
+Release, disconnect or restart alone never authorizes continuation. Never persist
 raw keystrokes or replay uncertain input. Legacy owners retain their existing
 settlement/takeover boundary. September 28 update: branch-scoped Stage relay runs are not legacy owners, so
 they no longer block keyboard acquisition server-wide. They take a faulted hold: the current turn may finish
 but schedules nothing, and the run continues only through takeover. A pre-upgrade staging run still refuses
-native input and names its checkout. A held Implementation or Plan run's checkpoint is captured after the
-completing Claude Stop hook exits, and again on later lifecycle evidence, once every checkout agent reports
-settled activity; until then the controller card says which agents are unsettled and that takeover is the
-recovery. Members of a paused relay show the pause rather than an idle or waiting-for-partner badge; a
+native input and names its checkout. A held Implementation or Plan run can capture an original checkpoint once the
+completing Claude Stop hook exits and every checkout agent reports settled activity.
+The controller reports pending observations or required inspection. Members of a paused relay show the pause rather than an idle or waiting-for-partner badge; a
 working member keeps its native state.
 
 Workspace writers and observers never follow tmux navigation. A moved display client or loss of the original target closes the attachment without fallback or replay. Desktop clients retain native navigation.

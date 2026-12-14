@@ -1,3 +1,13 @@
+import type { ManualSession } from '../contracts/terminals';
+
+/** Stopped typing in an unowned checkout can be reviewed with the next action. Older
+ * grants lack frame receipts. This is display only and never settles a grant. */
+export function reviewOnNextAction(period: ManualSession): boolean {
+  return !!period.scope && !period.live && !period.runs.length && period.writers.length > 0 &&
+    period.writers.every(({ live, identity, frames }) => !live && !!identity &&
+      (!frames || (frames.uncertain === 0 && frames.admitted === frames.confirmed + frames.refused)));
+}
+
 /** What currently holds Control for the selected checkout, and what to watch for when taking it, as read-only notes for the one Control
  * access panel. Presentation only: nothing here grants or confirms anything. Taking control is the user's call; these notes say what
  * it cannot undo or see, and which holds its one confirmation clears. Each of those steps keeps its own request and server checks. */
@@ -16,6 +26,8 @@ export interface ControlInput {
   keyboard: { kind: 'this-browser' | 'this-browser-elsewhere' | 'other-browser' | 'unresolved'; label: string } | null;
   /** Manual-input records: a live period has one or more writers; stopped periods need reconciliation. */
   manual: { live: boolean; runs: number; scope?: string }[];
+  /** Actions still require acknowledgement even while Access has no immediate decision. */
+  reviewOnAction?: boolean;
   /** This checkout's owned run, if any. */
   run: { status: string } | null;
   /** Other worktrees whose runs a server-wide hold affects. */
@@ -40,7 +52,8 @@ export function controlItems(input: ControlInput): ControlSummary {
   const unresolved = input.manual.filter((m) => !m.live);
   if (k?.kind === 'this-browser') add('keyboard', manualScope, false, false, `Typing in ${k.label}`, `You are typing in ${k.label}. Confirming an action stops typing and acknowledges the input before the action runs.`);
   else if (k && k.kind !== 'unresolved') add('keyboard', manualScope, true, false, `Typing in ${k.label}`, `Input is active in ${k.label}. Every terminal can type at the same time. Confirming an action stops the listed writers and acknowledges their input.`);
-  if (unresolved.length) add('manual', manualScope, true, true, 'Earlier input needs reconciliation', `Earlier input may have run commands or left work running. Inspect the terminals. Taking control or confirming your next action lifts the ${manualScope === 'server' ? 'server-wide' : 'checkout'} hold.`);
+  if (unresolved.length && input.reviewOnAction) add('manual', 'checkout', false, true, 'Previous typing', 'Typing has stopped. Review the earlier input when confirming your next action.');
+  else if (unresolved.length) add('manual', manualScope, true, true, 'Earlier input needs reconciliation', `Earlier input may have run commands or left work running. Inspect the terminals. Taking control or confirming your next action lifts the ${manualScope === 'server' ? 'server-wide' : 'checkout'} hold.`);
   // A worktree-scoped period reaches another worktree only through a run whose frozen participants include its target.
   if ((k || input.manual.length) && input.otherWorktrees.length) add('scope', manualScope, false, false, 'Other affected worktrees', `${manualScope === 'server' ? 'This server-wide hold' : 'This worktree’s manual-input hold'} also affects runs in ${list(input.otherWorktrees)}.`);
   const status = input.run?.status;
@@ -62,7 +75,7 @@ export function controlItems(input: ControlInput): ControlSummary {
   const affected = unresolved.reduce((n, m) => n + m.runs, 0);
   // Who holds this checkout's workflow is one of two: the system (the controller's run, in any state) or you. A hold worth naming follows it.
   const holder = status === 'running' || status === 'waiting' || status === 'paused' ? 'system' : 'you';
-  const prior = unresolved.length ? `manual input unresolved${affected ? ` · ${affected} affected run${affected === 1 ? '' : 's'}` : ''}` : '';
+  const prior = unresolved.length && !input.reviewOnAction ? `manual input unresolved${affected ? ` · ${affected} affected run${affected === 1 ? '' : 's'}` : ''}` : '';
   const typing = k && k.kind !== 'unresolved' ? `typing in ${k.label}${k.kind === 'this-browser' ? ' (this browser)' : ''}` : '';
   const detail = [prior, typing].filter(Boolean).join(' · ') || (status === 'paused' ? 'paused' : status === 'waiting' ? 'waiting for you' : '');
   const summary = detail ? `${holder} · ${detail}` : holder;

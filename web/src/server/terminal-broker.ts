@@ -193,6 +193,39 @@ export class TerminalBroker implements TerminalGateway {
   heartbeat(id: string, value: unknown): void {
     const b = terminalFields(value, ['generation']); this.current(id, terminalText(b.generation)).lastRenew = Date.now();
   }
+  private frame<T>(c: Connection, seq: number, work: (write: (bytes: Buffer, send: () => void | Promise<void>) => Promise<void>) => Promise<T>): Promise<T> {
+    const { manualId, generation } = c;
+    if (manualId) this.authority.frame(manualId, c.id, generation, seq, 'admitted');
+    return c.tail.catch(() => {}).then(async () => {
+      let outcome: 'refused' | 'uncertain' | 'confirmed' = 'refused';
+      try {
+        return await work(async (bytes, send) => {
+          if (manualId) this.authority.markInput(manualId, c.id, generation, bytes.length, seq);
+          outcome = 'uncertain';
+          await send();
+          outcome = 'confirmed';
+        });
+      } finally {
+        if (manualId) this.authority.frame(manualId, c.id, generation, seq, outcome);
+      }
+    });
+  }
+  /** Validate the complete set before stopping any writer. No frame can enter between the check and revocation. */
+  async stopForRecovery(periods: ManualSession[]): Promise<void> {
+    const writers = periods.flatMap(s => s.writers.filter(w => w.live).map(w => {
+      const c = this.current(w.connectionId, w.generation);
+      if (!c.writer || c.pendingBytes || c.manualId !== s.id || c.input.clientInstanceId !== w.clientInstanceId ||
+          s.bootId !== this.authority.bootId || this.authority.get(s.id).revision !== s.revision)
+        throw new AppError('MANUAL_CHANGED', 'The keyboard or its pending input changed. Review the current handoff.', 409);
+      return c;
+    }));
+    for (const c of writers) c.writer = false;
+    await Promise.all(writers.map(async c => {
+      const reason = 'Keyboard stopped for the confirmed handoff.';
+      await this.endWriter(c, reason, true);
+      this.emit(c, { type: 'keyboard', generation: c.generation, manualSessionId: c.manualId, writer: false, reason });
+    }));
+  }
   async input(id: string, value: unknown): Promise<{ generation: string; seq: number }> {
     this.enabled(true); const input = parseNativeInput(value), c = this.current(id, input.generation);
     if ('image' in input) return this.image(c, input);
@@ -203,7 +236,7 @@ export class TerminalBroker implements TerminalGateway {
     if (c.rateBytes + bytes.length > L.inputQueue) throw new AppError('INPUT_RATE', 'Terminal input rate exceeded. Inspect the input before continuing.', 429);
     c.rateBytes += bytes.length; c.pendingBytes += bytes.length;
     const digest = createHash('sha256').update(bytes).digest('hex');
-    const work = c.tail.catch(() => {}).then(async () => {
+    const work = this.frame(c, input.seq, async write => {
       this.current(id, input.generation);
       if (!c.writer || !(c.manualId || c.free)) throw new AppError('KEYBOARD_REVOKED', 'Keyboard authority ended.', 409);
       if (input.seq <= c.inputSeq) {
@@ -213,8 +246,7 @@ export class TerminalBroker implements TerminalGateway {
       if (input.seq !== c.inputSeq + 1) throw new AppError('INPUT_SEQUENCE', 'Input sequence gap. Nothing was replayed.', 409);
       await c.attachment?.active();
       if (!c.writer || c.closed || !c.attachment) throw new AppError('KEYBOARD_REVOKED', 'Keyboard authority ended before writing.', 409);
-      if (c.manualId) this.authority.markInput(c.manualId, c.id, c.generation, bytes.length, input.seq);
-      try { await c.attachment.write(bytes); }
+      try { await write(bytes, () => c.attachment!.write(bytes)); }
       catch { void this.close(c.id, 'Input may have occurred. Inspect it; never resend.'); throw new AppError('INPUT_UNCERTAIN', 'Input may have occurred. Inspect it; never resend.', 409); }
       c.inputSeq = input.seq; c.receipts.set(input.seq, digest);
       while (c.receipts.size > 64) c.receipts.delete(c.receipts.keys().next().value!);
@@ -233,7 +265,7 @@ export class TerminalBroker implements TerminalGateway {
     if (!c.writer || !c.manualId || c.pendingBytes + L.inputFrame > 32 * 1024) throw new AppError('KEYBOARD_REQUIRED', 'This connection has no available keyboard grant.', 409);
     const digest = createHash('sha256').update(`image:${attachmentId}`).digest('hex');
     c.pendingBytes += L.inputFrame;
-    const work = c.tail.catch(() => {}).then(async () => {
+    const work = this.frame(c, input.seq, async write => {
       this.current(c.id, input.generation);
       if (!c.writer || !c.manualId) throw new AppError('KEYBOARD_REVOKED', 'Keyboard authority ended. Nothing was inserted.', 409);
       if (input.seq <= c.inputSeq) {
@@ -256,8 +288,7 @@ export class TerminalBroker implements TerminalGateway {
       if (c.rateBytes + prepared.bytes.length > L.inputQueue) throw new AppError('INPUT_RATE', 'Terminal input rate exceeded. Nothing was inserted.', 429);
       c.rateBytes += prepared.bytes.length;
       this.services.pinImage(prepared.descriptor, `${c.id}:${input.generation}:${input.seq}`);
-      this.authority.markInput(c.manualId, c.id, c.generation, prepared.bytes.length, input.seq);
-      try { await (c.attachment.paste ? c.attachment.paste(prepared.bytes) : c.attachment.write(prepared.bytes)); }
+      try { await write(prepared.bytes, () => c.attachment!.paste ? c.attachment!.paste(prepared.bytes) : c.attachment!.write(prepared.bytes)); }
       catch { void this.close(c.id, 'An image reference may have been inserted. Inspect it; never resend.'); throw new AppError('INPUT_UNCERTAIN', 'An image reference may have been inserted. Inspect it; never resend.', 409); }
       c.inputSeq = input.seq; c.receipts.set(input.seq, digest);
       while (c.receipts.size > 64) c.receipts.delete(c.receipts.keys().next().value!);
@@ -290,7 +321,11 @@ export class TerminalBroker implements TerminalGateway {
       }
     };
     // Helper and connections that never admitted input have no manual period to drain or hold.
-    if (c.free || !c.manualId) await end(); else await this.authority.draining(end, scopesFor(this.authority.get(c.manualId).scope));
+    if (c.free || !c.manualId) await end();
+    else {
+      await this.authority.draining(end, scopesFor(this.authority.get(c.manualId).scope));
+      this.authority.onChange?.(this.authority.get(c.manualId));
+    }
   }
   async keyboard(id: string, value: unknown): Promise<KeyboardResult> {
     const { requestId } = parseKeyboard(value);
@@ -338,7 +373,7 @@ export class TerminalBroker implements TerminalGateway {
     }
     if (input.expectedRevision !== undefined) {
       const manual = c.manualId ? this.authority.get(c.manualId) : null;
-      const writer = manual?.writers.find(w => w.connectionId === c.id);
+      const writer = manual?.writers.find(w => w.live && w.connectionId === c.id);
       if (!c.writer || !writer?.live || writer.generation !== c.generation || manual?.revision !== input.expectedRevision)
         throw new AppError('MANUAL_CHANGED', 'Manual input changed. Inspect the terminal and confirm readiness again.', 409);
     }
@@ -366,7 +401,7 @@ export class TerminalBroker implements TerminalGateway {
       if (manual.revision < input.expectedRevision || input.confirmReady && manual.revision !== input.expectedRevision)
         throw new AppError('MANUAL_CHANGED', 'The writer set or input changed. Inspect and choose again.', 409);
       const selected = input.writers.map(w => {
-        const c = this.current(w.connectionId, w.generation), saved = manual.writers.find(x => x.connectionId === c.id);
+        const c = this.current(w.connectionId, w.generation), saved = manual.writers.find(x => x.live && x.connectionId === c.id);
         if (!c.writer || c.manualId !== manual.id || !saved?.live || saved.revision < w.revision || input.confirmReady && saved.revision !== w.revision || saved.generation !== w.generation)
           throw new AppError('MANUAL_CHANGED', 'A selected writer changed. Nothing was stopped.', 409);
         if (input.confirmReady && c.pendingBytes) throw new AppError('INPUT_BUSY', 'Terminal input is still pending. Nothing was stopped.', 409);

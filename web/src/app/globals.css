@@ -111,10 +111,11 @@ small { display:block; font-size:11px; color:var(--muted); font-weight:400; }
 .cli-upgrade.applying { border-left-color:var(--info); }
 .cli-upgrade.uncertain { border-left-color:var(--warn); background:var(--warn-bg); }
 .cli-upgrade.failed { border-left-color:var(--danger); background:var(--danger-bg); }
-.cli-upgrade-dialog { position:fixed; inset:0; margin:auto; width:min(40rem, calc(100% - 2rem)); max-height:85vh; overflow:auto; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
-.cli-upgrade-dialog::backdrop { background:rgb(var(--shadow-rgb) / 60%); }
-.cli-upgrade-dialog > * + * { margin-top:12px; }
-.cli-upgrade-dialog > .row-tools { flex-wrap:wrap; }
+.recovery-dialog { overflow-wrap:anywhere; }
+.recovery-dialog, .cli-upgrade-dialog { position:fixed; inset:0; margin:auto; width:min(40rem, calc(100% - 2rem)); max-height:85vh; overflow:auto; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--text); }
+.recovery-dialog::backdrop, .cli-upgrade-dialog::backdrop { background:rgb(var(--shadow-rgb) / 60%); }
+.recovery-dialog > * + *, .cli-upgrade-dialog > * + * { margin-top:12px; }
+.recovery-dialog > .row-tools, .cli-upgrade-dialog > .row-tools { flex-wrap:wrap; }
 .cli-upgrade-dialog > .notice, .cli-upgrade-dialog > [role="alert"] { overflow-wrap:anywhere; }
 .cli-command { padding:8px 10px; border-radius:8px; background:var(--command-bg); font-size:12px; }
 .cli-notes { margin:0; padding-left:18px; list-style:disc; color:var(--muted); font-size:12px; }

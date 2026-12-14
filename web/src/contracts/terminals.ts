@@ -8,6 +8,8 @@ export interface ManualWriter {
   connectionId: string; clientInstanceId: string; generation: string; target: TerminalTarget;
   identity: PaneIdentity | null; sessionId: string | null;
   revision: number; live: boolean; bytes: number; inputMayHaveOccurred: boolean;
+  /** Absent on legacy grants. Counts cover this generation only, including frames refused before a write. */
+  frames?: { admitted: number; confirmed: number; refused: number; uncertain: number; finalSeq: number };
   /** Last frame admitted for this generation. Absent before input and on older records. */
   lastInputSeq?: number;
 }

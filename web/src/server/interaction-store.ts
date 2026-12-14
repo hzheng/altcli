@@ -65,13 +65,21 @@ export class InteractionStore {
     if (row && !isDeepStrictEqual(JSON.parse(row.value), input)) throw new AppError('ID_CONFLICT', 'This request ID belongs to another checkpoint decision.', 409);
     return !!row;
   }
-  decide(input: CheckpointInput): void {
+  keepWaiting(cp: Checkpoint): void {
+    this.saveCheckpoint({ ...cp, revision: cp.revision + 1, kind: 'waiting', reason: null });
+  }
+  decide(input: CheckpointInput, waiting: boolean): void {
     this.store.db.prepare('INSERT INTO checkpoint_decisions(id,value) VALUES (?,?)').run(input.requestId, JSON.stringify(input));
-    this.invalidate(input.runId, 'This checkpoint was already reconciled.');
+    if (waiting) this.keepWaiting(this.checkpoint(input.runId)!);
+    else this.invalidate(input.runId, 'This checkpoint was already reconciled.');
   }
   recover(): void {
-    for (const r of this.records()) if (['recorded','sending'].includes(r.status)) this.save({ ...r, status: 'uncertain', updatedAt: new Date().toISOString(), error: 'Restart during input; inspect it, never resend.' });
+    for (const r of this.recent()) {
+      if (r.status === 'recorded') this.save({ ...r, status: 'rejected', updatedAt: new Date().toISOString(), error: 'Restart before the input write.' });
+      if (r.status === 'sending') this.save({ ...r, status: 'uncertain', updatedAt: new Date().toISOString(), error: 'Restart during input. Inspect it and never resend.' });
+    }
     this.prune();
-    for (const cp of this.activeCheckpoints()) this.invalidate(cp.runId, 'Restart discarded live activity evidence; use deliberate takeover.');
+    // Keep the immutable checkpoint. A different boot invalidates confirmations, not their underlying evidence.
+    for (const cp of this.activeCheckpoints()) this.saveCheckpoint({ ...cp, revision: cp.revision + 1 });
   }
 }

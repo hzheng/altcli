@@ -13,7 +13,8 @@ export const REGISTRY_SCHEMA = 20;
  * an additive change that needs no settlement. 23: durable Background instance and attempt accounting. 24: action permissions, audit and delegated decisions.
  * 25: agent recovery. 26: persisted host preferences, so older controllers cannot ignore a saved opt-out. */
 /** 27 records live CLI defaults and owner-confirmed installation upgrades. */
-export const STORE_SCHEMA = 27;
+/** 28 keeps per-generation write receipts and recovery decisions. Older controllers cannot interpret these holds. */
+export const STORE_SCHEMA = 28;
 /** Unresolved work that only the backend version which started it can settle. */
 export interface UpgradeBlocker { kind: string; id: string; detail: string }
 

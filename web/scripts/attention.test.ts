@@ -40,6 +40,22 @@ const items = (): AttentionItem[] => (store.db.prepare('SELECT value FROM attent
 const tables = () => ({ items: store.db.prepare('SELECT * FROM attention_items ORDER BY rowid').all(), sources: store.db.prepare('SELECT * FROM attention_sources ORDER BY rowid').all() });
 const writeRun = (run: RelayRun) => store.db.prepare('UPDATE workflow_runs SET value=? WHERE id=?').run(JSON.stringify(run), run.id);
 
+test('recovery keeps one actionable Attention item across observation revisions and resolves on release', async () => {
+  const id = await owned();
+  const run = () => plane.workflow.run(id)!;
+  const report = { state: 'confirm' as const, evidence: 'a'.repeat(64), detail: 'Review the input.', result: 'Both drafts saved.',
+    next: 'Send Claude the synthesis assignment.', recipient: 'Claude', writers: ['Claude · pane %1 · phone · will stop · 2 writes'] };
+  plane.workflow.reportRecovery(run(), report); await flush();
+  const [item] = items();
+  assert.deepEqual(item!.facets, ['input_review']); assert.match(item!.detail, /synthesis.*phone/);
+  assert.equal(item!.destination.surface, 'control-access');
+  plane.workflow.reportRecovery(run(), { ...report, evidence: 'b'.repeat(64), writers: [report.writers[0]!.replace('2 writes', '3 writes')] });
+  await flush();
+  assert.equal(items().length, 1); assert.equal(items()[0]!.revision, item!.revision);
+  plane.workflow.pause(id); plane.workflow.takeover(id); await flush();
+  assert.equal(items()[0]!.status, 'resolved');
+  assert.equal((store.db.prepare("SELECT count(*) n FROM recovery_decisions WHERE action='takeover'").get() as {n:number}).n, 1);
+});
 test('a controller pause opens one run item; repeated reconciliation and updatedAt-only saves never revise it', async () => {
   const id = await owned();
   plane.workflow.pause(id, 'A recorded objection needs your decision.');
@@ -54,17 +70,18 @@ test('a controller pause opens one run item; repeated reconciliation and updated
   plane.workflow.pause(id, 'A recorded objection needs your decision.'); await flush();
   assert.deepEqual(tables(), before);
 });
-test("the owner's own Pause stays quiet; a backend restart while paused becomes a restart item", async () => {
+test("the owner's own Pause stays quiet and preserves its cause across repeated restarts", async () => {
   const id = await owned();
   plane.action(parseRunAction({ runId: id, action: 'pause', confirmReady: true }));
   await flush();
   assert.equal(plane.workflow.run(id)!.pauseCause, 'user'); assert.equal(plane.attention.feed().open, 0);
-  // Another pause while paused keeps the typed cause; a restart replaces it.
+  const original = plane.workflow.run(id)!.reason;
   plane.workflow.pause(id, 'Turn finished; run remains paused until human takeover.'); await flush();
   assert.equal(plane.workflow.run(id)!.pauseCause, 'user'); assert.equal(plane.attention.feed().open, 0);
   plane.workflow.recover(); await flush();
   const feed = plane.attention.feed();
-  assert.equal(feed.open, 1); assert.deepEqual(feed.items[0]!.facets, ['restart']); assert.equal(plane.workflow.run(id)!.pauseCause, 'restart');
+  assert.equal(feed.open, 0); assert.equal(plane.workflow.run(id)!.pauseCause, 'user');
+  assert.equal(plane.workflow.run(id)!.reason, original);
 });
 test('a real change revises the same item; resolution and recurrence open a new item under the same key', async () => {
   const id = await owned();

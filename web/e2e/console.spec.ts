@@ -461,6 +461,31 @@ test('an interrupted worker displays Interrupted, with themed history and durabl
   const current = await state(request);
   expect(current.executions.filter((turn) => turn.runId === command.id)).toHaveLength(1);
 });
+test('quiet agents show process or report history and opening their badges never confirms readiness', async ({ page }) => {
+  const at = '2026-12-11T14:30:00.000Z';
+  let resets = 0;
+  await page.route('**/api/v1/activities/reset', route => { resets++; return route.abort(); });
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch(), body = await response.json() as WorkflowState;
+    body.sessions = body.sessions.map(s => ({ ...s, cliPid: s.id === 'claude' ? '101' : '102' }));
+    body.instances = body.instances.map(i => ({ ...i, status: 'current' }));
+    body.activities = body.sessions.map(s => ({ agentId: s.id, state: 'unknown', detail: 'Inspect the terminal.',
+      lastReported: s.id === 'claude' ? 'idle' : null, updatedAt: s.id === 'claude' ? at : null }));
+    await route.fulfill({ response, json: body });
+  });
+  await unlock(page, TOKEN, false);
+  await selectAgent(page, 'Codex');
+  await expect(pane(page, 'Codex').locator('.activity-word')).toHaveText('connected');
+  await selectAgent(page, 'Claude Code');
+  const badge = pane(page, 'Claude Code').locator('.activity-word');
+  await expect(badge).toHaveText('last seen idle');
+  await badge.click();
+  const row = page.locator('#agent-detail-claude');
+  await expect(row).toBeFocused();
+  await expect(row.locator('time')).toHaveAttribute('datetime', at);
+  await expect(row.getByRole('button', { name: 'Mark Claude Code ready' })).toBeVisible();
+  expect(resets).toBe(0);
+});
 for (const entry of ['pane', 'agent row', 'Control access'] as const)
 test(`unknown activity can be marked ready in one click from the ${entry}`, async ({ page, request }) => {
   // Browser interaction uses a current-CLI fixture; real identity/ownership rejection is covered by server tests.

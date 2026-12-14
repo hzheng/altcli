@@ -116,7 +116,9 @@ export class Store {
       // 20: nor ignore recorded repositories and task workspaces. 21: nor ignore scoped keyboard authority.
       // 22: nor treat Background assistant profiles as workspace agents, or ignore attention records.
       if (version < 21) for (const row of this.db.prepare('SELECT id,value FROM keyboard_sessions').all() as { id: string; value: string }[]) {
-        this.db.prepare('UPDATE keyboard_sessions SET value=? WHERE id=?').run(JSON.stringify({ ...JSON.parse(row.value), scope: null }), row.id);
+        const prior = JSON.parse(row.value);
+        for (const writer of prior.writers) delete writer.frames; // Legacy periods lack per-generation receipts.
+        this.db.prepare('UPDATE keyboard_sessions SET value=? WHERE id=?').run(JSON.stringify({ ...prior, scope: null }), row.id);
       }
       if (version < 25) migrateAgents(this.db);
       this.db.exec(`PRAGMA user_version = ${STORE_SCHEMA}`);

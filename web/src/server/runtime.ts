@@ -14,8 +14,16 @@ export function controller(): GlobalControlPlane {
   const config = loadConfig();
   assertExternalDataDir(config.dataDir, resolve(process.cwd(), '..'));
   const store = new Store(config.dataDir);
-  if (config.mode === 'mock' && !store.sessions().length) for (const session of mockSessions()) store.saveSession(session);
   const adapter = config.mode === 'mock' ? new MockAdapter() : new TmuxAdapter(createRunner(config.tmuxBin, config.tmuxSocket));
+  if (adapter instanceof MockAdapter) {
+    // Seed the same simulated CLI generations for registration, discovery and lifecycle checks.
+    const seed = !store.sessions().length;
+    for (const [index, session] of mockSessions().entries()) {
+      const simulated = { ...session, cliPid: String(100 + index) };
+      adapter.foregrounds.set(simulated.id, simulated.cliPid);
+      if (seed) store.saveSession(simulated);
+    }
+  }
   const plane = new GlobalControlPlane(new Controller(config, store, adapter));
   runtime.altcliControlPlane = plane;
   terminalHost().gateway = plane.terminals;
@@ -33,7 +41,7 @@ export function bootstrapRecovery() {
   const plane=controller();
   void plane.databaseWarning().then(warning=>{if(warning)console.warn(warning);});
   startup=(async()=>{
-    await plane.workspaces();
+    await Promise.all([plane.recovered, plane.workspaces()]);
     await plane.launches.runRecovery();
   })().catch(()=>console.error('Agent recovery requires inspection.')).finally(()=>{
     if(terminalHost().closing)return;

@@ -4,7 +4,7 @@ import type { AgentId, AgentType, CommandInput, CommandRecord, ConsoleState, Hos
 import type { Group, ImplementationRun, ImplementationTurn, JournalRecord, StandaloneStart, WorkspaceGit } from './implementation.ts';
 import type { PlanningRun, PlanTurn } from './planning.ts';
 import type { Project } from './projects.ts';
-import type { Checkpoint, InteractionHold, InteractionRecord } from './interactions.ts';
+import type { Checkpoint, InteractionHold, InteractionRecord, TerminalTurn } from './interactions.ts';
 import type { AttentionFeed } from './attention.ts';
 
 export interface WorktreeIdentity { root: string; gitDir: string; indexPath: string }
@@ -20,7 +20,11 @@ export interface ManagedSession extends SessionRegistration {
 export interface InstanceState { agentId: string; status: 'current' | 'replaced' | 'unknown' }
 /** CLI activity from native events or explicit human-ready confirmation, never transcript inference.
  * Independent of background-process quiescence and permission to continue a run. */
-export interface AgentActivity { agentId: string; state: 'ready' | 'working' | 'idle' | 'interrupted' | 'unknown'; updatedAt: string | null; detail: string }
+export interface AgentActivity {
+  agentId: string; state: 'ready' | 'working' | 'idle' | 'interrupted' | 'unknown'; updatedAt: string | null; detail: string;
+  /** Display history for a current CLI with unknown activity. Null means this process has yet to report. */
+  lastReported?: 'ready' | 'working' | 'idle' | 'interrupted' | null;
+}
 /** Explicit human recovery of missing display evidence; never releases execution ownership. */
 export interface ActivityReset { agentId: string; registrationId: string; expectedUpdatedAt: string | null; confirmReady: true }
 /** The branch and commit a Stage relay start was confirmed on. The run is bound to them and stops, never switches, when they change. */
@@ -68,7 +72,18 @@ export interface DiscussionRun {
   turns?: { agentId: string; commandId: string; error?: string }[];
   answers: (AnswerIdentity & { sessionId: string; sourceTurnId: string; text: string })[];
 }
+export interface RunRecovery {
+  state: 'pending' | 'inspect' | 'confirm';
+  revision: string;
+  evidence: string;
+  detail: string;
+  next: string;
+  result: string;
+  recipient?: string;
+  writers: string[];
+}
 export interface RelayRun {
+  recovery?: RunRecovery;
   id: string;
   repository: string;
   lockKey: string;
@@ -122,6 +137,13 @@ export interface Execution {
   baselineProcesses: ProcessRecord[] | null;
   /** Read-only worktree digest just before delivery, for a handoff instruction; a review is scheduled only when the completion digest differs. */
   baselineWorktree: string | null;
+  /** Durable link to the grant's predecessor, independent of recent history. */
+  previousCommandId?: string;
+  /** Input of an unsent Stage assignment. */
+  stageFingerprint?: string;
+  /** Result observed while waiting for the provider to settle. */
+  pendingResult?: string;
+  nativeStart?: string;
   implementation?: ImplementationTurn;
   planning?: PlanTurn;
   /** Latest ordered, correlated completion. Retained independently of the bounded event history. */
@@ -162,7 +184,7 @@ export interface WorkflowState extends ConsoleState, HostPreferences {
   commands: HistoryCommand[];
   runs: RelayRun[];
   /** Operational state is not truncated with the recent-history view. */
-  executions: Execution[];
+  executions: (Execution & { terminalTurn?: TerminalTurn })[];
   instances: InstanceState[];
   activities?: AgentActivity[];
   interactions?: InteractionRecord[];
@@ -173,8 +195,8 @@ export interface WorkflowState extends ConsoleState, HostPreferences {
   backgroundActivity?: { diagnosis: 'queued' | 'active' | 'uncertain' | null; executing: boolean };
 }
 export interface HookReceipt { accepted: boolean; reason: string; event: TurnEvent | null; completion?: 'pending' | 'finished' }
-/** `expectedCommandId` is required with continue and recheck. With takeover it is optional; when given, a run whose current command differs is refused. */
-export interface RunAction { runId: string; action: 'pause' | 'takeover' | 'continue' | 'recheck'; confirmReady?: true; expectedCommandId?: string; expectedRevision?: string }
+/** Continue, recheck, resume and inspect require the displayed command. Recheck, resume and inspect also require its displayed revision. */
+export interface RunAction { runId: string; action: 'pause' | 'takeover' | 'continue' | 'recheck' | 'resume' | 'inspect'; confirmReady?: true; expectedCommandId?: string; expectedRevision?: string }
 
 /** How discovery classified a pane's foreground process. Only codex and claude can be group members. */
 export type DiscoveredKind = AgentType | 'shell';

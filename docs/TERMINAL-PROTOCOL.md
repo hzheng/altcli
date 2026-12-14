@@ -134,8 +134,11 @@ even through the same connection, requires another review. Another browser's wri
 stopped only by an action's acknowledgement that lists them. Disconnect, expiry, Lock and restart
 retain the barrier and mark the period for recovery; new writers may still join it, and other
 existing writers remain live. Metadata contains identities,
-checkpoints, times, input sequences and byte counts, never raw input. Stopped writer details may be pruned on join;
-the period retains its aggregate counts and initial targets for cleanup checks.
+checkpoints, times, input sequences and byte counts, never raw input. Schema 28 retains each writer generation, final admitted sequence and counts
+of admissions, confirmed writes, refusals and unknown outcomes. Admission is
+durable before a possible write. A crash with a missing receipt leaves an
+uncertain frame. Only a fully accounted unused period with no overlapping
+live writer or pending send can clear automatically, even on an idle checkout.
 
 **Strict settlement API:** the command-bound `handoffRequestId` / `keyboardSettlement` path
 retains its narrower contract: one healthy period, no affected run checkpoints and no remaining
@@ -153,11 +156,12 @@ browser's human-inspection sequence below. Settlement alone never continues a ru
 including remote writers, recovery records and any controller runs it ends. It stops all listed
 writers, records the human input decision, then attempts the chosen action through its normal
 checks. A changed view/draft/target or refusal/uncertain response cancels the rest; already
-recorded decisions stand. **Review input and continue** clears only the manual holds before a
-separate saved-checkpoint review, keeping that run. An automatic checkpoint may dispatch its
-eligible queued turn; a waiting checkpoint needs **Next turn** afterward.
-**Take control** ends the run instead. Neither viewing a result nor merely releasing or
-reconciling a manual record sends a successor. See the browser action descriptions below.
+recorded decisions stand. For an eligible saved handoff, **Review handoff…** binds one
+confirmation to both the indicated input and the next action. The server
+checks writer generations and sequences, stops only those listed, drains and
+rechecks before consuming the saved decision. Older explicit checkpoint reviews
+still require the original checkpoint. **Take control** ends the run. Viewing
+a result performs no scheduling. See [handoff recovery](WORKFLOWS.md#recovering-a-handoff).
 
 Schema 18 migrates each legacy period independently, preserving its original IDs, snapshots,
 run references, revisions and byte evidence, with no surviving live grant. Unresolved records
@@ -231,8 +235,10 @@ an interrupted agent or one needing attention. Run details stay available
 even if the agents disappear. **Command history** remembers its open state per worktree.
 
 When the pane shows **activity unknown · Mark ready**, clicking it confirms that you inspected
-the terminal, found an empty prompt and verified that there are no background writers. Other
-activity labels open the corresponding agent’s row. When an agent needs attention,
+the terminal, found an empty prompt and verified that there are no background writers.
+**Connected** and **last seen** labels open the agent’s row, where you can inspect the
+report and optionally mark an unowned agent ready. Opening the row changes nothing.
+When an agent needs attention,
 a single ⚠️ in its heading opens the matching run in Attention, or the agent’s
 activity details when there is no matching item. Its help also identifies a manual
 input hold on the checkout. You can inspect Control access with Activity open or closed.

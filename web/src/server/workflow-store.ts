@@ -15,7 +15,7 @@ import { consumePlan, planAgreed } from './planning-state.ts';
 import type { InteractionHold, InteractionInput } from '../contracts/interactions.ts';
 import type { AttachmentDescriptor } from '../contracts/attachments.ts';
 import { pinAttachments } from './attachments.ts';
-import { noteRun, noting } from './attention/sources.ts';
+import { noteRun, noting, ownedRunIds } from './attention/sources.ts';
 import { backgroundAuthorization, decisionActor } from './background/action-context.ts';
 
 const json = JSON.stringify;
@@ -24,6 +24,20 @@ const now = () => new Date().toISOString();
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => [k, canonical(v)])) : value;
 const hash = (value: unknown) => createHash('sha256').update(json(canonical(value))).digest('hex');
+function eventIdentity(input: HookEvent) {
+  const identity: unknown[] = [input.source, input.identity, input.sessionId, input.sourceTurnId, input.event];
+  if (input.completionSequence !== undefined) identity.push(input.completionSequence);
+  const { reporterPid: _reporterPid, ...semanticInput } = input;
+  return { key: hash(identity), digest: hash(semanticInput) };
+}
+/** Codex steering reports the original start again at a new journal position. Compare against the
+ * original position so existing receipts still match, keeping the stream and every native field exact. */
+function sameEvent(input: HookEvent, digest: string, saved: { digest: string; value: string }) {
+  if (saved.digest === digest) return true;
+  if (input.source !== 'codex' || input.event !== 'turn_started' || !input.spool) return false;
+  const original: HookEvent = JSON.parse(saved.value);
+  return original.spool?.key === input.spool.key && eventIdentity({ ...input, spool: original.spool }).digest === saved.digest;
+}
 /** The hooks flatten control characters to spaces before echoing a prompt (protocol.mjs `plain`); compare in that form. */
 const flat = (text: string | null | undefined) => (text ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
 const identityMatches = (a: ManagedSession['identity'], b?: HookEvent['identity']) => !!b &&
@@ -57,6 +71,8 @@ export class WorkflowStore {
     this.assignmentDirectory = assignmentDirectory;
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS workflow_runs (id TEXT PRIMARY KEY, lock_key TEXT NOT NULL, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS recovery_decisions (run_id TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, cause TEXT NOT NULL,
+        evidence TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY(run_id,command_id,action,evidence));
       CREATE TABLE IF NOT EXISTS workflow_owners (lock_key TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS workflow_turns (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS workflow_turns_run ON workflow_turns(run_id);
@@ -86,6 +102,10 @@ export class WorkflowStore {
       turn: identity.turn, action: identity.action, parent: identity.parent, sha: publication.sha, projectChanged: publication.projectChanged, entry: publication.entry, archive, recordedAt };
     this.store.db.prepare('INSERT INTO handoff_journal(command_id,run_id,repository,agent_id,sha,value) VALUES (?,?,?,?,?,?) ON CONFLICT(command_id) DO UPDATE SET value=excluded.value')
       .run(record.commandId, record.runId, record.repository, record.agentId, record.sha, json(record));
+  }
+  publicationRecord(id: string): JournalRecord | undefined {
+    const row = this.store.db.prepare('SELECT value FROM handoff_journal WHERE command_id=?').get(id) as {value:string} | undefined;
+    return row && JSON.parse(row.value);
   }
   /** The durable handoff journal, oldest first; optionally one worktree root only. */
   journal(repository?: string): JournalRecord[] {
@@ -136,6 +156,10 @@ export class WorkflowStore {
       FROM workflow_turns t JOIN workflow_runs r ON r.id = t.run_id WHERE t.id IN (${commandIds.map(() => '?').join(',')})`).all(...commandIds) as {id:string;runId:string;repository:string;pairId:string|null;groupId:string|null}[];
     return new Map(rows.map((row) => [row.id, { runId: row.runId, pairId: row.pairId, groupId: row.groupId, repository: row.repository }]));
   }
+  turns(id: string): Execution[] {
+    const rows = this.store.db.prepare('SELECT value FROM workflow_turns WHERE run_id=? ORDER BY rowid').all(id) as { value: string }[];
+    return rows.map(row => JSON.parse(row.value));
+  }
   private assignedIds(run: RelayRun): string[] {
     if (run.discussion?.turns) return run.discussion.turns.map(t => t.commandId);
     const plan = run.planning;
@@ -167,6 +191,12 @@ export class WorkflowStore {
   }
   /** `cause` types a pause that no other field shows. Pausing again while paused keeps the earlier cause; a new pause clears it. */
   private stop(run: RelayRun, reason: string, complete = false, cause?: RelayRun['pauseCause']): void {
+    delete run.recovery;
+    if (run.status === 'paused' && run.pauseCause === 'user' && !cause) { this.saveRun(run); return; }
+    if (!complete && run.status === 'paused' && !cause && !run.blockedHandoff && !run.interaction?.disposition && !run.pauseRequested) {
+      this.saveRun(run);
+      return;
+    }
     delete run.blockedHandoff;
     if (run.interaction?.active) {
       if (complete && !run.interaction.fault) { this.holdDisposition(run, 'complete'); return; }
@@ -179,47 +209,58 @@ export class WorkflowStore {
   }
   private holdDisposition(run: RelayRun, disposition: NonNullable<InteractionHold['disposition']>): void {
     run.interaction!.disposition = disposition;
+    run.interaction!.priorReason = run.reason;
     run.status = 'paused'; run.reason = 'Original turn validated. Review the terminal input before continuing.';
     this.saveRun(run);
   }
   /** Called in the interaction reservation transaction, before any terminal side effect. */
-  beginKeyboard(id: string): void {
+  beginKeyboard(id: string, periodId?: string): void {
     const run = this.run(id)!;
     if (!run.implementation && !run.planning && !run.standalone && !run.stage && !run.discussion) throw new AppError('LEGACY_OWNED', `Settle or take over the pre-upgrade staging run on ${run.repository} before native input.`, 409);
     const pending = run.discussion || run.planning?.step === 'drafts' ? this.executionsFor(run).some(t => !['delivered', 'finished'].includes(t.status))
       : this.execution(run.currentCommandId)?.status !== 'delivered';
     if (run.status === 'running' && pending) throw new AppError('DELIVERY_PENDING', 'Wait for the current delivery before taking keyboard.', 409);
-    // Stage relay has no validated checkpoint to review, so keyboard input faults it: it continues only through takeover.
-    const fault = !!run.stage || !!run.discussion || run.status === 'paused' || run.pauseRequested || run.interaction?.fault === true;
-    run.interaction = { revision: (run.interaction?.revision ?? 0) + 1, active: true, fault, origin: 'keyboard',
-      ...(run.status === 'waiting' ? { disposition: 'waiting' as const } : {}) };
+    const prior = run.interaction?.active ? run.interaction : undefined;
+    const fault = !!run.stage || !!run.discussion || run.pauseRequested || prior?.fault === true ||
+      (run.status === 'paused' && !prior?.disposition && !run.blockedHandoff);
+    run.interaction = { ...prior, revision: (run.interaction?.revision ?? 0) + 1, active: true, fault, origin: 'keyboard',
+      keyboardIds: [...(prior?.keyboardIds ?? []), ...(periodId ? [periodId] : [])],
+      ...(run.status === 'waiting' ? { disposition: 'waiting' as const, priorReason: run.reason } : {}) };
     if (run.status === 'waiting') { run.status = 'paused'; run.reason = 'Manual keyboard input holds this validated checkpoint.'; }
     this.saveRun(run);
   }
+  /** A later prompt in the same terminal never inherits the assignment or its completion authority. */
+  canUpdateTerminal(run: RelayRun, turn: Execution): boolean {
+    const publication = run.implementation?.latestPublication?.entry;
+    return run.status === 'paused' && !run.pauseCause && !run.blockedHandoff && !run.stage && !run.discussion &&
+      !!(run.standalone || run.planning || run.implementation) && run.interaction?.active === true && run.interaction.origin === 'keyboard' &&
+      !(publication?.commandId === turn.commandId && publication.needsHuman) &&
+      turn.runId === run.id && this.assigned(run, turn.commandId) && this.owner(run.lockKey) === run.id &&
+      (turn.status === 'finished' || (turn.status === 'delivered' && !turn.completion)) && !!turn.sessionId && !!turn.sourceTurnId;
+  }
   beginInteraction(input: InteractionInput): void {
     const run = this.run(input.runId); const turn = this.execution(input.commandId);
-    if (!run || run.stage || (!run.implementation && !run.planning && !run.standalone) || run.status !== 'running' || run.pauseRequested || run.interaction?.fault ||
-      run.currentCommandId !== input.commandId || turn?.status !== 'delivered' || turn.agentId !== input.agentId ||
+    if (!run || !turn || run.stage || (!run.implementation && !run.planning && !run.standalone) ||
+      (input.terminalTurn ? input.purpose !== 'detail' || !this.canUpdateTerminal(run, turn) || input.terminalTurn.sourceTurnId === turn.sourceTurnId
+        : run.status !== 'running' || run.pauseRequested || run.interaction?.fault || turn.status !== 'delivered') ||
+      !this.assigned(run, input.commandId) || turn.agentId !== input.agentId ||
       turn.sessionId !== input.sessionId || turn.sourceTurnId !== input.sourceTurnId || (run.interaction?.revision ?? 0) !== input.expectedRevision ||
       run.participants.find((p) => p.id === input.agentId)?.registrationId !== input.registrationId) throw new AppError('INTERACTION_CHANGED', 'The current assignment or input revision changed. Refresh; nothing was sent.', 409);
-    run.interaction = { revision: input.expectedRevision + 1, active: true, fault: false };
+    const prior = run.interaction?.active ? run.interaction : undefined;
+    run.interaction = { ...prior, revision: input.expectedRevision + 1, active: true, fault: prior?.fault ?? false, requests: [...(prior?.requests ?? []), input.requestId] };
     this.saveRun(run);
   }
   rejectInteraction(id: string, prior: InteractionHold | undefined): void {
     const run = this.run(id)!;
     if (run.interaction?.fault) return;
-    if (run.interaction?.disposition) {
-      // A preflight refusal wrote no bytes. Only an earlier delivered input can retain this hold.
-      if (!prior?.active && !run.pauseRequested) this.reconcileInput(id, run.currentCommandId);
-      return;
-    }
+    if (run.interaction?.disposition) return; // Recheck the validated result after the preflight refusal.
     run.interaction = prior ? { ...prior, revision: run.interaction!.revision } : { revision: run.interaction!.revision, active: false, fault: false };
     this.saveRun(run);
   }
   reconcileInput(id: string, commandId: string): void {
     const run = this.run(id)!; const hold = run.interaction;
     if (run.currentCommandId !== commandId || run.status !== 'paused' || run.pauseRequested || !hold?.active || hold.fault || !hold.disposition) throw new AppError('CHECKPOINT_CHANGED', 'Input is not at a validated checkpoint.', 409);
-    const disposition = hold.disposition; hold.active = false; delete hold.disposition;
+    const disposition = hold.disposition; hold.active = false; delete hold.disposition; run.status = 'running'; delete run.recovery;
     if (disposition === 'complete') { this.stop(run, 'Input reviewed; validated task finished.', true); return; }
     if (disposition === 'automatic') {
       if (run.automaticTurns >= run.turnLimit) { this.stop(run, 'Automatic turn budget reached.'); return; }
@@ -229,7 +270,7 @@ export class WorkflowStore {
       if (run.automaticTurns >= run.turnLimit) { this.stop(run, 'Automatic turn budget reached.'); return; }
       this.schedulePlan(run, true); return;
     }
-    run.status = 'waiting'; run.reason = 'Input reviewed. The saved checkpoint is ready for its next decision.'; this.saveRun(run);
+    run.status = 'waiting'; run.reason = hold.priorReason ?? 'The saved checkpoint is ready for its next decision.'; this.saveRun(run);
   }
   restoreCheckpoint(id: string, commandId: string): void {
     const run = this.run(id)!;
@@ -240,7 +281,7 @@ export class WorkflowStore {
   /** Where a plain Send's input manifest lives: beside the assignments, outside every checkout. */
   manifestPath(commandId: string): string { return join(this.assignmentDirectory, `${commandId}.input.json`); }
   start(input: StartInput, participants: ManagedSession[], pairId: string | null, implementation?: ImplementationRun, planning?: PlanningRun, standalone?: StandaloneStart,
-    attachments: AttachmentDescriptor[] = [], discussion?: DiscussionRun): Execution {
+    attachments: AttachmentDescriptor[] = [], discussion?: DiscussionRun, stageFingerprint?: string): Execution {
     const first = participants.find((s) => s.id === input.agentId)!;
     // Validation before any durable write.
     const wire = discussion ? this.discussionWire(input.requestId) : implementation || planning ? '' : standalone && attachments.length ? manifestWire(input.requestId, this.manifestPath(input.requestId)) : wireText(input, first);
@@ -281,6 +322,7 @@ export class WorkflowStore {
         ...(attachments.length ? { attachments } : {}) };
       const turn: Execution = planning ? this.planTurn(run) : implementation ? this.commitTurn(run, first.id, implementation.request.kind !== 'review' ? 'work' : implementation.policy === 'peer' ? 'review_and_improve' : 'review', input.text ?? '', input.handoff === true, input.requestId) : { commandId: input.requestId, runId: run.id, agentId: first.id, input, wireText: wire,
         status: 'planned', sessionId: null, sourceTurnId: null, continuation: false, baselineProcesses: null, baselineWorktree: null };
+      if (stageFingerprint) turn.stageFingerprint = stageFingerprint;
       if (input.replaceDraft !== undefined) turn.input.replaceDraft = input.replaceDraft;
       if (planning && planning.required.length === 2) {
         this.saveExecution(this.planTurn(run, { agentId: planning.required[1]!, action: 'draft' }));
@@ -309,10 +351,20 @@ export class WorkflowStore {
   claim(id: string): Execution | null {
     return this.store.db.transaction(() => {
       const turn = this.execution(id); const run = turn && this.run(turn.runId);
-      if (!turn || !run || run.interaction?.active || run.status !== 'running' || !this.assigned(run, id) || turn.status !== 'planned' || (run.implementation && run.implementation.setup !== 'ready')) return null;
+      if (!turn || !run || run.pauseRequested || run.recovery || this.owner(run.lockKey) !== run.id ||
+          this.store.get(id) || run.interaction?.active || run.status !== 'running' || !this.assigned(run, id) ||
+          turn.status !== 'planned' || this.pendingEvents(id).length || (run.implementation && run.implementation.setup !== 'ready')) return null;
       if (this.store.db.prepare(`SELECT 1 FROM keyboard_sessions WHERE (json_extract(value,'$.live')=1 OR json_extract(value,'$.reconciliationRequired')=1) AND (json_extract(value,'$.scope.indexPath') IS NULL OR json_extract(value,'$.scope.indexPath')=?) LIMIT 1`).get(run.lockKey)) return null;
       turn.status = 'dispatching'; this.saveExecution(turn); return turn;
     }).immediate();
+  }
+  /** Persist before the transport's sending boundary so a surviving receipt retains its baseline. */
+  beforeDelivery(id: string, baselineProcesses: ProcessRecord[] | null, baselineWorktree: string | null) {
+    const turn = this.execution(id)!;
+    const run = this.run(turn.runId)!;
+    if (turn.status !== 'dispatching' || run.pauseRequested || run.status !== 'running' || this.owner(run.lockKey) !== run.id ||
+        !this.assigned(run, id) || run.interaction?.active) throw new AppError('RUN_PAUSED', 'The assignment changed before delivery.', 409);
+    this.saveExecution({ ...turn, baselineProcesses, baselineWorktree });
   }
   delivered(id: string, record: CommandRecord, baselineProcesses: ProcessRecord[] | null = null, baselineWorktree: string | null = null): void {
     this.store.db.transaction(() => {
@@ -351,7 +403,7 @@ export class WorkflowStore {
   }
   private updateDiscussion(run: RelayRun): void {
     const { turns, answers } = run.discussion!;
-    // A pause, restart or keyboard hold cannot be lifted by late evidence.
+    // A pause or keyboard hold cannot be lifted by late evidence.
     if (run.status === 'paused') return this.saveRun(run);
     if (!turns || run.pauseRequested || run.interaction?.active) return this.stop(run, 'Discussion paused. Inspect the answers and all writers before taking over.');
     const pending = turns.find(t => !t.error && !answers.some(a => a.commandId === t.commandId));
@@ -370,34 +422,40 @@ export class WorkflowStore {
    * `worktree` is the worktree digest read at this completion for a handoff instruction; null when not gathered or unreadable.
    * `stage` is the checkout's branch and HEAD read at a Stage relay completion; null when not gathered or unreadable. */
   receive(input: HookEvent, evidence: BackgroundEvidence | null = null, worktree: string | null = null, publication: PublicationResult | null = null, planCapture: PlanCapture | null = null,
-    stage: StageObservation | null = null, answer: AnswerCapture | null = null): HookReceipt {
+    stage: StageObservation | null = null, answer: AnswerCapture | null = null, recovering = false): HookReceipt {
     if (input.event === 'session_started') return { accepted: false, reason: 'Session startup is display evidence only.', event: null };
     if (!input.commandId || !input.sourceTurnId || !input.sessionId || !input.identity || input.event === 'outcome') {
       // Old hooks/follow-ups remain diagnostic only. They can never complete a newer command.
       return { accepted: false, reason: 'Uncorrelated lifecycle event; update hooks or reconcile manually.', event: null };
     }
-    const identity: unknown[] = [input.source, input.identity, input.sessionId, input.sourceTurnId, input.event];
-    if (input.completionSequence !== undefined) identity.push(input.completionSequence);
-    const key = hash(identity);
-    const { reporterPid: _reporterPid, ...semanticInput } = input;
-    const digest = hash(semanticInput); // reporterPid identifies the transient hook process, not the lifecycle event.
+    const { key, digest } = eventIdentity(input);
     return this.store.db.transaction(() => {
-      const row = this.store.db.prepare('SELECT digest,receipt FROM workflow_events WHERE id=?').get(key) as {digest:string;receipt:string|null} | undefined;
-      if (row && row.digest !== digest) {
-        const turn = this.execution(input.commandId!); if (turn) this.failTurn(this.run(turn.runId)!, turn, 'Conflicting payload for an existing lifecycle event.');
+      const row = this.store.db.prepare('SELECT digest,receipt,value FROM workflow_events WHERE id=?').get(key) as {digest:string;receipt:string|null;value:string} | undefined;
+      if (row && !sameEvent(input, digest, row)) {
+        const turn = this.execution(input.commandId!);
+        const run = turn && this.run(turn.runId);
+        if (run && turn && this.owner(run.lockKey) === run.id) this.failTurn(run, turn, 'Conflicting payload for an existing lifecycle event.');
         return { accepted: false, reason: 'Lifecycle event identity conflict.', event: null };
       }
       if (row?.receipt) return JSON.parse(row.receipt) as HookReceipt;
       if (!row) this.store.db.prepare('INSERT INTO workflow_events(id,command_id,digest,value) VALUES (?,?,?,?)').run(key, input.commandId, digest, json(input));
-      return this.apply(key, input, evidence, worktree, publication, planCapture, stage, answer);
+      return this.apply(key, input, evidence, worktree, publication, planCapture, stage, answer, recovering);
     }).immediate();
+  }
+  /** An exact retry is not a new native turn or a new writer. The reporting process may still be different. */
+  priorReceipt(input: HookEvent): HookReceipt | undefined {
+    if (!input.commandId || !input.sourceTurnId || !input.sessionId || !input.identity) return;
+    const { key, digest } = eventIdentity(input);
+    const row = this.store.db.prepare('SELECT digest,receipt,value FROM workflow_events WHERE id=? AND command_id=?')
+      .get(key, input.commandId) as {digest:string;receipt:string|null;value:string} | undefined;
+    if (row?.receipt && sameEvent(input, digest, row)) return JSON.parse(row.receipt);
   }
   /** Lifecycle events that arrived before the terminal transport returned. The caller gathers evidence per event. */
   pendingEvents(id: string): HookEvent[] {
     return (this.store.db.prepare('SELECT value FROM workflow_events WHERE command_id=? AND receipt IS NULL ORDER BY rowid').all(id) as {value:string}[])
       .map((row) => JSON.parse(row.value) as HookEvent);
   }
-  private apply(key: string, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null, publication: PublicationResult | null, planCapture: PlanCapture | null, stage: StageObservation | null, answer: AnswerCapture | null): HookReceipt {
+  private apply(key: string, input: HookEvent, evidence: BackgroundEvidence | null, worktree: string | null, publication: PublicationResult | null, planCapture: PlanCapture | null, stage: StageObservation | null, answer: AnswerCapture | null, recovering: boolean): HookReceipt {
     const done = (reason: string, event: TurnEvent | null = null, completion?: HookReceipt['completion']): HookReceipt => {
       const state = completion ?? (event && input.event === 'turn_complete' ? this.execution(input.commandId!)?.status === 'finished' ? 'finished' : 'pending' : undefined);
       const receipt: HookReceipt = { accepted: event !== null, reason, event, ...(state ? { completion: state } : {}) };
@@ -417,10 +475,18 @@ export class WorkflowStore {
     if (current?.registrationId !== participant.registrationId || input.source !== participant.agentType || !identityMatches(participant.identity, input.identity)) {
       this.failTurn(run, turn, 'Worker instance changed. Reconcile and re-register before continuing.'); return done(run.reason);
     }
-    if (turn.status === 'planned' || turn.status === 'uncertain' || turn.status === 'rejected') return done('Command was not confirmed delivered; manual reconciliation required.');
+    if (turn.status === 'planned') {
+      this.failTurn(run, turn, 'A native event named an unclaimed assignment. Inspect possible delivery before continuing.');
+      return done(run.reason);
+    }
+    if (turn.status === 'uncertain' || turn.status === 'rejected') return done('Command was not confirmed delivered; manual reconciliation required.');
     if (turn.status === 'dispatching') return { accepted: false, reason: 'Buffered until delivery is established.', event: null };
     if (turn.status === 'finished') return done('This command already has a completion.');
     if (turn.status === 'interrupted') return done('This command was interrupted; completion cannot resume it.');
+    if (recovering && (run.stage || run.discussion || run.standalone) && (!input.cliPid || !input.startedAt)) {
+      this.failTurn(run, turn, 'Recovery paused. Missing CLI or source turn evidence requires inspection.');
+      return done(run.reason);
+    }
     if (input.cliPid && input.cliPid !== participant.cliPid) { this.failTurn(run, turn, 'The CLI process changed. Reconcile this worker.'); return done(run.reason); }
     if (flat(input.prompt) !== flat(turn.wireText)) {
       if (input.event === 'turn_complete' && flat(input.prompt).includes(flat(turn.wireText))) {
@@ -442,6 +508,10 @@ export class WorkflowStore {
     if (input.source === 'claude' && input.event === 'turn_complete' && !turn.sourceTurnId) {
       this.failTurn(run, turn, 'No matching UserPromptSubmit acknowledgment. Update hooks and reconcile.'); return done(run.reason);
     }
+    if (turn.nativeStart && input.startedAt && turn.nativeStart !== input.startedAt) {
+      this.failTurn(run, turn, 'Native start time changed for the assigned command. Inspect the worker.'); return done(run.reason);
+    }
+    if (input.event === 'turn_started' && input.startedAt) turn.nativeStart = input.startedAt;
     turn.sessionId = input.sessionId!; turn.sourceTurnId = input.sourceTurnId!; this.saveExecution(turn);
     if (input.event === 'turn_started') return done('Source turn acknowledged.', this.asTurnEvent(input, participant.id, null));
     if (input.event === 'turn_interrupted') {
@@ -455,17 +525,20 @@ export class WorkflowStore {
     const event = this.asTurnEvent(input, participant.id, input.commandId!);
     this.store.addEvent(event);
     const background = input.backgroundState === 'unknown' && evidence ? evidence : { state: input.backgroundState, detail: null };
-    const recheckable = run.implementation && !run.pauseRequested && !run.interaction?.active &&
+    const recheckable = (run.implementation || (run.planning && turn.planning)) && !run.pauseRequested &&
       (run.status === 'running' || !!run.blockedHandoff);
-    if (recheckable && (input.settled !== true || background.state !== 'clear' || run.blockedHandoff)) {
+    if (recheckable && (recovering || input.settled !== true || background.state !== 'clear' || run.blockedHandoff?.commandId === turn.commandId)) {
+      const observed = publication?.publication ?? planCapture?.captured;
+      if (observed) turn.pendingResult ??= hash(observed);
+      this.saveExecution(turn);
       const gate = input.settled !== true ? 'Waiting for settled completion of the assigned turn.'
-        : background.state === 'active' ? 'Background work remains active; ownership was not transferred.'
-          : background.state !== 'clear' ? 'Background-work state is unknown; waiting for current evidence.'
-            : 'Clear completion recorded. Inspect every writer, then recheck the handoff.';
-      this.stop(run, gate);
+        : background.state === 'active' ? `Background work remains active${background.detail ? ` (${background.detail})` : ''}; ownership was not transferred.`
+          : background.state !== 'clear' ? 'Completion or background-work state is unknown; waiting for current evidence.'
+            : 'Clear completion recorded. Checking the handoff and all writers.';
+      run.status = 'paused'; run.reason = gate; run.currentCommandId = turn.commandId;
       run.blockedHandoff = { commandId: turn.commandId, revision: randomUUID(), backgroundState: background.state ?? 'unknown',
         ...(input.backgroundSummary ? { backgroundSummary: input.backgroundSummary } : {}),
-        publishedSha: publication?.publication?.sha ?? null, publicationError: publication?.error ?? null, gate };
+        publishedSha: publication?.publication?.sha ?? null, publicationError: publication?.error ?? planCapture?.error ?? null, gate };
       this.saveRun(run);
       return done(gate, event, input.settled === true && background.state === 'clear' ? 'finished' : 'pending');
     }
@@ -475,6 +548,10 @@ export class WorkflowStore {
       return done(run.reason, event);
     }
     turn.status = 'finished'; this.saveExecution(turn);
+    if (turn.planning || turn.implementation) {
+      this.finishAssignment(run, turn, publication, planCapture);
+      return done(run.reason, event);
+    }
     if (run.discussion) {
       const { answers } = run.discussion;
       if (!answer || 'error' in answer) this.failTurn(run, turn, answer?.error ?? 'No validated discussion answer.');
@@ -489,37 +566,7 @@ export class WorkflowStore {
       }
       return done(run.reason, event);
     }
-    if (run.implementation) {
-      if (!publication?.publication) { this.stop(run, publication?.error ?? 'No validated handoff result was found.'); return done(run.reason, event); }
-      this.consumePublication(run, turn, publication.publication, publication.archive);
-      return done(run.reason, event);
-    }
-    if (run.planning && turn.planning) {
-      if (!planCapture?.captured) { this.failTurn(run, turn, planCapture?.error ?? 'No validated planning result.'); return done(run.reason, event); }
-      turn.planning.captured = planCapture.captured; this.saveExecution(turn);
-      consumePlan(run.planning, planCapture.captured);
-      if (run.status === 'paused') this.saveRun(run);
-      else if (run.pauseRequested) this.stop(run, 'Planning result recorded. The run remains paused until reconciliation.');
-      else if (planCapture.captured.result.outcome === 'blocked') this.failTurn(run, turn, `Planner blocked: ${planCapture.captured.result.reason}`);
-      else if (run.planning.step === 'drafts' && !run.planning.next) {
-        const pending = Object.values(run.planning.drafts).find(d => d.status === 'running')!;
-        run.currentCommandId = pending.commandId;
-        run.reason = `Waiting for ${run.participants.find(p => p.id === pending.agentId)!.label}’s independent draft.`;
-        this.saveRun(run);
-      }
-      else if (run.interaction?.active) this.holdDisposition(run, 'plan');
-      else if (run.planning.next && run.autoContinue) {
-        if (run.automaticTurns >= run.turnLimit) this.stop(run, 'Automatic turn budget reached during planning.');
-        else this.schedulePlan(run, true);
-      } else {
-        run.status = 'waiting';
-        run.reason = run.planning.next ? 'Plan: ready for the next manual assignment.' : !planAgreed(run.planning) ? 'Plan objection: request changes or explicitly override the recorded disagreement.'
-          : `${run.planning.required.length === 1 ? 'Plan ready (solo; not independent consensus)' : 'Plan agreed by every required member'}. ${run.planning.request.requireApproval ? 'Awaiting your approval before Implementation.' : !run.planning.request.implementation.relay ? 'Choose Stage or Commit before implementation.' : !run.planning.request.implementation.branch ? 'Awaiting branch consent.' : run.autoContinue ? 'Checking the authorized Implementation transition.' : 'Awaiting manual continuation into Implementation.'}`;
-        this.saveRun(run);
-      }
-      return done(run.reason, event);
-    }
-    if (run.pauseRequested || run.status === 'paused') { this.stop(run, 'Turn finished; run remains paused until human takeover.'); return done(run.reason, event); }
+    if (run.pauseRequested || run.status === 'paused') return done(run.reason, event);
     if (run.stage && run.interaction?.active) { this.stop(run, 'Turn finished while keyboard input held this Stage relay; nothing more was scheduled. Inspect the agents and take over.'); return done(run.reason, event); }
     // Stage relay stays on the branch and commit it was confirmed on: a moved or unreadable checkout schedules and releases nothing.
     if (!run.standalone && !run.stage) { this.stop(run, 'This staging run predates branch-scoped Stage relay: its completion is recorded, but nothing more is dispatched. Inspect the agents and take over.'); return done(run.reason, event); }
@@ -565,13 +612,40 @@ export class WorkflowStore {
       this.stop(run, `Stage relay could not prepare the next turn. ${error.message}`);
       return done(run.reason, event);
     }
-    const next: Execution = { commandId: nextId, runId: run.id, agentId: partner.id, input: nextInput, wireText: wire,
+    const next: Execution = { commandId: nextId, previousCommandId: turn.commandId, ...(worktree ? { stageFingerprint: worktree } : {}), runId: run.id, agentId: partner.id, input: nextInput, wireText: wire,
       status: 'planned', sessionId: null, sourceTurnId: null, continuation: true, baselineProcesses: null, baselineWorktree: null };
     // Event receipt, new command, current-turn change, and budget are one SQLite transaction.
     run.currentCommandId = nextId; run.automaticTurns++;
     run.reason = objectionReason ? `Reviewer objected; correction scheduled for ${partner.label}.` : 'Next review scheduled by the server.';
     this.saveExecution(next); this.saveRun(run);
     return done('Exactly one continuation scheduled.', event);
+  }
+  private finishAssignment(run: RelayRun, turn: Execution, publication: PublicationResult | null, capture: PlanCapture | null) {
+    if (run.implementation) {
+      if (!publication?.publication) this.stop(run, publication?.error ?? 'No validated handoff result was found.');
+      else this.consumePublication(run, turn, publication.publication, publication.archive);
+      return;
+    }
+    if (!capture?.captured) return this.failTurn(run, turn, capture?.error ?? 'No validated planning result.');
+    turn.planning!.captured = capture.captured; this.saveExecution(turn);
+    const plan = run.planning!;
+    consumePlan(plan, capture.captured);
+    if (capture.captured.result.outcome === 'blocked') return this.failTurn(run, turn, `Planner blocked: ${capture.captured.result.reason}`);
+    if (run.status === 'paused' || run.pauseRequested) { this.saveRun(run); return; }
+    if (plan.step === 'drafts' && !plan.next) {
+      const pending = Object.values(plan.drafts).find(d => d.status === 'running')!;
+      run.currentCommandId = pending.commandId;
+      run.reason = `Waiting for ${run.participants.find(p => p.id === pending.agentId)!.label}’s independent draft.`;
+      this.saveRun(run);
+      return;
+    }
+    run.reason = plan.next ? 'Plan: ready for the next manual assignment.' : !planAgreed(plan) ? 'Plan objection: request changes or explicitly override the recorded disagreement.'
+      : `${plan.required.length === 1 ? 'Plan ready (solo; not independent consensus)' : 'Plan agreed by every required member'}. ${plan.request.requireApproval ? 'Awaiting your approval before Implementation.' : !plan.request.implementation.relay ? 'Choose Stage or Commit before implementation.' : !plan.request.implementation.branch ? 'Awaiting branch consent.' : run.autoContinue ? 'Checking the authorized Implementation transition.' : 'Awaiting manual continuation into Implementation.'}`;
+    if (run.interaction?.active) this.holdDisposition(run, 'plan');
+    else if (plan.next && run.autoContinue) {
+      if (run.automaticTurns >= run.turnLimit) this.stop(run, 'Automatic turn budget reached during planning.');
+      else this.schedulePlan(run, true);
+    } else { run.status = 'waiting'; this.saveRun(run); }
   }
   private discussionWire(commandId: string) {
     const path = join(this.assignmentDirectory, `${commandId}.json`);
@@ -611,13 +685,13 @@ export class WorkflowStore {
         baseline: plan.request.baseline.head, outputPath, inputRevision: next.action === 'draft' ? null : plan.current?.revision ?? null, inputHash: next.action === 'draft' ? null : plan.current?.hash ?? null } } };
   }
   private schedulePlan(run: RelayRun, automatic: boolean): void {
-    const turn = this.planTurn(run); run.currentCommandId = turn.commandId; run.status = 'running'; run.reason = `Plan: ${turn.planning!.identity.action} assigned.`;
+    const turn = this.planTurn(run); turn.previousCommandId = run.currentCommandId; run.currentCommandId = turn.commandId; run.status = 'running'; run.reason = `Plan: ${turn.planning!.identity.action} assigned.`;
     if (automatic) run.automaticTurns++;
     this.saveExecution(turn); this.saveRun(run);
   }
   private planBoundary(input: PlanDecision): RelayRun {
     const run = this.run(input.runId); const plan = run?.planning;
-    if (!run || !plan?.current || run.implementation || run.stage || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || plan.current.revision !== input.expectedRevision || plan.current.hash !== input.expectedHash || plan.briefRevision !== input.expectedBriefRevision || plan.policyRevision !== input.expectedPolicyRevision) throw new AppError('PLAN_CHANGED', 'This plan or its approval boundary changed. Review the current captured version.', 409);
+    if (!run || run.recovery || run.pauseRequested || !plan?.current || run.implementation || run.stage || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || plan.current.revision !== input.expectedRevision || plan.current.hash !== input.expectedHash || plan.briefRevision !== input.expectedBriefRevision || plan.policyRevision !== input.expectedPolicyRevision) throw new AppError('PLAN_CHANGED', 'This plan or its approval boundary changed. Review the current captured version.', 409);
     return run;
   }
   requestPlanChanges(input: PlanDecision): void {
@@ -668,6 +742,7 @@ export class WorkflowStore {
         turn = this.commitTurn(run, target.request.agentId, 'work', 'Implement the frozen plan within the recorded task scope.', target.request.handoff, target.request.requestId);
         run.reason = 'Plan frozen and authorized; Implementation branch setup pending.';
       }
+      turn.previousCommandId = run.currentCommandId;
       run.currentCommandId = turn.commandId; run.status = 'running';
       if (authority !== 'human') run.automaticTurns++;
       this.saveExecution(turn); this.saveRun(run); return turn;
@@ -685,6 +760,7 @@ export class WorkflowStore {
     }).immediate();
   }
   private consumePublication(run: RelayRun, turn: Execution, publication: Publication, archive: HandoffArchive | null): void {
+    const priorReason = run.reason;
     const impl = run.implementation!;
     turn.implementation!.published = publication; this.saveExecution(turn);
     this.saveJournal(run, turn, publication, archive);
@@ -712,7 +788,7 @@ export class WorkflowStore {
       if (author && author !== turn.agentId) impl.next = { agentId: author, action: 'work', text: 'Address the outstanding reviewer findings within the original task scope. Publish a revised proposal or a log-only report explaining what needs human direction.', handoff: true };
       run.reason = `Reviewer objected: ${entry.reason}`;
     }
-    if (run.pauseRequested || run.status === 'paused') { this.stop(run, `Turn publication recorded; run remains paused. ${run.reason}`); return; }
+    if (run.pauseRequested || run.status === 'paused') { run.reason = priorReason; this.saveRun(run); return; }
     if (entry.needsHuman) { impl.next = null; this.stop(run, `Human direction required: ${entry.reason ?? entry.summary}`); return; }
     if (!impl.next) { this.stop(run, run.reason, true); return; }
     // An explicit handoff requests its initial review even with subsequent automatic collaboration off.
@@ -731,6 +807,7 @@ export class WorkflowStore {
     const impl = run.implementation!; const next = impl.next!;
     impl.turn++; impl.next = null;
     const turn = this.commitTurn(run, next.agentId, next.action, next.text, next.handoff);
+    turn.previousCommandId = run.currentCommandId;
     run.currentCommandId = turn.commandId; run.status = 'running'; run.reason = 'Next implementation turn scheduled.';
     if (automatic) run.automaticTurns++;
     this.saveExecution(turn); this.saveRun(run);
@@ -738,30 +815,39 @@ export class WorkflowStore {
   continue(id: string, expectedCommandId: string): void {
     this.store.db.transaction(() => {
       const run = this.run(id);
+      if (run?.recovery || run?.pauseRequested) throw new AppError('HANDOFF_CHANGED', 'Inspect the recovery hold first.', 409);
       if (run?.planning && !run.implementation && !run.stage && run.status === 'waiting' && run.currentCommandId === expectedCommandId && run.planning.next) { run.restoredCheckpoint = false; this.schedulePlan(run, false); return; }
       if (!run?.implementation || run.status !== 'waiting' || run.currentCommandId !== expectedCommandId || !run.implementation.next) throw new AppError('HANDOFF_CHANGED', 'This manual handoff is no longer current. Refresh the run.', 409);
       run.restoredCheckpoint = false; this.scheduleCommit(run, false);
     }).immediate();
   }
-  /** One explicit decision consumes the retained completion and applies the frozen continuation policy once. */
-  recheck(id: string, commandId: string, revision: string, publication: PublicationResult, evidence: BackgroundEvidence | null): void {
+  /** The same retained, correlated completion is consumed at most once, regardless of what woke the check. */
+  recheck(id: string, commandId: string, revision: string, publication: PublicationResult | null, evidence: BackgroundEvidence | null, capture: PlanCapture | null = null): void {
     this.store.db.transaction(() => {
       const run = this.run(id); const turn = this.execution(commandId);
       const completion = turn?.completion;
       const background = completion?.source === 'codex' && completion.backgroundState === 'unknown' ? evidence?.state : completion?.backgroundState;
-      if (!run?.implementation || run.status !== 'paused' || run.pauseRequested || run.interaction?.active || completion?.settled !== true || background !== 'clear' ||
-        run.currentCommandId !== commandId || run.blockedHandoff?.revision !== revision || turn?.status !== 'delivered' || !turn.completion || !publication.publication) {
-        throw new AppError('HANDOFF_CHANGED', 'This blocked handoff is no longer current. Refresh and inspect the run.', 409);
+      const result = publication?.publication ?? capture?.captured;
+      if (!run || this.owner(run.lockKey) !== id || run.status !== 'paused' || run.pauseRequested || run.interaction?.fault ||
+        completion?.settled !== true || background !== 'clear' || run.blockedHandoff?.commandId !== commandId || run.blockedHandoff.revision !== revision ||
+        turn?.status !== 'delivered' || !result || turn.pendingResult !== hash(result)) {
+        throw new AppError('HANDOFF_CHANGED', 'This blocked handoff or its result changed. Refresh and inspect the run.', 409);
       }
-      delete run.blockedHandoff; run.status = 'running';
-      turn.status = 'finished'; this.saveExecution(turn);
-      this.consumePublication(run, turn, publication.publication, publication.archive);
+      delete run.blockedHandoff; delete run.recovery; run.status = 'running'; run.currentCommandId = commandId;
+      turn.status = 'finished'; delete turn.pendingResult; this.saveExecution(turn);
+      this.finishAssignment(run, turn, publication, capture);
+      const other = this.executionsFor(run).find(t => t.status === 'delivered' && t.completion);
+      if (other && run.status === 'running') {
+        run.blockedHandoff = { commandId: other.commandId, revision: randomUUID(), backgroundState: other.completion!.backgroundState ?? 'unknown',
+          gate: 'Waiting for the other planner’s exact completion.', publishedSha: null, publicationError: null };
+        run.status = 'paused'; run.reason = run.blockedHandoff.gate; this.saveRun(run);
+      }
     }).immediate();
   }
   changePolicy(input: PolicyChange): void {
     this.store.db.transaction(() => {
       const run = this.run(input.runId); const impl = run?.implementation;
-      if (!run || !impl || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || impl.revision !== input.expectedRevision || !impl.next || run.participants.length !== 2) throw new AppError('POLICY_BOUNDARY', 'Policy changes require the current settled manual handoff. Refresh the run.', 409);
+      if (!run || run.recovery || !impl || run.status !== 'waiting' || run.currentCommandId !== input.expectedCommandId || impl.revision !== input.expectedRevision || !impl.next || run.participants.length !== 2) throw new AppError('POLICY_BOUNDARY', 'Policy changes require the current settled manual handoff. Refresh the run.', 409);
       if (input.policy === 'worker_reviewer' && !run.participants.some((p) => p.id === input.workerId)) throw new AppError('INVALID_ROLE', 'Choose one group member as the worker.', 409);
       const reviewer = input.policy === 'worker_reviewer' ? run.participants.find((p) => p.id !== input.workerId)!.id : run.participants.find((p) => p.id !== impl.candidateAuthor)!.id;
       if (impl.next.action !== 'work' && reviewer === impl.candidateAuthor) throw new AppError('SELF_REVIEW', 'The candidate author cannot become its independent reviewer. Keep that member as worker until this candidate is reviewed.', 409);
@@ -781,6 +867,7 @@ export class WorkflowStore {
   pause(id: string, reason?: string): void {
     this.store.db.transaction(() => { const run = this.run(id); if (!run) throw new AppError('NOT_FOUND', 'Run not found.', 404);
       if (!['running','waiting','paused'].includes(run.status)) return;
+      if (run.pauseCause === 'user' && reason) return;
       run.pauseRequested = true;
       const actor = backgroundAuthorization()?.decision === 'policy' ? decisionActor() : 'the user';
       this.stop(run, reason ?? `Paused by ${actor}. This does not interrupt an agent or release ownership.`, false, reason === undefined ? 'user' : undefined);
@@ -794,17 +881,95 @@ export class WorkflowStore {
       if (this.executionsFor(run).some(t => t.status === 'dispatching')) throw new AppError('DELIVERY_PENDING', 'Wait for the in-flight terminal delivery before taking over.', 409);
       const delivery = this.store.activeFor(run.repository);
       if (delivery) this.store.release(delivery);
+      this.audit(run, 'takeover', this.cause(run), hash(run)); delete run.recovery;
       run.status = 'stopped'; run.reason = `${decisionActor()} takeover acknowledged. No command was replayed or process interrupted.`; this.saveRun(run);
       this.store.db.prepare('DELETE FROM workflow_owners WHERE run_id=?').run(id);
     }).immediate();
   }
-  recover(): void {
-    for (const run of this.runs().filter((r) => ['running','waiting','paused'].includes(r.status))) {
-      if (run.implementation?.setup === 'applying') run.implementation.setup = 'uncertain';
-      for (const turn of this.executionsFor(run)) {
-        if (turn.status === 'dispatching') { turn.status = 'uncertain'; this.saveExecution(turn); }
+  private deliveredTo(turn: Execution, actor: ManagedSession) {
+    const receipt = this.store.get(turn.commandId);
+    const text = turn.input.kind === 'relay' ? actor.relayPrompt + (turn.input.text ? `: ${turn.input.text}` : '') : turn.input.text;
+    return receipt?.status === 'delivered' && receipt.id === turn.commandId && receipt.agentId === turn.agentId &&
+      actor.id === turn.agentId && receipt.kind === turn.input.kind && receipt.text === text?.replace(/\r\n?/g, '\n') &&
+      receipt.handoff === (turn.input.kind === 'relay' || !!turn.input.handoff);
+  }
+  isCorrelated(turn: Execution) {
+    const run = this.run(turn.runId);
+    const actor = (turn.planning ? run?.planning?.participants : run?.participants)?.find(p => p.id === turn.agentId);
+    if (!actor || !this.deliveredTo(turn, actor)) return false;
+    const rows = this.store.db.prepare('SELECT value,receipt FROM workflow_events WHERE command_id=? AND receipt IS NOT NULL').all(turn.commandId) as {value:string;receipt:string}[];
+    const matches = rows.filter(row => JSON.parse(row.receipt).accepted).map(row => JSON.parse(row.value) as HookEvent);
+    const c = turn.completion;
+    return !!c && matches.some(e => hash(e) === hash(c)) && (c.source !== 'claude' || matches.some(e => e.event === 'turn_started' &&
+      e.sessionId === c.sessionId && e.sourceTurnId === c.sourceTurnId && e.cliPid === c.cliPid && e.startedAt === c.startedAt));
+  }
+  private cause(run: RelayRun) {
+    return run.pauseCause ?? (run.blockedHandoff ? 'completion' : run.interaction?.active ? run.interaction.origin ?? 'interaction' : run.recovery?.state ?? run.status);
+  }
+  private audit(run: RelayRun, action: string, cause: string, evidence: string) {
+    this.store.db.prepare('INSERT OR IGNORE INTO recovery_decisions VALUES (?,?,?,?,?,?)').run(run.id, run.currentCommandId, action, cause, evidence, now());
+  }
+  /** The activity and input observations are local to this backend. Compare them again *inside* the owner transaction. */
+  decideRecovery<T>(snapshot: RelayRun, evidence: string, current: () => string, action: string, cause: string, apply: (run: RelayRun) => T): T {
+    return this.store.db.transaction(() => {
+      const run = this.run(snapshot.id);
+      if (!run || run.pauseRequested || this.owner(run.lockKey) !== run.id || json(run) !== json(snapshot) || current() !== evidence)
+        throw new AppError('HANDOFF_CHANGED', 'New input, activity or a changed assignment invalidated this handoff. Inspect it again.', 409);
+      this.audit(run, action, cause, evidence);
+      delete run.recovery;
+      this.saveRun(run);
+      return apply(run);
+    }).immediate();
+  }
+  reportRecovery(snapshot: RelayRun, report: Omit<NonNullable<RelayRun['recovery']>, 'revision'>): void {
+    this.store.db.transaction(() => {
+      const run = this.run(snapshot.id);
+      if (!run || run.pauseRequested || this.owner(run.lockKey) !== run.id || json(run) !== json(snapshot)) return;
+      if (run.recovery && hash({ ...run.recovery, revision: undefined }) === hash(report)) return;
+      if (report.state === 'confirm') this.audit(run, 'prompt', this.cause(run), hash([report.result, report.next, run.interaction?.requests, run.interaction?.keyboardIds]));
+      run.recovery = { ...report, revision: randomUUID() };
+      this.saveRun(run);
+    }).immediate();
+  }
+  releaseUnusedInput(id: string) {
+    const run = this.run(id)!;
+    if (!run.interaction?.active || run.interaction.fault || run.pauseRequested || run.interaction.disposition) return;
+    run.interaction = { revision: run.interaction.revision, active: false, fault: false };
+    this.saveRun(run);
+  }
+  /** Classify all durable owners before any asynchronous recovery. Only a transport receipt can resolve a claim. */
+  recover(): string[] {
+    const ids = ownedRunIds(this.store.db);
+    for (const id of ids) this.store.db.transaction(() => {
+      const run = this.run(id);
+      if (!run || this.owner(run.lockKey) !== id) return;
+      let issue: string | undefined;
+      if (!this.execution(run.currentCommandId) || this.assignedIds(run).some(command => !this.execution(command)))
+        issue = 'A saved assignment is missing. Inspect the checkout before taking control.';
+      if (run.implementation?.setup === 'applying') {
+        run.implementation.setup = 'uncertain';
+        issue = 'Branch setup was interrupted. Inspect the checkout before proceeding.';
       }
-      this.stop(run, 'Backend restarted. Reconcile this run before starting another; nothing was replayed.', false, 'restart');
-    }
+      for (const turn of this.executionsFor(run)) {
+        if (turn.status === 'dispatching' || turn.status === 'delivered') {
+          const actor = run.participants.find(p => p.id === turn.agentId);
+          if (actor && this.deliveredTo(turn, actor)) {
+            if (turn.status === 'delivered') continue;
+            turn.status = 'delivered';
+          } else { turn.status = 'uncertain'; issue = 'Delivery may have occurred before restart. Inspect the terminal. The command will not be replayed.'; }
+          this.saveExecution(turn);
+        }
+      }
+      if (run.status === 'waiting' && run.autoContinue && run.planning && !run.planning.request.requireApproval &&
+          planAgreed(run.planning) && run.planning.request.implementation.relay && run.planning.request.implementation.branch &&
+          !this.execution(run.currentCommandId)?.completion?.cliPid)
+        issue ??= 'Missing native process evidence at the automatic Plan transition. Inspect the assignments.';
+      if (run.stage && run.status === 'running' && run.participants.some(p => !p.cliPid))
+        issue ??= 'Stage relay paused on restart. Missing CLI generation evidence requires inspection.';
+      if (issue && !run.pauseRequested && run.status !== 'paused') this.stop(run, issue, false, 'restart');
+      else if (issue) this.saveRun(run);
+      if (run.blockedHandoff) { run.blockedHandoff.revision = randomUUID(); this.saveRun(run); }
+    }).immediate();
+    return ids;
   }
 }

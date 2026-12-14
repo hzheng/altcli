@@ -1,7 +1,7 @@
 # AltCLI architecture decisions
 
 **December 13, 2026.** [Shared Control and discussion](#shared-control-and-discussion)
-records D58–D60. The local console shares one request across the checked agents.
+records D58–D61. The local console shares one request across the checked agents.
 With two participants, Discuss starts both answers together and Plan starts
 both initial drafts together. Later Plan turns and implementation run one at a time.
 
@@ -97,6 +97,7 @@ Terminal focus controls observation. The request, participants and roles determi
 | [D59 · Discuss](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#independent-discussion-answers) | One or two agents answer independently. With two, neither waits for the other’s answer. The controller waits for all dispatched turns and pauses on failure or uncertainty. Only the owner can start a follow-up. |
 | [D28 · Initial drafts](docs/adr/ADR-0017-phase-orchestration-and-evidence.md) | Two planners draft concurrently even under manual continuation. One planner combines both verified drafts. Reviews and revisions then alternate. Solo planning produces one recommendation. |
 | [D60 · Plan & Implement](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) | Entry into implementation requires the authorized plan, an explicit eligible Stage or Commit choice and branch consent. Only one agent acts at a time. |
+| [D61 · Handoff recovery](docs/adr/ADR-0017-phase-orchestration-and-evidence.md#handoff-recovery-december-13-2026) | Recover authorized unsent work once. Preserve owner decisions and inspect ambiguous sends. |
 
 See the [collaboration checks](docs/TESTING.md#shared-control-and-collaboration) for release validation.
 
@@ -216,3 +217,4 @@ Use these labels when implementing:
 | D58 | One Control pane per worktree. Selected agents receive the same brief on their first turn, alongside any incoming change. Terminal focus never selects the recipients. | December 13, 2026 · Implemented locally. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#shared-control-for-a-worktree), ADR-0014 and ADR-0020 |
 | D59 | Discuss collects one independent answer per selected agent. Two agents start together. The user selects answers to include and reviews the next prompt before explicitly starting another request. | December 13, 2026 · Implemented locally. [ADR-0015](docs/adr/ADR-0015-collaboration-policies-and-solo.md#discuss-and-reuse-answers) and ADR-0017 |
 | D60 | Plan & Implement requires an explicit eligible handoff before coding. Stage remains peer-only. Commit keeps task-branch and role requirements. Approval, branch consent and automatic collaboration remain separate. | December 13, 2026 · Implemented locally. [ADR-0016](docs/adr/ADR-0016-plan-phase-and-approval.md#implementation-policy-and-scope) and ADR-0014 |
+| D61 | Startup, correlated completion and input settlement use one server decision. Schema 28 preserves keyboard evidence and counts recovery decisions. Stage retains its manual-input restriction. | December 13, 2026 · Implemented locally. ADR-0011, ADR-0017 and ADR-0020. Installed-host validation pending. |

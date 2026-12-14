@@ -133,14 +133,16 @@ checkout. A relay handoff can replace unsent text in the recipient’s prompt.
 
 The activity line follows commands, runs, agent work and Background actions across
 tabs. **Attention** opens the inbox for issues that need a decision. **Pause controller**
-stops scheduling later handoffs while the current agent can keep working. A backend
-restart or uncertain delivery leaves the run paused for inspection. [Pause and recovery](docs/SETUP.md#pause-and-recovery)
+stops scheduling later handoffs while the current agent can keep working. After a restart,
+AltCLI checks each owned run. A verified, unsent handoff can proceed with the browser
+closed. A possible delivery stays held. If typing needs your decision, open **Review
+handoff** in Console or return through **Attention**. [Pause and recovery](docs/SETUP.md#pause-and-recovery)
 
 **Automatic agent recovery** is on by default. After a restart, AltCLI can reopen a
 confirmed missing, recovery-ready agent under its last verified tmux name using its
 saved conversation ID. An unresolved provider confirmation keeps the checkout reserved.
 In **Projects → worktree → Agents**, you can select a saved conversation to resume or
-preview a fresh recreation. Recovering an agent leaves its workflow paused. [Agent recovery](docs/SETUP.md#agent-recovery)
+preview a fresh recreation. A replacement agent cannot inherit a running assignment. [Agent recovery](docs/SETUP.md#agent-recovery)
 
 **Agents → CLI installations** sets live launcher defaults for Codex, Claude Code and Antigravity CLI and previews upgrades for recognized installations. [CLI installations](docs/SETUP.md#cli-installations)
 

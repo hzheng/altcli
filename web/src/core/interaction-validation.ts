@@ -12,10 +12,17 @@ function nativeId(value: unknown): string {
 }
 export function parseInteraction(value: unknown): InteractionInput {
   const b = object(value);
-  if (Object.keys(b).some((k) => !['requestId','runId','commandId','agentId','registrationId','sessionId','sourceTurnId','expectedRevision','confirmPresent','purpose','text','key','confirmInterrupt'].includes(k))) throw new AppError('UNKNOWN_FIELD', 'Unknown interaction field.');
+  if (Object.keys(b).some((k) => !['requestId','runId','commandId','agentId','registrationId','sessionId','sourceTurnId','terminalTurn','expectedRevision','confirmPresent','purpose','text','key','confirmInterrupt'].includes(k))) throw new AppError('UNKNOWN_FIELD', 'Unknown interaction field.');
   if (b.confirmPresent !== true) throw new AppError('PRESENCE_REQUIRED', 'Inspect this terminal before sending input.');
   if (!['detail','answer','key'].includes(String(b.purpose))) throw new AppError('INVALID_PURPOSE', 'Unknown input purpose.');
   const result: InteractionInput = { requestId: requestId(b.requestId), runId: requestId(b.runId), commandId: requestId(b.commandId), agentId: agentId(b.agentId), registrationId: requestId(b.registrationId), sessionId: nativeId(b.sessionId), sourceTurnId: nativeId(b.sourceTurnId), expectedRevision: revision(b.expectedRevision), confirmPresent: true, purpose: b.purpose as InteractionInput['purpose'] };
+  if (b.terminalTurn !== undefined) {
+    const turn = object(b.terminalTurn);
+    if (b.purpose !== 'detail' || Object.keys(turn).some(k => !['sourceTurnId','startedAt'].includes(k)) ||
+        typeof turn.startedAt !== 'string' || !Number.isFinite(Date.parse(turn.startedAt)) || new Date(turn.startedAt).toISOString() !== turn.startedAt)
+      throw new AppError('INVALID_TURN', 'Only an update can target a verified terminal follow-up.');
+    result.terminalTurn = { sourceTurnId: nativeId(turn.sourceTurnId), startedAt: turn.startedAt };
+  }
   if (b.purpose === 'key') {
     if (b.confirmInterrupt !== undefined && b.confirmInterrupt !== true) throw new AppError('INTERRUPT_CONFIRMATION', 'Interrupt confirmation must be true when supplied.');
     if (b.text !== undefined || !['Enter','Escape'].includes(String(b.key))) throw new AppError('INVALID_KEY', 'Choose Enter or Escape.');

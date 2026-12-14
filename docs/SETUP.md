@@ -125,7 +125,7 @@ or recovery of SSH and other system services.
 
 ### Upgrade an existing store
 
-The current SQLite schema is **27**. From the repository root, run
+The current SQLite schema is **28**. From the repository root, run
 `npm --prefix web run upgrade:check` to read the installed store version, migration
 target and any pre-registry settlement blockers. Stop the old backend after active
 deliveries settle. An upgrade of an existing versioned store creates a private
@@ -140,9 +140,10 @@ the backup with its matching application version while nothing is in flight.
 | 25 | Logical agent identities, running intent and saved provider conversations for recovery |
 | 26 | Persisted host preferences for automatic agent recovery and Stage relay availability |
 | 27 | Runtime CLI defaults and confirmed installation upgrade records |
+| 28 | Per-generation keyboard receipts and durable handoff recovery decisions |
 
-On restart, owned runs pause and interrupted deliveries or launches can require
-inspection. Check **Attention** and the affected checkout before starting new work.
+On restart, the controller checks each owned run. Interrupted deliveries or
+launches can require inspection. Check **Attention** and the affected checkout before starting new work.
 [Background storage](BACKGROUND-ASSISTANT.md#storage-upgrade-and-recovery) · [Agent recovery](#agent-recovery)
 
 ### Upgrade to store schema 20
@@ -465,17 +466,19 @@ documents as part of finishing a task.
 
 ## Pause and recovery
 
-Unknown completion, background work or changed agent identity pauses the run.
-An Implementation run paused only at its completion/background gate offers
-**Recheck and relay** after inspection. It requires current correlated clear
-evidence and revalidates the publication and checkout; refreshing the page never
-resumes it. See [the handoff recovery rules](WORKFLOWS.md#a-published-handoff-waiting-for-completion).
+After a restart, AltCLI observes surviving workers in place and can send a verified
+unsent assignment. It preserves explicit pauses and outstanding decisions.
+Check **Attention** for a pending observation or missing evidence. Use **Recheck
+handoff** after inspecting a blocker. When manual input needs your decision,
+**Review handoff…** shows which keyboards will stop and what comes next. See
+[Recovering a handoff](WORKFLOWS.md#recovering-a-handoff).
+
 Inspect the agents, then use **Take control…** in **Control access** (one confirmation) before manual intervention; **Pause controller** on the run stops scheduling.
 Pause prevents further scheduling but does not interrupt workers or retract input;
 explicit takeover releases ownership after inspection. Never send a replacement
 command just because an HTTP response failed.
 
-A backend restart pauses owned runs without replay. Closing or locking a browser
+Closing or locking a browser
 does not pause them. Resolve outstanding work before starting another run.
 
 ## Stage relay

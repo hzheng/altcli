@@ -26,9 +26,9 @@ export function launchItems(db: DB): Map<string, LaunchInstance> {
 /** Helper's table belongs to the app plane and is absent from a bare Store. */
 export const helperInstances = (db: DB): GlobalAIInstance[] => exists(db, 'global_ai_instances')
   ? readable<GlobalAIInstance>(db.prepare('SELECT value FROM global_ai_instances').all() as { value: string }[]) : [];
-/** Only a paused or waiting run can need the human; reading its turn and checkpoint is skipped otherwise. */
+/** Include startup holds before a planned turn is claimed, even when the run is still marked running. */
 export function deriveRun(db: DB, run: RelayRun): Derived | null {
-  return run.status === 'paused' || run.status === 'waiting' ? runAttention(run, loadExecution(db, run.currentCommandId), loadCheckpoint(db, run.id)) : null;
+  return run.recovery || run.status === 'paused' || run.status === 'waiting' ? runAttention(run, loadExecution(db, run.currentCommandId), loadCheckpoint(db, run.id)) : null;
 }
 /** Records a source's semantic fingerprint in the caller's transaction, so a rolled-back transition leaves no marker. A changed
  * fingerprint raises the source's monotonic version and marks it pending; an empty fingerprint means no attention is needed.

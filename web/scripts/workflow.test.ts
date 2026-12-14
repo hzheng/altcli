@@ -488,7 +488,7 @@ test('a process started during a Codex turn that is still alive is active backgr
 });
 test('process evidence never substitutes for a missing Claude payload, a missing baseline, or an unreadable tree', async () => {
   const command = start({ agentId: 'claude', pairId: pair().id, autoContinue: true }); await plane.submit(command);
-  assert.equal(plane.workflow.execution(command.requestId)!.baselineProcesses, null);
+  assert.deepEqual(plane.workflow.execution(command.requestId)!.baselineProcesses, []); // An empty host process tree cannot clear Claude's registry.
   await complete(command.requestId, { backgroundState: 'unknown' });
   assert.equal(plane.workflow.run(command.requestId)!.status, 'paused'); stopped(command.requestId);
   adapter.processes = async () => { throw new Error('ps unavailable'); };
@@ -678,8 +678,13 @@ test('restart pauses durable runs and never replays a delivery', async () => {
   await complete(command.requestId); assert.equal(sent.length, 1); assert.equal(plane.workflow.run(command.requestId)!.status, 'paused');
   assert.match(plane.workflow.run(command.requestId)!.reason, /paused/);
 });
-test('active execution survives more than thirty commands in another project', async () => {
-  const long = start(); await plane.submit(long);
+test('recovery observes Stage beyond recent history while another checkout stays paused', async () => {
+  for (const [i, s] of store.sessions().entries()) {
+    const cliPid = String(100 + i);
+    adapter.foregrounds.set(s.id, cliPid);
+    store.saveSession({ ...s, cliPid } as ManagedSession);
+  }
+  const long = start({ autoContinue: true }); await plane.submit(long);
   await plane.register({ paneId: '%3', label: 'Other Codex' });
   // Use plain Sends on the other worktree to advance history independently of the active Stage relay.
   for (let i = 0; i < 35; i++) {
@@ -691,8 +696,25 @@ test('active execution survives more than thirty commands in another project', a
   const state = await plane.state(); assert.equal(state.commands.some((c) => c.id === long.requestId), false);
   assert.ok(state.executions.some((e) => e.commandId === long.requestId));
   assert.ok(state.runs.some((r) => r.id === long.requestId && r.status === 'running'));
-  await complete(long.requestId, { outcome: 'accept_without_improvement' });
+  const other = state.groups.find(g => g.cwd === '/demo/other')!, paused = randomUUID();
+  await plane.submitStandalone({ requestId: paused, groupId: other.id, groupRevision: other.revision, agentId: 'other-codex',
+    registrations: { 'other-codex': (store.sessions().find(s => s.id === 'other-codex') as ManagedSession).registrationId },
+    policy: 'solo', text: 'Do not replay', confirmReady: true });
+  plane.action({ runId: paused, action: 'pause' });
+  const config = plane.config, deliveries = sent.length;
+  store.close(); store = new Store(directory);
+  plane = new ControlPlane(new Controller(config, store, adapter), () => worktree()); await plane.recovered;
+  assert.equal(sent.length, deliveries);
+  const worker = plane.workflow.run(long.requestId)!;
+  assert.equal(worker.status, 'running', worker.reason);
+  await complete(long.requestId, { cliPid: worker.participants.find(s => s.id === 'codex')!.cliPid!, startedAt: '2026-12-13T12:00:00.000Z' });
+  const next = plane.workflow.run(long.requestId)!;
+  assert.equal(sent.length, deliveries + 1, next.recovery?.detail);
+  assert.equal(sent.at(-1)?.agent, 'claude');
+  await complete(next.currentCommandId, { outcome: 'accept_without_improvement' });
   assert.equal(plane.workflow.run(long.requestId)!.status, 'completed');
+  assert.equal(plane.workflow.run(paused)!.pauseCause, 'user');
+  assert.equal(plane.workflow.owner('/demo/other/.git/index'), paused);
 });
 test('budget and immutable participants do not depend on any browser', async () => {
   const command = start({ pairId: pair().id, autoContinue: true }); await plane.submit(command);
