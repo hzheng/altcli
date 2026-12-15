@@ -20,8 +20,10 @@ requirements as well as bugs.
 | What follows? | You choose which answers to reuse and edit the next request | After both drafts pass verification, the agents take turns combining, reviewing and revising one plan | With relay enabled, the reviewer checks the changes against your request |
 | When can project files change? | Never | Once the plan, handoff and branch are authorized | On the first work turn |
 
-With one agent, **Discuss** returns one answer, **Plan & Implement** produces
-one recommendation and **Implement** runs without a peer review.
+Use the checkboxes at the bottom of Control for this request. Your saved group
+stays intact. **Plan & Implement** currently needs exactly two agents, even in a
+larger group. **Discuss** and **Implement** take one or two. With one agent,
+Discuss returns one answer and Implement hides peer review.
 
 ### Who edits and who reviews?
 
@@ -64,7 +66,7 @@ agent launches. For a read-only first look, set
    **Add agent…** under **External agents**, inspect the pane and directory, then confirm.
    To start a new CLI, save a profile in **Agents → Workspace agents → Profiles**, then
    choose **Launch agents…** on the worktree and confirm the launch preview.
-3. Use the agent checkboxes to select one or two group members, then choose **Open console**.
+3. Use the agent checkboxes to save group membership, then choose **Open console**.
    Group members must run at the root of the same checkout. You can also add a pane
    in a subdirectory or outside Git for terminal access under **Managed directory agents**.
    [Projects, worktrees and groups](docs/SETUP.md#select-a-project-worktree-and-group)
@@ -85,45 +87,55 @@ keep the worker first. Changing terminal focus preserves the request and recipie
 
 ## Send work or request a review
 
-In **Control**, select **Implement**. Review the agent names, checkout and consequences,
-then check **Ready to send** for Stage or **Ready for implementation** for
-committed work.
+In **Control**, select **Implement**. Review the agent names, checkout and consequences.
+The labeled action confirms a routine request. A separate check appears when you
+would override a hold, create a branch, replace a commit or include existing changes.
 
 | What you want | What to choose |
 | --- | --- |
-| Give one agent an instruction | Enter it, set **After send → Nothing**, and choose **Send**. |
-| Review uncommitted changes | With two peers, choose **Stage-relay review by [agent]**. The instruction box takes optional review context. To have one agent do new work first, use **After send → Stage relay**. |
-| Work on a task branch and publish a handoff commit | Use **After send → Commit**, or **Commit & relay** to have the peer review the new commit. Leave the instruction empty on a dirty checkout to snapshot the staged, unstaged and nonignored untracked changes as they stand. |
+| Give one agent an instruction | Choose **After send → Nothing**, leave **Relay** unchecked and choose **Send**. |
+| Review uncommitted changes | With two peers, choose **Nothing** and check **Relay**. Use **Send** for new work or **Stage-relay review by [agent]** to review existing changes. |
+| Work on a task branch and publish a handoff commit | Choose **After send → Commit**. Check **Relay** for a peer review. Leave the instruction empty on a dirty checkout to snapshot the staged, unstaged and nonignored untracked changes as they stand. |
+| Fold work into the latest eligible local task commit | Choose **Squash to last commit**, verify the displayed tip and confirm it is unpublished. **Relay** reviews the combined commit. |
 | Review existing commits | Select the reviewer, expand **Committed review**, inspect the **Review baseline** and send the displayed range for review. |
 
-**Stage relay** is the default on `main` and the locally recorded default branch.
-On a task branch, two peers can switch from **Commit relay** to **Stage relay** for
-one run. Changing the branch or HEAD pauses a Stage run.
+With **Relay** checked, **Nothing** uses Stage relay. **Commit** and
+**Squash to last commit** use Commit relay. Two peers start with **Nothing**
+on `main` or the locally recorded default branch and **Commit** on task branches.
+Changing the branch or HEAD pauses a Stage run.
 **Run settings** controls automatic continuation and the turn
 limit. [Stage relay](docs/SETUP.md#stage-relay) · [Committed work and review](docs/SETUP.md#2--implementation)
 
 For **Discuss**, enter a question, check one or both names beside **Ask**,
-confirm readiness and choose **Ask**. Each agent receives the same question
+check that the prompts are empty and choose **Ask**. Each agent receives the same question
 without the other’s answer or permission to edit the checkout. If a response
 fails verification, AltCLI waits for the other dispatched turn and pauses
-for inspection. Select the answers you want, choose **Add selected answers
+for inspection. Collapse **Independent answers** to keep Control in view.
+Select the answers you want, choose **Add selected answers
 to request** and edit the attributed text. Only starting a new request sends it.
 
 To **plan first**, select **Plan & Implement** in a clean checkout. Fill in
-**Task brief**, choose **After planning**, check **Ready for planning** and choose
+**Task brief**, choose **After planning** and choose
 **Start Plan**. Two planners start together even with automatic collaboration off.
-After both drafts are verified, the first panel’s agent combines them and
+After both drafts are verified, the first selected planner combines them and
 the agents take turns refining the plan. In manual mode, use **Next turn**
 for each of these steps. All planning documents stay outside the checkout.
 Approval is required by default. Automatic entry requires
 advance confirmation of the handoff and branch, waived approval and automatic
 collaboration. Stage requires two peers and text only. Commit requires a task
-branch and supports solo work. A Plan brief for Commit, standalone instruction
+branch. A Plan brief for Commit, standalone instruction
 or new committed-work instruction can include PNG or JPEG attachments.
 [Planning workflow](docs/SETUP.md#1--plan)
 
+While work is underway, use **Add detail to this task**. During discussion or
+parallel planning, all agents with an acknowledged active turn start checked.
+Choose who gets the update and send once. AltCLI never queues it for a future turn.
+Review live updates before continuing. A Stage update stops further handoffs.
+
 ## Terminals, attention and recovery
 
+Use **■** in an agent’s toolbar to send one Ctrl+C immediately. Automation
+stays held for inspection. Check the terminal to see whether the agent stopped.
 In each terminal, **Display** observes the pane. The keyboard
 toggle enables typing into it. Multiple connections can type into the same pane.
 Manual input holds automation for that worktree, or across the host when its worktree

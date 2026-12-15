@@ -167,6 +167,7 @@ const ownerRoutes: Record<string, string[]> = {
   'runs': ['POST'],
   'sessions/[id]': ['DELETE', 'PATCH'],
   'sessions/clear-context': ['POST'],
+  'sessions/interrupt': ['POST'],
   'sessions': ['POST'],
   'state': ['GET'],
   'terminals/[id]/close': ['POST'],

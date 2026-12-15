@@ -12,7 +12,7 @@ export interface TerminalAdapter {
   preflight(session: SessionRegistration): Promise<void>;
   /** Any failure after this method begins must be treated as uncertain delivery. */
   send(session: SessionRegistration, text: string, options?: { replaceDraft?: boolean }): Promise<void>;
-  press(session: SessionRegistration, key: 'Enter' | 'Escape'): Promise<void>;
+  press(session: SessionRegistration, key: 'Enter' | 'Escape' | 'C-c'): Promise<void>;
   /** Live processes under or attached to the pane, read-only, as current background-work evidence. */
   processes(session: SessionRegistration): Promise<ProcessRecord[]>;
   /** Exact backend PID and launch ancestry, with every other process retained as work; null for other panes. */

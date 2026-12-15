@@ -5,7 +5,7 @@ import type { AttachmentReceipt } from '../src/contracts/attachments';
 import type { PlanStart } from '../src/contracts/planning';
 import type { StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { chooseWorktree, selectAgent, openCard, readiness, showSurface } from './ui';
+import { afterSend, chooseAfter, chooseWorktree, selectAgent, openCard, readiness, showSurface } from './ui';
 
 // Real uploads to the mock host's private storage; browser start requests are intercepted where noted. Synthetic ClipboardEvents
 // prove the handlers only, not operating-system clipboard support.
@@ -123,25 +123,23 @@ test('plain Send carries uploaded draft images; Stage relay and pending uploads 
   const starts: StandaloneStart[] = [];
   await page.route('**/api/v1/instructions', async (route) => { const input = route.request().postDataJSON() as StandaloneStart; starts.push(input); await route.fulfill({ json: { id: input.requestId, status: 'delivered', error: null } }); });
   await unlock(page); const codex = await openCard(page, 'Codex'); const bytes = await encoded(page);
-  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+  await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/attachments', async (route) => { await held; await route.continue(); });
   await pasteImage(codex.getByLabel('Instruction for Codex'), bytes);
   const tray = codex.getByRole('list', { name: 'Images for Codex' });
   await expect(tray.getByRole('status')).toHaveText('Uploading…');
-  await (await readiness(page)).check();
   await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeDisabled();
   await expect(codex.getByText('Wait for the images to finish uploading.')).toBeVisible();
   release(); await expect(tray.getByRole('status')).toHaveText('Uploaded');
-  const after = codex.getByRole('radiogroup', { name: 'After send' });
+  await expect(afterSend(codex, 'nothing')).toBeChecked();
   // The mock checkout is on main, where After send offers Stage relay: its frozen protocol refuses images before anything is sent.
-  await after.locator('input[value="stage_relay"]').check();
-  await expect(codex.getByText('Stage relay sends text only. Remove the images or choose another After send.')).toBeVisible();
+  await codex.getByRole('checkbox', { name: 'Relay', exact: true }).check();
+  await expect(codex.getByText('Stage relay sends text only. Remove the images, clear Relay or select Commit.')).toBeVisible();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeDisabled();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toHaveAttribute('title', /^Stage relay sends text only\. Remove the images\./);
-  await after.locator('input[value="nothing"]').check();
-  await (await readiness(page)).check();
+  await codex.getByRole('checkbox', { name: 'Relay', exact: true }).uncheck();
   await codex.getByRole('button', { name: 'Send Codex', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ agentId: 'codex', text: 'Describe the screenshot' }); expect(starts[0]!.attachments).toHaveLength(1);
@@ -161,7 +159,6 @@ test('a Plan brief carries its images to Start Plan and needs a brief to go with
   await expect(setup.getByRole('list', { name: 'Images for the task brief' }).getByRole('status')).toHaveText('Uploaded');
   await expect(setup.getByText('Enter the task brief to go with the images.')).toBeVisible();
   await brief.fill('Match the attached layout.');
-  await (await readiness(page, 'Ready for planning')).check();
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ text: 'Match the attached layout.' }); expect(starts[0]!.attachments).toHaveLength(1);
@@ -171,7 +168,7 @@ test('an upload that finishes after its composer unmounted reaches the restored 
   const group = await post(request, 'groups', { name: 'Implementers', members: ['codex', 'claude'] });
   await openGroup(page, group); const bytes = await encoded(page);
   let codex = await openCard(page, 'Codex');
-  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+  await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
   let release!: () => void; const held = new Promise<void>((resolve) => { release = resolve; }); let requested = 0;
   await page.route('**/api/v1/attachments', async (route) => { requested++; await held; await route.continue(); });
@@ -184,31 +181,28 @@ test('an upload that finishes after its composer unmounted reaches the restored 
   release();
   await expect(codex.getByRole('list', { name: 'Images for Codex' }).getByRole('status')).toHaveText('Uploaded');
   expect(requested).toBe(1);
-  await (await readiness(page)).check();
   await expect(codex.getByRole('button', { name: 'Send Codex', exact: true })).toBeEnabled();
 });
-test('implementation readiness is revoked by adding, removing or replacing an image and by upload completion', async ({ page }) => {
+test('Send follows attachment upload state without a separate readiness check', async ({ page }) => {
   await unlock(page); const codex = await openCard(page, 'Codex'), ready = await readiness(page), bytes = await encoded(page);
   const send = codex.getByRole('button', { name: 'Send Codex', exact: true }), tray = codex.getByRole('list', { name: 'Images for Codex' });
-  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+  await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Describe the screenshot');
-  await ready.check(); await expect(send).toBeEnabled();
+  await expect(send).toBeEnabled();
   let release!: () => void; let held = new Promise<void>((resolve) => { release = resolve; });
   await page.route('**/api/v1/attachments', async (route) => { await held; await route.continue(); });
-  // Adding an image revokes readiness; a confirmation given while it uploads is revoked when the upload finishes.
+  // Sending is blocked only while the upload is pending.
   await pasteImage(codex.getByLabel('Instruction for Codex'), bytes, { name: 'first.png' });
-  await expect(ready).not.toBeChecked(); await expect(tray.getByRole('status')).toHaveText('Uploading…');
-  await ready.check(); await expect(send).toBeDisabled();
+  await expect(ready).toHaveCount(0); await expect(tray.getByRole('status')).toHaveText('Uploading…');
+  await expect(send).toBeDisabled();
   release(); await expect(tray.getByRole('status')).toHaveText('Uploaded');
-  await expect(ready).not.toBeChecked(); await expect(send).toBeDisabled();
-  await ready.check(); await expect(send).toBeEnabled();
-  // Removing it revokes readiness; attaching a replacement revokes it again, so an earlier confirmation never returns.
+  await expect(ready).toHaveCount(0); await expect(send).toBeEnabled();
+  // Removing an uploaded image and adding its replacement keeps the instruction.
   held = Promise.resolve();
   await tray.getByRole('button', { name: 'Remove first.png', exact: true }).click();
-  await expect(tray).toHaveCount(0); await expect(ready).not.toBeChecked();
-  await ready.check(); await expect(send).toBeEnabled();
+  await expect(tray).toHaveCount(0);
+  await expect(send).toBeEnabled();
   await pasteImage(codex.getByLabel('Instruction for Codex'), bytes, { name: 'second.png' });
-  await expect(ready).not.toBeChecked();
-  await expect(tray.getByRole('status')).toHaveText('Uploaded'); await expect(ready).not.toBeChecked(); await expect(send).toBeDisabled();
-  await ready.check(); await expect(send).toBeEnabled();
+  await expect(tray.getByRole('status')).toHaveText('Uploaded'); await expect(send).toBeEnabled();
+  await expect(codex.getByLabel('Instruction for Codex')).toHaveValue('Describe the screenshot');
 });

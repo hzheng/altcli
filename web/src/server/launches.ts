@@ -38,6 +38,11 @@ import { relaunchPane } from './relaunch-pane.ts';
 import { foregroundPid, isCodexHelper, paneProcesses, paneShell } from './processes.ts';
 import { noteLaunch, noting } from './attention/sources.ts';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** An adoption records a future launch environment. Only a matching managed launch establishes the hook destination. */
+export function recordedHookPort(item: LaunchInstance, record: AgentRecord | null): number | null {
+  return !item.adopted && record?.launchId === item.id && record.environment && digest(record.environment) === item.environmentDigest
+    ? hookPort(record.environment) : null;
+}
 /** Read-only navigation from a failed capture. A pending replacement owns its own cleanup. */
 export function unavailableLaunchSnapshot(session: SessionRegistration, launches: LaunchInstance[], recoveries: AgentRecovery[]): Pick<Snapshot, 'launch' | 'error'> {
   const matches = launches.filter(i => !i.closed && i.worktree.root === session.repository && isDeepStrictEqual(i.identity, session.identity));
@@ -523,7 +528,7 @@ export class LaunchService {
     if (!record?.cliStart || !record.journalRoot || record.intent !== 'running' || record.pendingLaunchId ||
         record.launchId !== item.id || !isDeepStrictEqual(item.identity, session.identity))
       return { blocker: 'The original process or hook journal is unavailable.' };
-    const port = backendPort(), target = record.environment && digest(record.environment) === item.environmentDigest && hookPort(record.environment);
+    const port = backendPort(), target = recordedHookPort(item, record);
     if (port && target && port !== target) return { blocker: `Its hooks report to port ${target}. This server on port ${port} requires direct reports.` };
     const key = streamKey(item.id, item.identity, item.sessionId, item.windowId);
     if (!key || !this.store.db.prepare('SELECT 1 FROM hook_spool_cursors WHERE stream=?').get(key))
@@ -1044,8 +1049,7 @@ export class LaunchService {
       throw new AppError('RELAUNCH_TARGET','Choose a running AltCLI launch with no pending recovery or cleanup.',409);
     this.enabled();this.guard(item.worktree);this.assertUpgradeAvailable(item);
     // Surface independent activity blockers while the dialog is still showing its keyboard review.
-    // An adoption saves the recovery environment. It cannot tell us how the external process was started.
-    const port=!item.adopted && record.environment && digest(record.environment)===item.environmentDigest ? hookPort(record.environment) : null;
+    const port=recordedHookPort(item,record);
     const revision=this.relaunchActivity?.(item.identity,record.provider,item.worktree,item.adopted?.cliPid??item.identity.panePid,port);
     if(revision===undefined)throw new AppError('UNKNOWN_ACTIVITY','Cannot verify that this agent is idle.',409);
     const scopes=scopesFor(item.worktree);

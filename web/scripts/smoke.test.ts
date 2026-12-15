@@ -495,7 +495,7 @@ test("the host configuration description resolves the tmux binary, names the var
   assert.equal(spawnPath("no-such-binary-for-altcli", { PATH: dirname(process.execPath) }), "no-such-binary-for-altcli");
 });
 
-test('key-only transport has a closed enum, checks modes and sends Escape without a following Enter', async () => {
+test('key-only transport has a closed enum, checks modes and sends Escape and Ctrl+C without a following Enter', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'altcli-key-'));
   try {
     const calls: string[][] = []; let mode = '0';
@@ -504,8 +504,10 @@ test('key-only transport has a closed enum, checks modes and sends Escape withou
     await adapter.press(target, 'Escape');
     assert.deepEqual(calls.map((c) => c[0]), ['display-message','send-keys']);
     assert.deepEqual(calls[1], ['send-keys','-t','%1','Escape']);
+    calls.length = 0; await adapter.press(target, 'C-c');
+    assert.deepEqual(calls.slice(1), [['send-keys','-t','%1','C-c']]);
     calls.length = 0; mode = '1'; await assert.rejects(adapter.press(target, 'Enter'), /copy mode/);
     assert.equal(calls.length, 1); calls.length = 0;
-    await assert.rejects(adapter.press(target, 'C-c' as 'Enter'), /Unsupported terminal key/); assert.equal(calls.length, 0);
+    await assert.rejects(adapter.press(target, 'C-d' as 'Enter'), /Unsupported terminal key/); assert.equal(calls.length, 0);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

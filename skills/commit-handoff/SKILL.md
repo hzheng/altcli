@@ -34,7 +34,8 @@ what was approved. Do not substitute a mutable plan file for the frozen input.
 
 The human's Start confirmation authorizes this assigned action, its published
 result, and at most one local handoff commit. It does not authorize pushing, merging, switching branches,
-rewriting history, unrelated changes, or implementation outside the task scope.
+unrelated changes, or implementation outside the task scope. History changes
+require the explicit `squashLast` authorization below.
 If another applicable instruction forbids publication, report that conflict and
 stop; never manufacture a result. Do not invoke the legacy `review-handoff` skill
 or interpret this request as `relay:`.
@@ -104,8 +105,21 @@ Follow the assigned action:
 
 Run checks appropriate to the task and report what actually ran. Stop background
 writers and wait for checks to finish before publication and final response.
-Do not create intermediate commits: this release allows at most one direct,
-single-parent commit whose parent is `identity.parent`.
+Do not create intermediate commits. The one permitted commit has a single
+parent, `identity.parent`, except for the following confirmed operation.
+
+**Squash last commit** applies only when the assignment includes
+`squashLast.confirm` equal to `true` on the first `work` turn. The human has
+confirmed that the tip is unpublished and authorized folding this turn's work
+into that exact commit. Keep `identity.parent` as the original HEAD in the
+result. When there are project changes, review the combined diff against
+`squashLast.parent`, including the original work. Stop for human direction
+if the combined diff would be empty. Immediately before publishing, rerun
+`scripts/verify-input.ts` with the same assignment path followed by
+`--before-amend`. If verification fails, stop. Use the local handoff command
+below with `--amend` exactly once and a message covering the combined changes.
+Verify that the replacement's sole parent is `squashLast.parent`. Leave HEAD
+unchanged for a report without changes. No later turn may reuse this consent.
 
 Publish the result by writing one UTF-8 JSON object to the exact external
 `resultPath` **before finishing the turn**. It is outside the checkout; AltCLI

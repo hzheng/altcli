@@ -4,6 +4,7 @@ import type { BranchConsent, CollaborationPolicy, WorkspaceGit } from '../contra
 import type { PlanRelay } from '../contracts/planning';
 import type { PhasePreferences } from '../contracts/projects';
 import type { ManagedSession } from '../contracts/workflow';
+import { sendAction, type AfterSend } from '../core/pane-actions';
 import { useRemembered, type PageMemory } from '../client/memory';
 import { HelpTip } from './Hint';
 
@@ -24,11 +25,10 @@ const validLog = (value: string) => value.length <= 200 && /^[A-Za-z0-9_.-]+(?:\
  * Stage relay start and Start Plan reads them; plain Send uses only the policy and fixed worker. Stage relay uses peer review,
  * automatic continuation and the turn limit on main/default or when two task peers explicitly select it. */
 export function useRunSettings(memory: PageMemory, prefix: string, git: WorkspaceGit | undefined, members: string[], phase: Phase,
-  saved: { value: PhasePreferences; save: (next: PhasePreferences) => Promise<SaveResult> }, stageRequested = false) {
+  saved: { value: PhasePreferences; save: (next: PhasePreferences) => Promise<SaveResult> }) {
   const at = (field: string) => `${prefix}:${phase}:${field}`;
   const [policy, setPolicy] = useRemembered<CollaborationPolicy>(at('policy'), 'peer', memory);
   const [relay, setRelay] = useRemembered<PlanRelay | null>(at('relay'), null, memory);
-  const stage = phase === 'plan' ? relay === 'stage' : stageRequested && policy === 'peer';
   const [worker, setWorker] = useRemembered(at('worker'), '', memory);
   const [actor, setActor] = useRemembered(at('actor'), '', memory);
   const [choice, setChoice] = useRemembered<string | null>(at('branch'), null, memory);
@@ -46,6 +46,11 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
   const planning = phase === 'plan';
   const solo = members.length === 1;
   const selectedPolicy: CollaborationPolicy = solo ? 'solo' : policy;
+  // Keep the draft's choice separate for solo and paired work. Only two peers can review uncommitted changes.
+  const [followUp, setAfter] = useRemembered<AfterSend | null>(at(`after:${git?.branch ?? ''}:${selectedPolicy}`), null, memory);
+  const defaultStage = selectedPolicy === 'peer' && git?.integration && git.stageRelay?.eligible;
+  const after: AfterSend = followUp ?? { action: solo || defaultStage ? 'nothing' : 'commit', relay: members.length === 2 };
+  const stage = planning ? relay === 'stage' : sendAction(after) === 'send_stage_relay';
   const workerId = members.includes(worker) ? worker : members[0];
   // The journal lives in AltCLI; mirroring it into a tracked file is an explicit project preference, off by default.
   const logPath = trackLog && log.trim() ? log.trim() : undefined;
@@ -90,7 +95,7 @@ export function useRunSettings(memory: PageMemory, prefix: string, git: Workspac
       if (result !== 'failed') setLog((current) => current === logDraft ? null : current);
     });
   };
-  return { phase, planning, stage, relay, setRelay, policy, setPolicy, worker, setWorker, actor, setActor, choice, setChoice, branchName, setBranchName, baseline, setBaseline,
+  return { phase, planning, stage, after, setAfter, relay, setRelay, policy, setPolicy, worker, setWorker, actor, setActor, choice, setChoice, branchName, setBranchName, baseline, setBaseline,
     trackLog, setTrackLog, log, setLog, commitLog, automatic, setAutomatic, limit, limitText, setLimit, commitLimit, pauseOnObjection, setPauseOnObjection,
     requireApproval, setRequireApproval, solo, selectedPolicy, workerId, logPath, branchChoice, needsBaseline, taskBase, limitValid, reviewTaskBase, issue, branchReason, branch, consent };
 }
@@ -149,7 +154,7 @@ export function RunSettingsEditor({ settings, git, members, sessions, disabled, 
       {planning && <p className="muted field-wide">Workspace group: {members.map(label).join(' ⇄ ')}. Every planner is required; the same group continues into Implementation.</p>}
       <div className="field"><label htmlFor={`${s.phase}-collaboration`}>{planning ? 'After planning: collaboration' : 'Collaboration'}</label><select id={`${s.phase}-collaboration`} disabled={off || s.solo} value={s.selectedPolicy} onChange={(e) => { s.setPolicy(e.target.value as CollaborationPolicy); if (planning) s.setRelay(null); }}>
         {s.solo ? <option value="solo">Solo work</option> : <><option value="peer">Peer relay</option><option value="worker_reviewer">Worker + reviewer</option></>}</select>
-        {s.stage && <small>On {git?.branch}: peer review of uncommitted changes. Accepted changes are staged and you make the final commit. {git?.integration ? 'For committed relays, open a task worktree in Projects or start Plan.' : 'Choose Commit relay to work with committed changes.'}</small>}</div>
+        {s.stage && <small>On {git?.branch}: peer review of uncommitted changes. Accepted changes are staged and you make the final commit. {planning ? 'Choose Commit relay after planning to work with commits.' : 'Choose Commit under After send to work on a task branch.'}</small>}</div>
       {!s.stage && s.selectedPolicy === 'worker_reviewer' && <div className="field"><label htmlFor={`${s.phase}-worker`}>Worker</label><select id={`${s.phase}-worker`} value={s.workerId} disabled={off} onChange={(e) => s.setWorker(e.target.value)}>
         {members.map((id) => <option key={id} value={id}>{label(id)}</option>)}</select><small>The other member reviews without editing project files.</small></div>}
       {!s.stage && (!planning || s.relay === 'commit') && <div className="field"><label htmlFor={`${s.phase}-branch-choice`}>Implementation branch</label><select id={`${s.phase}-branch-choice`} value={s.branchChoice} disabled={off} onChange={(e) => s.setChoice(e.target.value)}>

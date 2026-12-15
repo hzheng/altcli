@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkflowState } from '../src/contracts/workflow';
-import { chooseLayout, openThemePicker, revealTerminalTools, selectAgent, activeControl, checkoutAgents, worktreeDetails, recheckConsole, backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
+import { chooseAfter, chooseLayout, openThemePicker, revealTerminalTools, selectAgent, activeControl, checkoutAgents, worktreeDetails, recheckConsole, backToControl, chooseWorktree, expand, expandAgents, expandWorktree, takeControl, openAccess, openAgents, openCard, pane, readiness, showSurface, resetPreferences } from './ui';
 const headers={Authorization:`Bearer ${'a'.repeat(64)}`};
 async function state(request:APIRequestContext):Promise<WorkflowState>{return (await request.get('/api/v1/state',{headers})).json();}
 async function post(request:APIRequestContext,path:string,data:unknown){const r=await request.post(`/api/v1/${path}`,{headers,data});expect(r.ok(),await r.text()).toBe(true);return r.json();}
@@ -56,6 +56,20 @@ test.beforeEach(async({request})=>{
 });
 // Finish intercepted requests, then end fixture runs before clearing input without a completed checkpoint.
 test.afterEach(async({page,request})=>{await page.unrouteAll({behavior:'wait'});await stopFixtureRuns(request);await reconcileFixtureKeyboard(request);});
+test('each pane offers one-click Ctrl+C in Display and only the chosen terminal receives the key',async({page,request})=>{
+  await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
+  const stop=page.getByRole('button',{name:'Send Ctrl+C to Codex'});
+  await expect(stop).toBeVisible();await expect(stop).toHaveText('■');
+  await expect(stop).toHaveAccessibleDescription(/Send Ctrl\+C once to interrupt this terminal/);
+  await selectAgent(page,'Claude');
+  const actions:string[]=[];
+  page.on('request',r=>{if(r.url().endsWith('/sessions/interrupt'))actions.push(r.postDataJSON().agentId);});
+  await page.getByRole('button',{name:'Send Ctrl+C to Claude'}).click();
+  await expect.poll(()=>totalBytes(page)).toBe(1);
+  const [period]=(await state(request)).manualSessions!;
+  expect(period).toMatchObject({live:false,reconciliationRequired:true,writers:[{target:{agentId:'claude'},frames:{confirmed:1}}]});
+  expect(actions).toEqual(['claude']);
+});
 test('a worktree hold stays visible in status but does not enter another workspace acknowledgement',async({page,request})=>{
   const other=await post(request,'sessions',{paneId:'%3',label:'Other Codex'});
   try {
@@ -157,7 +171,7 @@ async function prepareKeyboardSend(page:Page,recipient='Codex') {
   const control=activeControl(page);
   const draft=control.getByLabel(`Instruction for ${recipient}`);
   await draft.fill('Implement the acknowledged handoff.');
-  await control.getByRole('region',{name:`Actions for ${recipient}`,exact:true}).getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check();
+  await chooseAfter(control.getByRole('region',{name:`Actions for ${recipient}`,exact:true}), 'commit');
   const send=control.getByRole('button',{name:`Send & commit ${recipient}`,exact:true});
   await expect(send).toBeDisabled();
   // One check beside the action lists every consequence; Control access is not needed.
@@ -294,7 +308,7 @@ test('another browser’s typing is listed and stopped by the acknowledgement',a
     await access.getByRole('button',{name:'Close',exact:true}).click();
     await openCard(other,'Codex');const control=activeControl(other);
     await control.getByLabel('Instruction for Codex').fill('Send even though another browser is typing.');
-    await control.getByRole('region',{name:'Actions for Codex',exact:true}).getByRole('radiogroup', { name: 'After send' }).locator('input[value="commit"]').check();
+    await chooseAfter(control.getByRole('region',{name:'Actions for Codex',exact:true}), 'commit');
     await expect(control.getByRole('list',{name:'Consequences of proceeding'})).toContainText('Typing stops in Codex (another browser or tab)');
     await (await readiness(other)).check();await control.getByRole('button',{name:'Send & commit Codex',exact:true}).click();
     await expect.poll(()=>starts.length).toBe(1);
@@ -306,7 +320,7 @@ test('Stage relay after Send lists active typing in its check and clears it when
   const terminal=await openKeyboard(page);
   const codex=await openCard(page,'Codex');
   await codex.getByLabel('Instruction for Codex').fill('Stage the reviewed changes on main.');
-  await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="stage_relay"]').check();
+  await chooseAfter(codex, 'stage_relay');
   const send=codex.getByRole('button',{name:'Send Codex & stage-relay to Claude',exact:true});
   await expect(send).toBeDisabled();
   await expect(codex.getByRole('list',{name:'Consequences of proceeding'})).toContainText('Typing stops in Codex (this browser)');
@@ -414,7 +428,7 @@ test('Clear context requires another review when another tab joins, types and re
 });
 test('a copy-mode peer stays visible and blocks automated input without discarding the draft',async({page})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  await (await openCard(page,'Codex')).getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();const draft=page.getByRole('textbox',{name:'Instruction for Codex',exact:true});
+  await chooseAfter((await openCard(page,'Codex')), 'nothing');const draft=page.getByRole('textbox',{name:'Instruction for Codex',exact:true});
   await draft.fill('Keep this draft while the peer scrolls.');
   let copyMode=true;
   await page.route('**/api/v1/state',async route=>{const response=await route.fetch(),body=await response.json();
@@ -450,12 +464,11 @@ for(const phase of ['implementation','planning'] as const)for(const mode of ['in
   if(phase==='planning') {
     await page.getByRole('group',{name:'Phase'}).getByRole('button',{name:'Plan & Implement',exact:true}).click();await page.getByLabel('Task brief').fill('Plan this task.');
   } else {
-    await openCard(page,'Codex');await control.getByLabel('Instruction for Codex').fill('Keep readiness tied to pane state.');await control.getByRole('region',{name:'Actions for Codex',exact:true}).getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+    await openCard(page,'Codex');await control.getByLabel('Instruction for Codex').fill('Keep readiness tied to pane state.');await chooseAfter(control.getByRole('region',{name:'Actions for Codex',exact:true}), 'nothing');
   }
-  // On main the agent card's check is Ready to send.
-  const ready=await readiness(page,phase==='planning'?'Ready for planning':'Ready to send');
+  const ready=await readiness(page,phase==='planning'?'Ready for planning':'Ready for implementation');
   const send=control.getByRole('button',{name:phase==='planning'?'Start Plan':'Send Codex',exact:true});
-  await ready.check();await expect(send).toBeEnabled();
+  await expect(send).toBeEnabled();
   let blocked=true;
   // Workspace discovery is unchanged: mode changes arrive only through the faster state poll.
   await page.route('**/api/v1/state',async route=>{const response=await route.fetch(),body=await response.json();
@@ -463,10 +476,9 @@ for(const phase of ['implementation','planning'] as const)for(const mode of ['in
     await route.fulfill({response,json:body});
   });
   const reason=mode==='inMode'?'Tmux copy mode':'synchronized';
-  await expect(control).toContainText(reason);await expect(ready).not.toBeChecked();await expect(send).toBeDisabled();
+  await expect(control).toContainText(reason);await expect(ready).toHaveCount(0);await expect(send).toBeDisabled();
   blocked=false;
-  await expect(control).not.toContainText(reason);await expect(ready).not.toBeChecked();await expect(send).toBeDisabled();
-  await ready.check();await expect(send).toBeEnabled();
+  await expect(control).not.toContainText(reason);await expect(ready).toHaveCount(0);await expect(send).toBeEnabled();
 });
 test('observation is automatic; direct input, stop and Lock preserve manual authority',async({page,request},info)=>{
   const bytes:string[]=[];page.on('request',r=>{if(/\/terminals\/[^/]+\/input$/.test(r.url())){const b=r.postDataJSON();bytes.push(Buffer.from(b.data,b.encoding==='binary'?'base64':'utf8').toString());}});
@@ -569,9 +581,9 @@ for(const fault of [null,'takeover refused','takeover unknown','reconcile refuse
 test(`one Take control confirmation ends the controller run, then records the decision on earlier manual input${fault?` — ${fault}`:''}`,async({page,request})=>{
   // A modern (standalone) run started from Control, then a keyboard claim that holds it, then Lock: two holds for one confirmation.
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  const codex=await openCard(page,'Codex');await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+  const codex=await openCard(page,'Codex');await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Fixture work');
-  await (await readiness(page)).check();await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
+  await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
   await expect.poll(async()=>(await state(request)).runs.find(r=>r.status==='running'&&!!r.standalone)?.id).toBeTruthy();
   const id=(await state(request)).runs.find(r=>r.status==='running'&&!!r.standalone)!.id;
   await takeKeyboard(page);await expect(badge(page.getByRole('region',{name:'Codex terminal',exact:true}),'Typing enabled')).toBeVisible();
@@ -818,9 +830,9 @@ test('a Terminal toggle that reconnects first keeps focus where the user moved i
 });
 test('Control sends a detail to a terminal follow-up after leaving Terminal without taking over',async({page,request})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  const codex=await openCard(page,'Codex');await codex.getByRole('radiogroup',{name:'After send'}).locator('input[value="nothing"]').check();
+  const codex=await openCard(page,'Codex');await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Explain this change.');
-  await (await readiness(page)).check();await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
+  await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
   await expect.poll(async()=>(await state(request)).runs.some(r=>r.status==='running'&&!!r.standalone)).toBe(true);
   const s=await state(request),run=s.runs.find(r=>r.status==='running'&&!!r.standalone)!;
   const turn=s.executions.find(e=>e.commandId===run.currentCommandId)!,agent=run.participants.find(p=>p.id===turn.agentId)!;
@@ -849,9 +861,9 @@ test('Control sends a detail to a terminal follow-up after leaving Terminal with
 });
 for(const leave of ['Lock','another workspace'] as const)for(const purpose of ['update','literal answer'] as const)test(`a pending owned-run ${purpose} is never sent after ${leave} unmounts its composer while holds clear`,async({page,request})=>{
   await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
-  const codex=await openCard(page,'Codex');await codex.getByRole('radiogroup', { name: 'After send' }).locator('input[value="nothing"]').check();
+  const codex=await openCard(page,'Codex');await chooseAfter(codex, 'nothing');
   await codex.getByLabel('Instruction for Codex').fill('Fixture work');
-  await (await readiness(page)).check();await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
+  await codex.getByRole('button',{name:'Send Codex',exact:true}).click();
   await expect.poll(async()=>(await state(request)).runs.find(r=>r.status==='running'&&!!r.standalone)?.id).toBeTruthy();
   const s=await state(request),run=s.runs.find(r=>r.status==='running'&&!!r.standalone)!;
   const turn=s.executions.find(e=>e.commandId===run.currentCommandId)!,agent=run.participants.find(p=>p.id===turn.agentId)!;
@@ -888,7 +900,9 @@ test('a native keyboard hold keeps the Plan brief editable; Start Plan waits for
   await expect(brief).toBeEditable();await brief.fill('Drafted while the keyboard is held.');
   await expect(brief).toHaveValue('Drafted while the keyboard is held.');
   const start=page.getByRole('button',{name:'Start Plan',exact:true});await expect(start).toBeDisabled();
-  await expect(page.getByRole('group',{name:'Readiness for Plan'}).getByRole('list',{name:'Consequences of proceeding'})).toContainText('Typing stops in Codex (this browser)');
+  const consequences=page.getByRole('group',{name:'Readiness for Plan'}).getByRole('list',{name:'Consequences of proceeding'});
+  await expect(consequences).toContainText('Typing stops in Codex (this browser)');
+  await expect(consequences).toContainText('3 bytes');
   await (await readiness(page,'Ready for planning')).check();await expect(start).toBeEnabled();
   expect(((await state(request)).manualSessions??[])[0]?.bytes).toBe(3);
 });

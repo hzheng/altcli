@@ -36,7 +36,9 @@ export function parseGroupSelection(value: unknown): GroupSelection {
 }
 export function parseImplementation(value: unknown): ImplementationStart {
   const b = object(value);
-  if (Object.keys(b).some((k) => !['requestId','groupId','groupRevision','registrations','agentId','kind','text','handoff','policy','workerId','autoContinue','turnLimit','pauseOnObjection','logPath','branch','reviewBase','reviewNote','confirmReady','keyboardSettlement','attachments','replaceDraft'].includes(k))) return invalid('Unknown implementation field.');
+  if (Object.keys(b).some((k) => !['requestId','groupId','groupRevision','registrations','agentId','kind','text','handoff','policy','workerId','autoContinue','turnLimit','pauseOnObjection','logPath','branch','squashLast','existingChanges','reviewBase','reviewNote','confirmReady','keyboardSettlement','attachments','replaceDraft'].includes(k))) return invalid('Unknown implementation field.');
+  if (b.existingChanges !== undefined && (b.kind === 'review' || typeof b.existingChanges !== 'string' || !/^[0-9a-f]{64}$/.test(b.existingChanges)))
+    return invalid('Existing changes are confirmed by the displayed worktree fingerprint, for new work or a commit only.');
   if (!Number.isInteger(b.groupRevision) || Number(b.groupRevision) < 1) return invalid('Confirm the current group revision.');
   const registrations = object(b.registrations);
   if (Object.keys(registrations).length < 1 || Object.keys(registrations).length > 2) return invalid('Confirm the exact selected registrations.');
@@ -49,6 +51,13 @@ export function parseImplementation(value: unknown): ImplementationStart {
   if (Object.keys(branch).some((k) => !['branch','head','newBranch','taskBase'].includes(k)) || (branch.branch !== null && (typeof branch.branch !== 'string' || !branch.branch))) return invalid('Choose a branch against the displayed checkout and commit.');
   if (branch.taskBase !== undefined && branch.newBranch !== undefined) return invalid('A new branch begins at the confirmed commit; a task baseline applies only to an existing branch.');
   if (branch.newBranch !== undefined && (typeof branch.newBranch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9/_.-]{0,150}$/.test(branch.newBranch))) return invalid('Invalid new branch name.');
+  let squashLast: ImplementationStart['squashLast'];
+  if (b.squashLast !== undefined) {
+    const consent = object(b.squashLast);
+    if (Object.keys(consent).sort().join(',') !== 'confirm,parent' || consent.confirm !== true || !branch.branch || branch.newBranch !== undefined || b.logPath !== undefined || b.kind === 'review' || b.reviewBase !== undefined)
+      return invalid('Squash requires confirmation for work on an existing task branch with the journal outside Git and no separate review baseline.');
+    squashLast = { confirm: true, parent: sha(consent.parent) };
+  }
   const text = b.text === undefined || b.text === '' ? undefined : promptText(b.text);
   if (b.kind === 'commit' && b.autoContinue && !b.handoff) return invalid('Commit without relay cannot enable automatic continuation.');
   if (b.kind === 'commit' && !b.handoff && b.reviewBase !== undefined) return invalid('A review baseline requires relay.');
@@ -64,7 +73,7 @@ export function parseImplementation(value: unknown): ImplementationStart {
     ...(text ? { text } : {}), handoff: b.handoff, policy: b.policy as ImplementationStart['policy'], ...(b.workerId !== undefined ? { workerId: agentId(b.workerId) } : {}),
     autoContinue: b.autoContinue, turnLimit: Number(b.turnLimit), ...(b.pauseOnObjection !== undefined ? { pauseOnObjection: b.pauseOnObjection } : {}), ...(b.logPath !== undefined ? { logPath: logPath(b.logPath) } : {}),
     branch: { branch: branch.branch as string | null, head: sha(branch.head), ...(branch.newBranch !== undefined ? { newBranch: branch.newBranch as string } : {}), ...(branch.taskBase !== undefined ? { taskBase: sha(branch.taskBase) } : {}) },
-    ...(b.reviewBase !== undefined ? { reviewBase: sha(b.reviewBase) } : {}), ...(reviewNote ? { reviewNote } : {}), ...(attachments ? { attachments } : {}), ...(b.replaceDraft !== undefined ? { replaceDraft: b.replaceDraft } : {}), confirmReady: true };
+    ...(squashLast ? { squashLast } : {}), ...(b.existingChanges !== undefined ? { existingChanges: b.existingChanges as string } : {}), ...(b.reviewBase !== undefined ? { reviewBase: sha(b.reviewBase) } : {}), ...(reviewNote ? { reviewNote } : {}), ...(attachments ? { attachments } : {}), ...(b.replaceDraft !== undefined ? { replaceDraft: b.replaceDraft } : {}), confirmReady: true };
 }
 export function parseStandalone(value: unknown): StandaloneStart {
   const b = object(value);

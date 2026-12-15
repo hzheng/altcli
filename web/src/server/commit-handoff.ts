@@ -116,6 +116,19 @@ export async function taskBaseline(root: string, state: BranchState, configured:
   const nearest = (await gitRead(root, ['merge-base', '--independent', ...bases])).split('\n').filter(Boolean);
   return { integration: false, taskBase: nearest.length === 1 ? nearest[0]! : null };
 }
+// Only local evidence is available. The human must also confirm that this tip has never been shared.
+export async function squashCandidate(root: string, state: Pick<BranchState, 'head' | 'branch'>, policy: Pick<WorkspaceGit, 'integration' | 'taskBase'>): Promise<WorkspaceGit['squashLast']> {
+  if (!state.branch || policy.integration || !policy.taskBase || policy.taskBase === state.head) return;
+  // The inferred task base is an ancestor of HEAD. With one parent it must also be an ancestor of that parent.
+  const [refs, commit] = await Promise.all([
+    gitRead(root, ['for-each-ref', '--count=2', '--format=%(refname)', `--contains=${state.head}`, '--', 'refs/heads', 'refs/remotes', 'refs/tags']),
+    gitRead(root, ['cat-file', 'commit', state.head]),
+  ]);
+  const [headers, message] = commit.split('\n\n', 2);
+  const parents = headers!.split('\n').filter(line => line.startsWith('parent '));
+  if (refs.trim() !== `refs/heads/${state.branch}` || parents.length !== 1 || /^gpgsig(?:-sha256)? /m.test(headers!)) return;
+  return { parent: parents[0]!.slice(7), subject: (message ?? '').split('\n')[0]!.slice(0, 120) };
+}
 export async function assertLogPath(root: string, path: string): Promise<void> {
   let current = root;
   for (const part of path.split('/')) {
@@ -191,8 +204,7 @@ function validateEntry(raw: unknown, identity: HandoffIdentity): HandoffEntry {
   if (entry.decision === 'object' && !entry.reason?.trim()) fail('An objection requires a reason.');
   return entry;
 }
-/** The result file outside the checkout is the result channel. Git supplies at most one direct handoff commit on the assigned
- * parent; a report-only turn publishes none unless the project mirrors the journal into a tracked log. */
+/** The external result and the assigned Git lineage must agree. Only a confirmed first work turn can replace a tip. */
 export async function readPublication(run: ImplementationRun, turn: ImplementationTurn, outcome?: string): Promise<{ publication: Publication; archive: HandoffArchive | null }> {
   const { identity } = turn; const root = run.worktree.root;
   if (!turn.resultPath) fail('This turn was assigned before the handoff journal existed and has no result path. Reconcile it by hand.');
@@ -204,9 +216,17 @@ export async function readPublication(run: ImplementationRun, turn: Implementati
   try { parsed = JSON.parse(raw!); } catch { return fail('The handoff result is not valid JSON.'); }
   const entry = validateEntry(parsed, identity);
   const committed = state.head !== identity.parent;
+  const squash = identity.turn === 1 && identity.action === 'work' ? run.request.squashLast : undefined;
   if (committed) {
     const lineage = (await gitRead(root, ['rev-list', '--parents', '-n', '1', state.head])).trim().split(' ');
-    if (lineage.length !== 2 || lineage[1] !== identity.parent) fail('Expected at most one direct, single-parent handoff commit on the assigned parent.');
+    if (squash) {
+      const previous = (await gitRead(root, ['rev-list', '--parents', '-n', '1', identity.parent])).trim();
+      if (squash.confirm !== true || identity.parent !== run.request.branch.head || previous !== `${identity.parent} ${squash.parent}` ||
+          identity.base !== squash.parent || lineage.length !== 2 || lineage[1] !== squash.parent)
+        fail('Expected one replacement commit with the confirmed parent of the previous task tip.');
+      if (!(await gitRead(root, ['diff-tree', '--no-commit-id', '--name-only', '-r', squash.parent, state.head, '--'])).length)
+        fail('Squash cannot leave an empty replacement commit.');
+    } else if (lineage.length !== 2 || lineage[1] !== identity.parent) fail('Expected at most one direct, single-parent handoff commit on the assigned parent.');
     if (!(await gitRead(root, ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', identity.parent, state.head, '--'])).split('\0').filter(Boolean).length) fail('An empty commit is not a handoff. Report-only results need no commit.');
   }
   if (run.logPath !== null) {
@@ -221,7 +241,7 @@ export async function readPublication(run: ImplementationRun, turn: Implementati
     if (!isDeepStrictEqual(mirrored, entry)) fail('The appended relay-log line differs from the published handoff result.');
   }
   // The initial combined action proposes the entire selected range, including earlier committed work.
-  const proposalBase = identity.turn === 1 && run.request.kind === 'commit' && run.request.handoff ? run.acceptedSha : identity.parent;
+  const proposalBase = !squash && identity.turn === 1 && run.request.kind === 'commit' && run.request.handoff ? run.acceptedSha : identity.parent;
   const files = proposalBase === state.head ? [] : (await gitRead(root, ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', proposalBase, state.head, '--'])).split('\0').filter(Boolean);
   const projectChanged = files.some((p) => p !== run.logPath);
   if (projectChanged && (identity.action === 'review' || entry.decision === 'object')) fail('This reviewer changed project content without permission.');

@@ -41,7 +41,7 @@ export class MockAdapter implements TerminalAdapter {
   }
   async processes(session: SessionRegistration): Promise<ProcessRecord[]> { return [...(this.trees.get(session.id) ?? [])]; }
   async hostProcesses(_panePid: string): Promise<HostPaneEvidence | null> { return null; }
-  async press(session: SessionRegistration, key: 'Enter' | 'Escape'): Promise<void> {
+  async press(session: SessionRegistration, key: 'Enter' | 'Escape' | 'C-c'): Promise<void> {
     this.output.set(session.id, `${await this.capture(session)}\n[MOCK key: ${key}]\n`);
   }
   async foreground(session: SessionRegistration): Promise<string | null> { return this.foregrounds.get(session.id) ?? null; }

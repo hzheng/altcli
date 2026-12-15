@@ -137,10 +137,21 @@ export async function resetPreferences(request: APIRequestContext) {
     expect(response.ok()).toBe(true);
   }
 }
+/** The After send radio group of an agent card, or one radio by value: by name, "Commit" also matches "Squash to last commit". */
+export function afterSend(scope: Locator | Page, choice?: 'nothing' | 'squash' | 'commit') {
+  const group = scope.getByRole('radiogroup', { name: 'After send' });
+  return choice ? group.locator(`input[value="${choice}"]`) : group;
+}
+export async function chooseAfter(card: Locator | Page, mode: 'nothing' | 'stage_relay' | 'commit' | 'commit_relay') {
+  await afterSend(card, mode.startsWith('commit') ? 'commit' : 'nothing').check();
+  const relay = card.getByRole('checkbox', { name: 'Relay', exact: true });
+  const checked = mode.endsWith('_relay');
+  if (checked || await relay.count()) await relay.setChecked(checked);
+}
 /** Chooses the After-send follow-up in a card with the instruction left empty, so the primary button becomes the hand-off of the
  * current changes as they stand (Commit current changes …). */
 export async function handOff(card: Locator, mode: 'commit' | 'commit_relay') {
-  await card.getByLabel(/^Instruction for /).fill(''); await card.getByRole('radiogroup', { name: 'After send' }).locator(`input[value="${mode}"]`).check();
+  await card.getByLabel(/^Instruction for /).fill(''); await chooseAfter(card, mode);
 }
 
 /** Viewing may open/resize/close observation transports. Grants, byte input, stop,

@@ -1,6 +1,11 @@
 import type { PaneIdentity } from './api.ts';
 import type { ProcessRecord, WorktreeIdentity } from './workflow.ts';
 export type TerminalTarget = { agentId: string; registrationId: string } | { launchId: string };
+export interface InterruptInput {
+  requestId: string; clientInstanceId: string; agentId: string; registrationId: string;
+  expectedCommandId: string | null; expectedActivityUpdatedAt: string | null; confirmInterrupt: true;
+}
+export interface InterruptReceipt { status: 'delivered' | 'uncertain' }
 export interface TerminalOpen { protocol: 2; target: TerminalTarget; cols: number; rows: number; clientInstanceId: string }
 export interface TerminalConnection { connectionId: string; ticket: string; bootId: string; label: string; paneId: string; sessionId: string }
 export interface ManualPane { identity: PaneIdentity; cwd: string; processes: ProcessRecord[]; agent?: boolean; command?: string; dead?: boolean }

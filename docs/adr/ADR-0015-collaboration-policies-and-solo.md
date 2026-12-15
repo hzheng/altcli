@@ -23,6 +23,13 @@ Relationship: The participant/action scope of ADR-0011 when the new policies are
 
 ## Shared Control for a worktree
 
+**December 14, 2026 amendment.** Control checks recipients per request in
+each mode. The saved group and its revision stay intact. Start validates
+the exact registrations and freezes only the checked participants. Choose
+one or two for Discuss and Implement, exactly two for Plan & Implement.
+A larger saved group may supply these recipients. Checkout-wide writer
+checks continue to cover everyone.
+
 **December 13, 2026 · D58 and D59 implemented locally.** The worktree
 composer replaces the separate Implementation and Plan forms. Discuss
 supports one or two checked members.

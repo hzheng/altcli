@@ -114,6 +114,107 @@ async function clearInput(agentId = 'codex'): Promise<ClearContextInput> {
   const state = await plane.state(), session = state.sessions.find(s => s.id === agentId)!;
   return { requestId: randomUUID(), agentId, registrationId: session.registrationId, expectedActivityUpdatedAt: state.activities?.find(a => a.agentId === agentId)?.updatedAt ?? null, confirmReady: true };
 }
+async function interruptInput(expectedCommandId: string | null = null) {
+  const { requestId, agentId, registrationId, expectedActivityUpdatedAt } = await clearInput();
+  return { requestId, agentId, registrationId, expectedActivityUpdatedAt, expectedCommandId, clientInstanceId: randomUUID(), confirmInterrupt: true };
+}
+test('Ctrl+C pauses before one key to the exact terminal and retains the owner through late completion', async () => {
+  const command = start({ autoContinue: true });
+  await plane.submit(command);
+  const input = await interruptInput(command.requestId);
+  const pressed: string[] = [];
+  adapter.press = async (s, key) => {
+    assert.equal(plane.workflow.run(command.requestId)!.status, 'paused');
+    assert.ok(plane.authority.pending()[0]!.inputMayHaveOccurred);
+    pressed.push(`${s.id}:${key}`);
+  };
+  await assert.rejects(plane.interrupt({ ...input, expectedCommandId: null }), /activity changed/);
+  await assert.rejects(plane.interrupt({ ...input, registrationId: randomUUID() }), /terminal changed/);
+  await assert.rejects(plane.interrupt({ ...input, key: 'Enter' }), /Unexpected terminal field/);
+  await assert.rejects(plane.interrupt({ ...input, confirmInterrupt: false }), /Explicitly request/);
+  assert.equal(plane.authority.pending().length, 0);
+  assert.deepEqual(await plane.interrupt(input), { status: 'delivered' });
+  assert.deepEqual(await plane.interrupt(input), { status: 'delivered' });
+  assert.deepEqual(pressed, ['codex:C-c']);
+  const [period] = plane.authority.pending();
+  assert.equal(period!.live, false); assert.equal(period!.bytes, 1); assert.equal(period!.writers[0]!.frames!.confirmed, 1);
+  await complete(command.requestId);
+  const held = plane.workflow.run(command.requestId)!;
+  assert.equal(held.status, 'paused'); assert.equal(plane.workflow.owner(held.lockKey), held.id); assert.equal(sent.length, 1);
+});
+test('Ctrl+C outside a run retains an uncertain write without replay or a workflow turn', async () => {
+  const input = await interruptInput();
+  let presses = 0;
+  adapter.press = async () => { presses++; throw Error('lost receipt'); };
+  plane.config.inputEnabled = false;
+  await assert.rejects(plane.interrupt(input), /disabled/);
+  plane.config.inputEnabled = true;
+  assert.deepEqual(await plane.interrupt(input), { status: 'uncertain' });
+  assert.deepEqual(await plane.interrupt(input), { status: 'uncertain' });
+  assert.equal(presses, 1); assert.equal(plane.workflow.runs().length, 0);
+  assert.equal(plane.authority.pending()[0]!.writers[0]!.frames!.uncertain, 1);
+  await assert.rejects(plane.submit(start()), /Manual terminal input/);
+});
+/** Codex's pane enters copy mode once the Ctrl+C frame is admitted, so only the interrupt's final check sees it. */
+function copyModeAfterAdmission() {
+  const inspect = adapter.inspect.bind(adapter), frame = plane.authority.frame.bind(plane.authority);
+  let admitted = false;
+  adapter.inspect = async id => { const pane = await inspect(id); return admitted && id === '%0' ? { ...pane, inMode: true } : pane; };
+  plane.authority.frame = (id, connectionId, generation, seq, outcome) => { if (outcome === 'admitted') admitted = true; return frame(id, connectionId, generation, seq, outcome); };
+  return () => { adapter.inspect = inspect; plane.authority.frame = frame; };
+}
+async function keyboardSettled() {
+  for (let i = 0; i < 80 && plane.authority.pending().length; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(plane.authority.pending(), []);
+}
+test('Ctrl+C refused at its final check leaves no lasting hold, so the Stage run still hands off', async () => {
+  const command = start({ autoContinue: true });
+  await plane.submit(command);
+  const input = await interruptInput(command.requestId);
+  let presses = 0; adapter.press = async () => { presses++; };
+  const restore = copyModeAfterAdmission();
+  await assert.rejects(plane.interrupt(input), /copy mode/);
+  restore();
+  assert.equal(presses, 0);
+  const run = plane.workflow.run(command.requestId)!;
+  assert.equal(run.status, 'running'); assert.equal(run.interaction?.active ?? false, false); assert.equal(run.interaction?.fault ?? false, false);
+  await keyboardSettled();
+  await complete(command.requestId);
+  assert.equal(sent.length, 2); assert.equal(sent[1]!.agent, 'claude');
+});
+test('Ctrl+C refused at its final check keeps an earlier Stage update hold and its paused handoff', async () => {
+  const command = start({ autoContinue: true });
+  await plane.submit(command);
+  const id = command.requestId;
+  await plane.recordEvent(event(id, { event: 'turn_started', outcome: undefined }));
+  const update = { requestId: randomUUID(), runId: id, commandId: id, agentId: 'codex', registrationId: (await clearInput()).registrationId,
+    sessionId: 'session-codex', sourceTurnId: `turn-${id}`, expectedRevision: 0, purpose: 'detail', text: 'Check the empty case.', confirmPresent: true } as const;
+  assert.equal((await plane.submitInteraction(update)).status, 'delivered');
+  const before = plane.workflow.run(id)!.interaction;
+  const restore = copyModeAfterAdmission();
+  await assert.rejects(plane.interrupt(await interruptInput(id)), /copy mode/);
+  restore();
+  assert.deepEqual(plane.workflow.run(id)!.interaction, before);
+  await keyboardSettled();
+  assert.deepEqual(plane.workflow.run(id)!.interaction, before);
+  await complete(id);
+  assert.equal(plane.workflow.run(id)!.status, 'paused');
+  assert.deepEqual(sent.slice(1), [{ agent: 'codex', text: update.text }]);
+});
+test('a live Stage update requires the acknowledged assignment and prevents a peer handoff', async () => {
+  const command = start({ autoContinue: true });
+  await plane.submit(command);
+  const id = command.requestId;
+  const input = { requestId: randomUUID(), runId: id, commandId: id, agentId: 'codex', registrationId: (await clearInput()).registrationId,
+    sessionId: 'session-codex', sourceTurnId: `turn-${id}`, expectedRevision: 0, purpose: 'detail', text: 'Check the empty case.', confirmPresent: true } as const;
+  await assert.rejects(plane.submitInteraction(input), /assignment or input revision/);
+  await plane.recordEvent(event(id, { event: 'turn_started', outcome: undefined }));
+  await assert.rejects(plane.submitInteraction({ ...input, purpose: 'answer' }), /assignment or input revision/);
+  assert.equal((await plane.submitInteraction(input)).status, 'delivered');
+  await complete(id);
+  assert.equal(plane.workflow.run(id)!.status, 'paused');
+  assert.deepEqual(sent.slice(1), [{ agent: 'codex', text: input.text }]);
+});
 test('clear context sends only the native command on main and a task checkout, without a workflow or peer handoff', async () => {
   const solo = (await plane.state()).sessions.find(s => s.repository === '/demo/other')!;
   for (const agentId of ['codex', 'claude', solo.id]) {
@@ -288,6 +389,21 @@ test('inline naming binds an unregistered discovery identity without sending; st
   assert.deepEqual(renamed, { ...current, label: 'Side worker' });
   assert.equal((await plane.workspaces()).workspaces.find((workspace) => workspace.cwd === '/demo/other')!.agents.find((agent) => agent.eligible)!.label, 'Side worker');
   assert.deepEqual(sent, []); assert.deepEqual(plane.workflow.runs(), []);
+});
+test('Stage relay binds two checked recipients from a larger group and rejects stale or changed selections', async () => {
+  const inspect = adapter.inspect.bind(adapter); const list = adapter.listPanes.bind(adapter);
+  adapter.inspect = async id => ({ ...await inspect(id), ...(id === '%3' ? { cwd: '/demo/project' } : {}) });
+  adapter.listPanes = async () => Promise.all((await list()).map(async pane => ({ ...pane, ...await adapter.inspect(pane.identity.paneId) })));
+  await plane.register({ paneId: '%3', label: 'Third' });
+  const group = (await plane.state()).groups.find(g => g.members.includes('third'))!;
+  const registrations = Object.fromEntries((await plane.state()).sessions.filter(s => ['codex','third'].includes(s.id)).map(s => [s.id, s.registrationId!]));
+  const command = start({ pairId: group.id, groupRevision: group.revision, registrations });
+  await assert.rejects(plane.submit({ ...command, groupRevision: group.revision + 1 }), /group/);
+  await plane.submit(command); await plane.submit(command);
+  const claude = (await plane.state()).sessions.find(s => s.id === 'claude')!;
+  await assert.rejects(plane.submit({ ...command, registrations: { codex: registrations.codex!, claude: claude.registrationId! } }), /already bound/);
+  assert.deepEqual(plane.workflow.run(command.requestId)!.participants.map(p => p.id).sort(), ['codex','third']);
+  assert.equal(sent.length, 1);
 });
 test('three eligible agents are all selected by default; concurrent edits cannot create two groups', async () => {
   const inspect = adapter.inspect.bind(adapter); const list = adapter.listPanes.bind(adapter);

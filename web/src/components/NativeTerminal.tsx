@@ -29,6 +29,7 @@ const BADGES = {
   Observing: ['👁️', 'Display mode: view only. Use the Terminal toggle to type; focus and output alone never enable input.'],
 } as const;
 const TOOL_HELP = [
+  ['■', 'Send Ctrl+C', 'interrupt this terminal once and hold automation for inspection'],
   ['⌨️', 'Enable manual input', 'switch to Terminal mode to type in this pane. Reconnects first if needed'],
   ['👁️', 'Switch to view only', 'stop typing and keep watching this pane. Automation waits for reconciliation'],
   ['▶️', 'Open terminal / 🔄 Reconnect', 'watch this pane live; this does not start typing'],

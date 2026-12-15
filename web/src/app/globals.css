@@ -361,7 +361,8 @@ footer { display:flex; justify-content:space-between; color:var(--faint); font-s
 .pane-actions .readiness { margin:0; }
 .pane-actions .fine { margin-top:0; }
 .follow-up, .ask-agents { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; font-size:13px; }
-.follow-up > span { color:var(--muted); }
+.control-pane .ask-agents { padding:8px 14px; border-top:1px solid var(--line); }
+.follow-up > span, .ask-agents > span { color:var(--muted); }
 .follow-up label, .ask-agents label { display:inline-flex; align-items:center; gap:6px; min-height:30px; margin:0; cursor:pointer; overflow-wrap:anywhere; }
 .follow-up input[type=radio] { flex:none; width:17px; height:17px; min-height:0; padding:0; margin:0; accent-color:var(--accent); }
 .pane-grip { padding:4px 8px; cursor:grab; }
@@ -492,15 +493,12 @@ footer { display:flex; justify-content:space-between; color:var(--faint); font-s
 .control-body > .composer { margin-top:0; border:0; border-radius:0; }
 .control-body > .fine { margin:0; padding:10px 12px; }
 .control-body > .segmented { margin:12px 12px 0; }
-.control-agents { display:grid; grid-template-columns:minmax(0, 1fr); gap:12px; padding:12px; align-items:start; }
-.control-agents.parallel { grid-template-columns:repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
-.control-agent { min-width:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
-.control-agent.active { border-color:var(--accent); }
+.control-agents { margin:12px; min-width:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .control-agent[hidden] { display:none; }
-.control-agent-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; background:var(--panel); }
-.control-agent-heading button { padding:0; border:0; font-size:15px; min-width:0; overflow-wrap:anywhere; }
-.control-agent-heading .activity-word { font-size:12px; }
-@media(max-width:760px) { .control-agents.parallel { grid-template-columns:minmax(0, 1fr); } }
+.control-agent-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:6px 10px; background:var(--panel); overflow-wrap:anywhere; }
+.control-agent-heading [role="tablist"] { display:flex; gap:16px; min-width:0; }
+.control-agent-heading [role="tab"] { display:flex; align-items:center; gap:6px; min-width:0; overflow-wrap:anywhere; background:transparent; border-color:transparent; color:var(--muted); }
+.control-agent-heading [role="tab"][aria-selected="true"] { background:var(--accent-tab); border-color:var(--accent-strong); color:var(--accent); }
 /* The pane heading selects the active agent in Parallel or switches the visible agent in Focus. */
 .pane-name { padding:0; border:0; background:transparent; color:inherit; text-align:left; overflow-wrap:anywhere; }
 .pane-agent-picker { display:flex; align-items:center; min-width:0; max-width:100%; margin:0; }
@@ -653,6 +651,8 @@ footer { display:flex; justify-content:space-between; color:var(--faint); font-s
 .activity-word:is(.unknown,.attention,.interrupted), .settings-warning { color:var(--warn); }
 .pane-header .clear-context[aria-disabled="true"] { opacity:.55; }
 .pane-header .hint-bubble { right:0; left:auto; max-width:min(250px, 65vw); }
+/* Terminal mode and interrupt can sit too close to the pane's left edge to open toward it. */
+.pane-header :is(.primary-tools, .terminal-tool-buttons) > .hint:nth-child(-n+2) .hint-bubble { left:0; right:auto; }
 .pane-footer { display:block; margin:0; overflow-wrap:anywhere; }
 .settings-facts { display:flex; flex-wrap:wrap; gap:4px 16px; margin:8px 0; padding:0; list-style:none; }
 .pane-actions, .pane-actions button, .control-agent { overflow-wrap:anywhere; }
@@ -681,6 +681,8 @@ footer { display:flex; justify-content:space-between; color:var(--faint); font-s
 @container (max-width:540px) {
   .pane-header { grid-template-columns:minmax(0, 1fr) auto; }
   .pane-header .terminal-tool-buttons { grid-column:1 / -1; grid-row:2; }
+  .pane-header .primary-tools > .hint, .pane-header .terminal-tool-buttons > .hint { position:static; }
+  .pane-header .hint-bubble { max-width:min(250px, 100%); }
 }
 @media(pointer:coarse) { .secondary-slot { flex-basis:44px; } }
 .pane-header .badge { flex-shrink:0; }

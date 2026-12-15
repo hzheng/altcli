@@ -1,11 +1,15 @@
 import type { BranchConsent, CollaborationPolicy, ImplementationStart, StandaloneStart } from "../contracts/implementation.ts";
 import type { StartInput } from "../contracts/workflow.ts";
+import { normalizeDraft } from "./validation.ts";
 
 /** One click in an agent card. The card names the action explicitly instead of inferring it from kind and handoff. */
 export type PaneAction = "send" | "send_stage_relay" | "stage_review" | "send_commit" | "send_commit_relay" | "commit" | "commit_relay" | "relay";
 /** What happens after the card's agent finishes a sent instruction. */
-export type AfterSend = "nothing" | "stage_relay" | "commit" | "commit_relay";
-export const sendAction = (after: AfterSend): PaneAction => after === "stage_relay" ? "send_stage_relay" : after === "commit" ? "send_commit" : after === "commit_relay" ? "send_commit_relay" : "send";
+export type AfterSend = { action: "nothing" | "commit"; relay: boolean } | { action: "squash"; head: string; relay: boolean };
+export function sendAction(after: AfterSend): PaneAction {
+  if (after.action === "nothing") return after.relay ? "send_stage_relay" : "send";
+  return after.relay ? "send_commit_relay" : "send_commit";
+}
 
 export interface PaneRequestInput {
   action: PaneAction;
@@ -28,6 +32,9 @@ export interface PaneRequestInput {
   logPath?: string;
   /** Only snapshot relay and existing-commit review carry a baseline; new work never does. */
   reviewBase?: string;
+  squashLast?: ImplementationStart['squashLast'];
+  /** Fingerprint of the displayed uncommitted changes the human confirmed; absent for a displayed clean checkout. */
+  existingChanges?: string;
   /** Uploaded image IDs, in order. Only plain Send and new committed work carry images. */
   attachments?: string[];
 }
@@ -39,14 +46,14 @@ export type PaneRequest = { path: "instructions"; body: StandaloneStart } | { pa
  * the server schedules any later turns. */
 export function paneRequest(input: PaneRequestInput): PaneRequest {
   const { action, requestId, groupId, groupRevision, registrations, agentId, policy } = input;
-  const text = input.text.trim(); const worker = policy === "worker_reviewer" ? { workerId: input.workerId! } : {};
+  const text = normalizeDraft(input.text.trim()); const worker = policy === "worker_reviewer" ? { workerId: input.workerId! } : {};
   const attachments = IMAGE_ACTIONS.includes(action) && input.attachments?.length ? { attachments: input.attachments } : {};
   if (action === "send") return { path: "instructions", body: { requestId, groupId, groupRevision, registrations, agentId, text, policy, ...worker, ...attachments, replaceDraft: true, confirmReady: true } };
-  if (action === "send_stage_relay") return { path: "commands", body: { requestId, agentId, pairId: groupId, kind: "instruction", text, handoff: true,
+  if (action === "send_stage_relay") return { path: "commands", body: { requestId, agentId, pairId: groupId, groupRevision, kind: "instruction", text, handoff: true,
     stage: { branch: input.branch.branch!, head: input.branch.head }, autoContinue: input.automatic, turnLimit: input.turnLimit,
     registrations, replaceDraft: true, confirmReady: true } };
   // A Stage relay review of this checkout's uncommitted changes, with optional context: the same branch-bound staging contract.
-  if (action === "stage_review") return { path: "commands", body: { requestId, agentId, pairId: groupId, kind: "relay", ...(text ? { text } : {}), handoff: false,
+  if (action === "stage_review") return { path: "commands", body: { requestId, agentId, pairId: groupId, groupRevision, kind: "relay", ...(text ? { text } : {}), handoff: false,
     stage: { branch: input.branch.branch!, head: input.branch.head }, autoContinue: input.automatic, turnLimit: input.turnLimit,
     registrations, replaceDraft: true, confirmReady: true } };
   const kind = action === "send_commit" || action === "send_commit_relay" ? "work" : action === "relay" ? "review" : "commit";
@@ -55,6 +62,8 @@ export function paneRequest(input: PaneRequestInput): PaneRequest {
   return { path: "implementation", body: { requestId, groupId, groupRevision, registrations, agentId, kind, ...(text ? { text } : {}), handoff, policy, ...worker,
     autoContinue: !solo && handoff && input.automatic, turnLimit: input.turnLimit, pauseOnObjection: !solo && input.pauseOnObjection,
     ...(input.logPath ? { logPath: input.logPath } : {}), branch: input.branch,
-    ...(kind !== "work" && handoff && input.reviewBase ? { reviewBase: input.reviewBase } : {}),
-    ...(kind !== "review" && handoff && input.reviewNote?.trim() ? { reviewNote: input.reviewNote.trim() } : {}), ...(kind === "work" ? attachments : {}), replaceDraft: true, confirmReady: true } };
+    ...(kind !== "review" && input.existingChanges ? { existingChanges: input.existingChanges } : {}),
+    ...(kind !== "review" && input.squashLast ? { squashLast: input.squashLast }
+      : kind !== "work" && handoff && input.reviewBase ? { reviewBase: input.reviewBase } : {}),
+    ...(kind !== "review" && handoff && input.reviewNote?.trim() ? { reviewNote: normalizeDraft(input.reviewNote.trim()) } : {}), ...(kind === "work" ? attachments : {}), replaceDraft: true, confirmReady: true } };
 }

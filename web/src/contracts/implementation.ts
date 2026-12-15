@@ -43,6 +43,10 @@ export interface WorkspaceGit extends BranchState {
    * one is unambiguous, null when the user must confirm it. Null on an integration branch. */
   taskBase: string | null;
   stageRelay: StageRelayEligibility;
+  /** Null for an ineligible tip. Absent if the host did not report a check. */
+  squashLast?: { parent: string; subject: string } | null;
+  /** Worktree fingerprint of the uncommitted changes, read before the displayed status. Present only for a readable dirty checkout. */
+  fingerprint?: string;
 }
 export interface BranchConsent {
   branch: string | null;
@@ -52,6 +56,7 @@ export interface BranchConsent {
   /** Confirmed permanent task baseline when staying on an existing task branch; an ancestor of head. If absent, infer it from integration tips or refuse ambiguous history. */
   taskBase?: string;
 }
+export interface SquashLast { parent: string; confirm: true }
 export interface ImplementationStart {
   keyboardSettlement?: KeyboardSettlement;
   requestId: string;
@@ -73,6 +78,11 @@ export interface ImplementationStart {
    * handoff commit. Absent (the default), the journal lives only in AltCLI's history and report-only turns publish no commit. */
   logPath?: string;
   branch: BranchConsent;
+  /** Replace branch.head once, keeping the displayed parent of that commit. */
+  squashLast?: SquashLast;
+  /** The displayed uncommitted changes the human confirmed including: that checkout's fingerprint. Absent means the displayed
+   * checkout was clean. Work and commit starts are refused unless the checkout still matches, before anything is reserved. */
+  existingChanges?: string;
   /** Excluded baseline for review, including commit with handoff (defaults to the pre-snapshot HEAD). */
   reviewBase?: string;
   /** A note from the human for the peer that reviews this handoff; delivered with the review assignment. Requires handoff. */
@@ -197,6 +207,8 @@ export interface CommitAssignment {
   participant: Pick<ManagedSession, 'agentType' | 'label'>;
   /** Snapshot current changes without implementing pending requests; first work turn only. */
   commitOnly?: true;
+  /** First work turn only. identity.parent remains the exact original HEAD. */
+  squashLast?: SquashLast;
   frozenPlan?: FrozenPlan;
   /** Present only on the first work assignment, never on reviews or later work turns. */
   initialWorktreeFingerprint?: string;

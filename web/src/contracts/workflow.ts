@@ -17,7 +17,11 @@ export interface ManagedSession extends SessionRegistration {
   cwd?: string;
 }
 /** Whether the registered CLI instance is still the one in the pane. */
-export interface InstanceState { agentId: string; status: 'current' | 'replaced' | 'unknown' }
+export interface InstanceState {
+  agentId: string; status: 'current' | 'replaced' | 'unknown';
+  /** A verified launch reports to another listener. Absence does not establish readiness. */
+  hookPortMismatch?: string;
+}
 /** CLI activity from native events or explicit human-ready confirmation, never transcript inference.
  * Independent of background-process quiescence and permission to continue a run. */
 export interface AgentActivity {
@@ -31,7 +35,7 @@ export interface ActivityReset { agentId: string; registrationId: string; expect
 export interface StageBinding { branch: string; head: string }
 /** `turnLimit` is the run's maximum number of automatic turns, frozen at start; the server default is 20. `stage` is required for a new Stage relay start.
  * `registrations` names the exact instances the human confirmed; a start that binds a discovered or renewed agent requires it. */
-export interface StartInput extends CommandInput { pairId?: string; autoContinue?: boolean; turnLimit?: number; pauseOnObjection?: boolean; stage?: StageBinding; registrations?: Record<string, string> }
+export interface StartInput extends CommandInput { pairId?: string; groupRevision?: number; autoContinue?: boolean; turnLimit?: number; pauseOnObjection?: boolean; stage?: StageBinding; registrations?: Record<string, string> }
 export type RunStatus = 'running' | 'waiting' | 'paused' | 'completed' | 'stopped';
 /** Bounded registry diagnostics; arbitrary task text never enters this contract. */
 export interface BackgroundSummary {

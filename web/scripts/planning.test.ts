@@ -198,6 +198,49 @@ function answer(commandId: string, text: string) {
   const a = assignment(commandId);
   writeFileSync(a.resultPath, JSON.stringify({ identity: a.identity, text }));
 }
+for (const phase of ['Discuss', 'Plan'] as const) test(`${phase} updates address only live independent turns, preserve both results and hold continuation`, async () => {
+  recoveryPanes();
+  const id = phase === 'Discuss' ? (await plane.submitDiscussion(discussion())).id : (await plane.submitPlan(request())).id;
+  const [first, second] = plane.workflow.activeExecutions();
+  const update = (commandId: string, expectedRevision: number) => {
+    const t = plane.workflow.execution(commandId)!;
+    return { requestId: randomUUID(), runId: id, commandId, agentId: t.agentId, registrationId: registrations(group)[t.agentId]!,
+      sessionId: `session-${t.agentId}`, sourceTurnId: `turn-${commandId}`, expectedRevision, purpose: 'detail', text: 'Compare memory usage.', confirmPresent: true } as const;
+  };
+  const a = first!.commandId, b = second!.commandId;
+  const input = { ...update(b, 0), text: '1\tCompare memory usage.\r\n2\tCompare speed.' };
+  await assert.rejects(plane.submitInteraction(input), /assignment or input revision/);
+  for (const commandId of [a, b]) await plane.recordEvent(event(commandId, { ...nativeTurn(commandId), event: 'turn_started' }));
+  await assert.rejects(plane.submitInteraction({ ...input, sourceTurnId: `turn-${a}` }), /assignment or input revision/);
+  await assert.rejects(plane.submitInteraction({ ...input, text: 'unsafe\u001b[2J' }), /control characters/);
+  await assert.rejects(plane.submitInteraction({ ...input, text: 'a\t' + 'b'.repeat(1999) }), /2,000/);
+  assert.equal((await plane.submitInteraction(input)).status, 'delivered');
+  assert.equal((await plane.submitInteraction(input)).status, 'delivered');
+  await assert.rejects(plane.submitInteraction(update(a, 0)), /assignment or input revision/);
+  assert.equal((await plane.submitInteraction(update(a, 1))).status, 'delivered');
+  const finish = async (commandId: string) => {
+    if (phase === 'Discuss') answer(commandId, 'Independent answer'); else publish(commandId);
+    await complete(commandId, nativeTurn(commandId));
+  };
+  await finish(b);
+  assert.equal(run(id).status, 'running');
+  await assert.rejects(plane.submitInteraction(update(b, 2)), /assignment or input revision/);
+  assert.equal((await plane.submitInteraction(update(a, 2))).status, 'delivered');
+  await finish(a);
+  assert.equal(run(id).status, 'paused'); assert.equal(plane.workflow.owner(run(id).lockKey), id);
+  assert.deepEqual(sent.slice(2), ['1 Compare memory usage.\n2 Compare speed.', 'Compare memory usage.', 'Compare memory usage.']);
+  if (phase === 'Discuss') {
+    assert.equal(run(id).discussion!.answers.length, 2);
+    assert.equal(run(id).interaction?.disposition, 'complete');
+    assert.equal(run(id).recovery?.state, 'confirm', run(id).recovery?.detail);
+    await plane.action({ runId: id, action: 'resume', confirmReady: true, expectedCommandId: a, expectedRevision: run(id).recovery!.revision });
+    assert.equal(run(id).status, 'completed');
+    assert.equal(plane.workflow.owner(run(id).lockKey), null);
+  } else {
+    assert.equal(run(id).planning!.next?.action, 'synthesize');
+    assert.equal(run(id).interaction?.disposition, 'plan');
+  }
+});
 test('Discuss accepts one agent on a detached checkout and rejects a conflicting request ID', async () => {
   git('switch', '--detach', 'HEAD');
   plane.removeGroup(group.id);
@@ -239,6 +282,24 @@ test('Discuss reserves one checkout, withholds peer answers, deduplicates comple
   assert.deepEqual(result.discussion!.answers.map(a => [a.agentId, a.sourceTurnId, a.text]), [
     ['codex', `turn-${id}`, 'private first answer'], ['claude', `turn-${other}`, 'second answer']]);
   assert.equal(plane.workflow.owner(result.lockKey), null);
+});
+test('Ctrl+C refused at its final check leaves Discuss unheld, so both answers still complete it', async () => {
+  const input = discussion(); const id = input.requestId;
+  await plane.submitDiscussion(input);
+  const state = await plane.state(), session = state.sessions.find(s => s.id === 'codex')!;
+  const inspect = adapter.inspect.bind(adapter), frame = plane.authority.frame.bind(plane.authority);
+  let admitted = false, presses = 0;
+  adapter.inspect = async pane => { const p = await inspect(pane); return admitted && pane === '%0' ? { ...p, inMode: true } : p; };
+  plane.authority.frame = (...args) => { if (args[4] === 'admitted') admitted = true; return frame(...args); };
+  adapter.press = async () => { presses++; };
+  await assert.rejects(plane.interrupt({ requestId: randomUUID(), agentId: 'codex', registrationId: session.registrationId, expectedCommandId: id,
+    expectedActivityUpdatedAt: state.activities?.find(a => a.agentId === 'codex')?.updatedAt ?? null, clientInstanceId: randomUUID(), confirmInterrupt: true }), /copy mode/);
+  adapter.inspect = inspect; plane.authority.frame = frame;
+  assert.equal(presses, 0); assert.equal(run(id).status, 'running'); assert.equal(run(id).interaction?.fault ?? false, false);
+  await waitFor(() => plane.authority.pending().length === 0);
+  answer(id, 'first answer'); await complete(id);
+  const other = run(id).currentCommandId; answer(other, 'second answer'); await complete(other);
+  assert.equal(run(id).status, 'completed'); assert.equal(run(id).discussion!.answers.length, 2);
 });
 test('Discuss correlates reversed and overlapping completions, including duplicate Claude acknowledgments', async () => {
   for (const overlap of [false, true]) {
@@ -547,8 +608,21 @@ for (const field of ['serverPid', 'serverStarted'] as const) test(`Plan can bind
 test('larger saved groups cannot bypass the Plan execution limit', async () => {
   plane.removeGroup(group.id); await plane.register({ paneId: '%3', label: 'Third' });
   group = await plane.createGroup({ name: 'Larger', members: ['codex', 'claude', 'third'] });
-  await assert.rejects(plane.submitPlan(request()), /one or two distinct planners/);
+  await assert.rejects(plane.submitPlan(request()), /two distinct planners/);
   assert.deepEqual(sent, []); assert.deepEqual(plane.workflow.runs(), []); assert.equal(git('status', '--porcelain'), '');
+});
+test('Plan and its implementation freeze exactly two selected members of a larger saved group', async () => {
+  plane.removeGroup(group.id); await plane.register({ paneId: '%3', label: 'Third' });
+  group = await plane.createGroup({ name: 'Larger', members: ['codex', 'claude', 'third'] });
+  const input = request({ firstPlannerId: 'third', requireApproval: false });
+  delete input.registrations.codex;
+  await assert.rejects(plane.submitPlan({ ...input, registrations: { third: input.registrations.third! } }), /two distinct planners/);
+  await assert.rejects(plane.submitPlan(input), /both phases/);
+  input.implementation.registrations = input.registrations; input.implementation.agentId = 'claude';
+  await plane.submitPlan(parsePlan(input));
+  assert.deepEqual(run(input.requestId).planning!.required, ['third', 'claude']);
+  assert.deepEqual(run(input.requestId).planning!.implementationParticipants.map(p => p.id), ['claude', 'third']);
+  assert.deepEqual(store.groups()[0], group); assert.equal(sent.length, 2);
 });
 for (const kind of ['unstaged', 'staged', 'mixed', 'untracked'] as const) test(`Plan refuses ${kind} changes without adopting user work or creating its implementation branch`, async () => {
   const input = request(); input.implementation.branch!.newBranch = 'task/after-dirty-plan';
@@ -1287,7 +1361,7 @@ test('planning request validation rejects stale roster, oversized groups and imp
   const input = request(); assert.throws(() => parsePlan({ ...input, implementation: { ...input.implementation, branch: undefined } }));
   await assert.rejects(plane.submitPlan({ ...input, registrations: { ...input.registrations, codex: randomUUID() } }), /generation changed/);
   assert.throws(() => parsePlanDecision({ runId: input.requestId, action: 'approve', confirmReady: true }));
-  store.saveGroup({ ...group, id: 'oversized', members: ['codex', 'claude', 'third'] }); await assert.rejects(plane.submitPlan({ ...input, groupId: 'oversized' }), /one or two distinct planners/);
+  store.saveGroup({ ...group, id: 'oversized', members: ['codex', 'claude', 'third'] }); await assert.rejects(plane.submitPlan({ ...input, groupId: 'oversized' }), /two distinct planners/);
 });
 test('a planner that objects and edits cannot transfer ownership', async () => {
   const input = request(); await plane.submitPlan(input);

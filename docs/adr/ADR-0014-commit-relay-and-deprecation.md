@@ -8,6 +8,33 @@ Status: Accepted design direction; implementation and host acceptance pending.
 Items explicitly labeled working specification, recommendation, or open choice retain that status.
 This documentation-only change does not enable the described features.
 
+### Squash last commit
+
+**December 14, 2026 amendment.** Implement uses one **After send** selector
+and a **Relay** checkbox. With Relay checked, **Nothing** selects Stage
+relay, while **Squash to last commit** and **Commit** select Commit relay.
+With Relay cleared, the worker performs the selected action without review.
+One agent hides relay controls. Two peers default to Nothing with Relay
+on main and the recorded default, and Commit with Relay on task branches.
+The existing Stage eligibility and committed-work branch rules apply.
+
+The only exception to direct-child handoff publication is an explicitly
+confirmed **Squash to last commit** on the first work or snapshot turn.
+The worker may replace the displayed tip once. The controller only reads
+Git for this operation. Require an existing task branch with an inferred
+baseline strictly behind the unsigned single-parent tip, no other local
+branch, tag or remote-tracking ref containing it, and an external journal
+so a report alone never forces a rewrite. No fetch occurs. The human also
+confirms the commit is unpublished. Check the branch, tip and original
+parent again before amendment. No branch setup or separate review range
+can accompany this request.
+
+`identity.parent` stays the original tip. The replacement must have the
+original tip’s sole parent, a changed tree and a nonempty combined diff.
+The review baseline is that retained parent. No change leaves HEAD intact
+and schedules no review. The authorization expires after this first turn.
+Later handoffs use ordinary direct children. Integration remains separate.
+
 ### Shared intent on implementation turns
 
 **December 13, 2026 · D58 and D60 implemented locally.**

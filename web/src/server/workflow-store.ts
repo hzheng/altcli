@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import type { CommandRecord, TurnEvent } from '../contracts/api.ts';
 import type { AnswerIdentity, DiscussionRun, BackgroundEvidence, Execution, HistoryExport, HookEvent, HookReceipt, ManagedSession, ProcessRecord, RelayRun, StageBinding, StartInput } from '../contracts/workflow.ts';
@@ -240,9 +241,12 @@ export class WorkflowStore {
   }
   beginInteraction(input: InteractionInput): void {
     const run = this.run(input.runId); const turn = this.execution(input.commandId);
-    if (!run || !turn || run.stage || (!run.implementation && !run.planning && !run.standalone) ||
+    if (!run || !turn || turn.runId !== run.id || this.owner(run.lockKey) !== run.id ||
+      (run.stage || run.discussion ? input.purpose !== 'detail' : !run.implementation && !run.planning && !run.standalone) ||
+      (run.discussion && !run.discussion.turns?.some(t => t.commandId === input.commandId && !t.error)) ||
       (input.terminalTurn ? input.purpose !== 'detail' || !this.canUpdateTerminal(run, turn) || input.terminalTurn.sourceTurnId === turn.sourceTurnId
-        : run.status !== 'running' || run.pauseRequested || run.interaction?.fault || turn.status !== 'delivered') ||
+        : run.status !== 'running' || run.pauseRequested || run.interaction?.fault || turn.status !== 'delivered' || turn.completion ||
+          this.executionsFor(run).some(t => t.status === 'planned' || t.status === 'dispatching')) ||
       !this.assigned(run, input.commandId) || turn.agentId !== input.agentId ||
       turn.sessionId !== input.sessionId || turn.sourceTurnId !== input.sourceTurnId || (run.interaction?.revision ?? 0) !== input.expectedRevision ||
       run.participants.find((p) => p.id === input.agentId)?.registrationId !== input.registrationId) throw new AppError('INTERACTION_CHANGED', 'The current assignment or input revision changed. Refresh; nothing was sent.', 409);
@@ -302,7 +306,9 @@ export class WorkflowStore {
           if (hash(existingRun.implementation.request) !== hash(implementation.request)) throw new AppError('ID_CONFLICT', 'This request ID is bound to another implementation request.', 409);
           return existing;
         }
-        if (existing.runId !== input.requestId || existing.input.kind !== input.kind || existing.agentId !== input.agentId || existing.wireText !== wire || existingRun.pairId !== pairId || hash(existingRun.stage ?? null) !== hash(input.stage ?? null) ||
+        const original = existing.input as StartInput;
+        if (original.groupRevision !== input.groupRevision || (input.groupRevision !== undefined && !isDeepStrictEqual(original.registrations, input.registrations)) ||
+          existing.runId !== input.requestId || existing.input.kind !== input.kind || existing.agentId !== input.agentId || existing.wireText !== wire || existingRun.pairId !== pairId || hash(existingRun.stage ?? null) !== hash(input.stage ?? null) ||
           existingRun.autoContinue !== (input.autoContinue === true) || existingRun.turnLimit !== (input.turnLimit ?? DEFAULT_TURN_LIMIT) || (existingRun.pauseOnObjection === true) !== (input.pauseOnObjection === true) || (existing.input.handoff === true) !== (input.handoff === true) || (existing.input.replaceDraft === true) !== (input.replaceDraft === true)) {
           throw new AppError('ID_CONFLICT', 'This request ID is already bound to different work or policy.', 409);
         }
@@ -405,7 +411,7 @@ export class WorkflowStore {
     const { turns, answers } = run.discussion!;
     // A pause or keyboard hold cannot be lifted by late evidence.
     if (run.status === 'paused') return this.saveRun(run);
-    if (!turns || run.pauseRequested || run.interaction?.active) return this.stop(run, 'Discussion paused. Inspect the answers and all writers before taking over.');
+    if (!turns || run.pauseRequested || run.interaction?.fault || run.interaction?.origin === 'keyboard') return this.stop(run, 'Discussion paused. Inspect the answers and all writers before taking over.');
     const pending = turns.find(t => !t.error && !answers.some(a => a.commandId === t.commandId));
     const failed = turns.find(t => t.error);
     if (pending) {
@@ -567,7 +573,10 @@ export class WorkflowStore {
       return done(run.reason, event);
     }
     if (run.pauseRequested || run.status === 'paused') return done(run.reason, event);
-    if (run.stage && run.interaction?.active) { this.stop(run, 'Turn finished while keyboard input held this Stage relay; nothing more was scheduled. Inspect the agents and take over.'); return done(run.reason, event); }
+    if (run.stage && run.interaction?.active) {
+      this.stop(run, `Turn finished while ${run.interaction.origin === 'keyboard' ? 'keyboard input' : 'a live update'} held this Stage relay; nothing more was scheduled. Inspect the agents and take over.`);
+      return done(run.reason, event);
+    }
     // Stage relay stays on the branch and commit it was confirmed on: a moved or unreadable checkout schedules and releases nothing.
     if (!run.standalone && !run.stage) { this.stop(run, 'This staging run predates branch-scoped Stage relay: its completion is recorded, but nothing more is dispatched. Inspect the agents and take over.'); return done(run.reason, event); }
     if (run.stage && (stage?.branch !== run.stage.branch || stage.head !== run.stage.head)) {

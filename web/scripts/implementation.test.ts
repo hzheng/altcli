@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,12 @@ import { Store, STORE_SCHEMA } from '../src/server/store.ts';
 import { Controller } from '../src/server/controller.ts';
 import { ControlPlane } from '../src/server/control-plane.ts';
 import { AgentActivityTracker } from '../src/server/agent-activity.ts';
+import { newAgent, saveAgent } from '../src/server/agent-records.ts';
+import { terminalHost } from '../src/server/terminal-gateway.ts';
 import { MockAdapter, mockSessions } from '../src/server/adapters/mock.ts';
 import { loadConfig } from '../src/server/config.ts';
-import { resolveWorktree } from '../src/server/worktree.ts';
-import { archiveCommit, assertWorktreeInput, branchState, taskBaseline } from '../src/server/commit-handoff.ts';
+import { resolveWorktree, worktreeFingerprint } from '../src/server/worktree.ts';
+import { archiveCommit, assertWorktreeInput, branchState, squashCandidate, taskBaseline } from '../src/server/commit-handoff.ts';
 import { WorkflowStore } from '../src/server/workflow-store.ts';
 import { withBackgroundAuthorization } from '../src/server/background/action-context.ts';
 import { parseGroup, parseImplementation, parseStandalone, parseReviewPreview } from '../src/core/implementation-validation.ts';
@@ -57,6 +59,8 @@ function request(more: Partial<ImplementationStart> = {}): ImplementationStart {
     registrations: Object.fromEntries(selected.members.map((id) => [id, (store.sessions().find((s) => s.id === id) as ManagedSession).registrationId])), agentId: 'codex', kind: 'work', text: 'Implement the task', handoff: true,
     policy: 'peer', autoContinue: true, turnLimit: 20, branch: { branch: git('branch', '--show-current'), head: git('rev-parse', 'HEAD') }, confirmReady: true, ...more };
 }
+/** Confirms the checkout's current uncommitted changes as the browser does after displaying them; the same object stays a duplicate. */
+async function confirmChanges(input: ImplementationStart): Promise<ImplementationStart> { input.existingChanges = await worktreeFingerprint(root); return input; }
 /** Publish as the skill describes: the result file outside the checkout, a commit only when the checkout has content to commit,
  * and the same line mirrored into the tracked log when the run keeps one. Returns HEAD afterwards. */
 function publish(id: string, changes = false, fields: Partial<HandoffEntry> = {}): string {
@@ -376,6 +380,136 @@ test('uncertain task-worktree creation blocks execution and agent edits on its d
   assert.deepEqual(sent, []); assert.deepEqual(plane.workflow.runs(), []);
 });
 
+test('one selected worker runs solo without changing the saved pair or routing to its other member', async () => {
+  const input = request({ agentId: 'claude', policy: 'solo', handoff: false, autoContinue: false });
+  delete input.registrations.codex;
+  await assert.rejects(plane.submitImplementation({ ...input, agentId: 'codex' }), /selected group/);
+  await assert.rejects(plane.submitImplementation({ ...input, handoff: true }), /Solo implementation/);
+  await assert.rejects(plane.submitImplementation({ ...input, groupRevision: input.groupRevision + 1 }), /group changed/);
+  await plane.submitImplementation(input);
+  assert.deepEqual(run(input.requestId).participants.map(p => p.id), ['claude']);
+  assert.deepEqual((await plane.state()).groups.find(g => g.id === group.id)?.members, group.members);
+  publish(input.requestId, true); await complete(input.requestId);
+  assert.equal(sent.length, 1); assert.equal(run(input.requestId).status, 'completed');
+  assert.deepEqual(store.groups()[0], group);
+});
+function unpublishedTip() {
+  const parent = git('rev-parse', 'HEAD');
+  appendFileSync(join(root, 'app.txt'), 'original work\n'); git('commit', '-am', 'First change');
+  return request({ squashLast: { parent, confirm: true } });
+}
+test('Squash refuses a foreign completion port before reserving the run or changing the captured snapshot', async t => {
+  await managedTmuxPlane();
+  const host = terminalHost(), previous = host.loopbackOrigin;
+  t.after(() => { host.loopbackOrigin = previous; });
+  host.loopbackOrigin = 'http://127.0.0.1:8788';
+  const batch = store.launchBatches()[0]!;
+  const recordPorts = (worker: Record<string, string>) => {
+    for (const item of batch.items) {
+      const record = newAgent(item, batch.createdAt)!;
+      record.environment = record.provider === 'codex' ? worker : {};
+      item.environmentDigest = createHash('sha256').update(JSON.stringify(record.environment)).digest('hex');
+      saveAgent(store.db, record);
+    }
+    store.db.prepare('UPDATE launches SET value=? WHERE id=?').run(JSON.stringify(batch), batch.requestId);
+  };
+  recordPorts({});
+  const input = unpublishedTip();
+  input.kind = 'commit'; delete input.text; appendFileSync(join(root, 'app.txt'), 'current work\n'); await confirmChanges(input);
+  const snapshot = git('diff');
+  const state = await plane.state();
+  assert.match(state.instances.find(i => i.agentId === 'codex')!.hookPortMismatch!, /Codex reports to port 8787.*8788/);
+  assert.match(state.activities!.find(a => a.agentId === 'claude')!.detail, /reports to port 8787/);
+  await assert.rejects(plane.submitImplementation(input), { code: 'HOOK_PORT_MISMATCH', message: /Codex reports to port 8787/ });
+  recordPorts({ ALTCLI_URL: host.loopbackOrigin });
+  await assert.rejects(plane.submitImplementation(input), { code: 'HOOK_PORT_MISMATCH', message: /Claude Code reports to port 8787/ });
+  assert.equal(plane.workflow.run(input.requestId), undefined);
+  assert.deepEqual(sent, []); assert.equal(git('rev-parse', 'HEAD'), input.branch.head); assert.equal(git('diff'), snapshot);
+  const receipt = await plane.submitImplementation({ ...input, handoff: false, autoContinue: false });
+  assert.equal(receipt.status, 'delivered'); assert.equal(sent.length, 1);
+});
+for (const squash of [false, true]) test(`${squash ? 'Squash' : 'Commit'} refuses changes the human did not confirm before reserving anything`, async () => {
+  const work = squash ? unpublishedTip() : request({ handoff: false, autoContinue: false });
+  writeFileSync(join(root, 'late.txt'), 'not confirmed\n'); // displayed clean, dirty at admission
+  await assert.rejects(plane.submitImplementation(work), { code: 'WORKTREE_CHANGED', message: /displayed clean/ });
+  const { text: _text, ...rest } = work;
+  const snapshot = await confirmChanges({ ...rest, requestId: randomUUID(), kind: 'commit' });
+  appendFileSync(join(root, 'late.txt'), 'edited after confirmation\n'); // confirmed input changed before admission
+  await assert.rejects(plane.submitImplementation(snapshot), { code: 'WORKTREE_CHANGED', message: /differ from what you confirmed/ });
+  assert.equal(plane.workflow.run(work.requestId), undefined); assert.equal(plane.workflow.run(snapshot.requestId), undefined);
+  assert.deepEqual(sent, []); assert.equal(git('rev-parse', 'HEAD'), work.branch.head);
+  assert.equal(readFileSync(join(root, 'late.txt'), 'utf8'), 'not confirmed\nedited after confirmation\n');
+  const fresh = await confirmChanges({ ...snapshot, requestId: randomUUID() });
+  assert.equal(parseImplementation(fresh).existingChanges, fresh.existingChanges);
+  for (const invalid of [{ existingChanges: 'abc' }, { kind: 'review' as const, reviewBase: fresh.branch.head }])
+    assert.throws(() => parseImplementation({ ...fresh, ...invalid }), /Existing changes are confirmed by the displayed worktree fingerprint/);
+  assert.equal((await plane.submitImplementation(fresh)).status, 'delivered');
+  assert.equal(run(fresh.requestId).implementation!.initialWorktreeFingerprint, fresh.existingChanges);
+});
+for (const change of ['executable bit', 'file type', 'path list']) test(`Commit relay rejects a change to the untracked ${change} after confirmation`, async () => {
+  const path = join(root, 'first');
+  // Each replacement used to contribute the same bytes as the confirmed file.
+  writeFileSync(path, change === 'path list' ? 'one\0second\0two' : 'link:app.txt', { mode: 0o644 });
+  const snapshot = await confirmChanges(request({ kind: 'commit', text: undefined, handoff: true }));
+  if (change === 'executable bit') chmodSync(path, 0o755);
+  if (change === 'file type') { rmSync(path); symlinkSync('app.txt', path); }
+  if (change === 'path list') { writeFileSync(path, 'one'); writeFileSync(join(root, 'second'), 'two'); }
+  await assert.rejects(plane.submitImplementation(snapshot), { code: 'WORKTREE_CHANGED' });
+  assert.equal(plane.workflow.run(snapshot.requestId), undefined);
+  assert.deepEqual(sent, []);
+});
+test('Squash requires explicit consent and a sole unshared task tip, checked again before amendment', async () => {
+  const read = async () => { const state = await branchState(root); return squashCandidate(root, state, await taskBaseline(root, state, [])); };
+  assert.equal(await read(), undefined);
+  const input = unpublishedTip();
+  const parent = input.squashLast!.parent;
+  assert.deepEqual(await read(), { parent, subject: 'First change' });
+  assert.deepEqual(parseImplementation(input), input);
+  for (const extra of [{ squashLast: { parent } }, { squashLast: { parent, confirm: false } }, { reviewBase: parent },
+    { branch: { ...input.branch, newBranch: 'task/other' } }, { logPath: 'log.jsonl' }, { kind: 'review' }])
+    assert.throws(() => parseImplementation({ ...input, ...extra }), /Squash/);
+  await assert.rejects(plane.submitImplementation({ ...input, squashLast: { parent: input.branch.head, confirm: true } }), /unpublished task commit/);
+  git('tag', 'published'); assert.equal(await read(), undefined);
+  await assert.rejects(plane.submitImplementation(input), /unpublished task commit/);
+  git('tag', '-d', 'published');
+  await plane.submitImplementation(input);
+  const verify = (...args: string[]) => execFileSync(process.execPath, ['--experimental-strip-types', '../skills/commit-handoff/scripts/verify-input.ts',
+    join(plane.workflow.assignmentDirectory, `${input.requestId}.json`), ...args], { stdio: 'pipe' });
+  verify(); appendFileSync(join(root, 'app.txt'), 'more work\n'); verify('--before-amend');
+  git('update-ref', 'refs/remotes/origin/shared', input.branch.head);
+  assert.equal(await read(), undefined); assert.throws(() => verify('--before-amend'), /unshared task tip/);
+  assert.equal(git('rev-parse', 'HEAD'), input.branch.head);
+});
+for (const snapshot of [false, true]) test(`Squash replaces exactly one local commit and relays the whole replacement, snapshot=${snapshot}`, async () => {
+  const input = unpublishedTip();
+  if (snapshot) { input.kind = 'commit'; delete input.text; appendFileSync(join(root, 'app.txt'), 'current work\n'); await confirmChanges(input); }
+  const parent = input.squashLast!.parent;
+  await plane.submitImplementation(input);
+  const assignment = (id: string) => JSON.parse(readFileSync(join(plane.workflow.assignmentDirectory, `${id}.json`), 'utf8'));
+  const work = assignment(input.requestId);
+  assert.deepEqual(work.squashLast, input.squashLast); assert.equal(work.identity.parent, input.branch.head);
+  if (!snapshot) appendFileSync(join(root, 'app.txt'), 'new work\n');
+  git('commit', '--amend', '-am', 'Combined work'); const replacement = publish(input.requestId);
+  assert.notEqual(replacement, input.branch.head); assert.equal(git('rev-parse', 'HEAD^'), parent);
+  await complete(input.requestId); await complete(input.requestId);
+  const review = run(input.requestId).currentCommandId;
+  assert.equal(sent.length, 2); assert.equal(assignment(review).squashLast, undefined);
+  assert.equal(assignment(review).identity.reviewBase, parent); assert.equal(assignment(review).identity.reviewHead, replacement);
+  publish(review, true); await complete(review);
+  assert.equal(git('rev-parse', 'HEAD^'), replacement);
+  assert.equal(assignment(run(input.requestId).currentCommandId).squashLast, undefined);
+});
+test('a normal child cannot satisfy a Squash assignment and no review is sent', async () => {
+  const input = unpublishedTip(); await plane.submitImplementation(input);
+  publish(input.requestId, true); await complete(input.requestId);
+  assert.equal(run(input.requestId).status, 'paused'); assert.match(run(input.requestId).reason, /replacement commit/);
+  assert.equal(sent.length, 1);
+});
+test('a Squash report with no changes neither rewrites nor re-proposes the previous commit', async () => {
+  const input = unpublishedTip(); await plane.submitImplementation(input);
+  assert.equal(publish(input.requestId), input.branch.head); await complete(input.requestId);
+  assert.equal(run(input.requestId).status, 'completed'); assert.equal(sent.length, 1);
+});
 test('commit relay accepts incoming code separately from improvements; duplicates consume one publication', async () => {
   const input = request(); const base = input.branch.head; assert.equal((await plane.submitImplementation(input)).status, 'delivered');
   await plane.submitImplementation(input); assert.equal(sent.length, 1);
@@ -1321,7 +1455,7 @@ for (const newBranch of [false, true]) test(`Commit snapshots staged, unstaged a
   appendFileSync(join(root, 'app.txt'), 'staged\n'); git('add', 'app.txt'); appendFileSync(join(root, 'app.txt'), 'unstaged\n');
   writeFileSync(join(root, 'new.txt'), 'unfinished\n');
   const input = parseImplementation(request({ kind: 'commit', text: undefined, handoff: false, autoContinue: false })); if (newBranch) input.branch.newBranch = 'task/snapshot';
-  const before = git('status', '--porcelain=v1'); const index = readFileSync(join(root, '.git', 'index'));
+  await confirmChanges(input); const before = git('status', '--porcelain=v1'); const index = readFileSync(join(root, '.git', 'index'));
   assert.equal((await plane.submitImplementation(input)).status, 'delivered');
   assert.equal(git('status', '--porcelain=v1'), before); assert.deepEqual(readFileSync(join(root, '.git', 'index')), index);
   assert.equal(git('rev-parse', 'HEAD'), input.branch.head);
@@ -1354,7 +1488,7 @@ for (const newBranch of [false, true]) test(`Commit snapshots staged, unstaged a
   publish(review); await complete(review); assert.equal(run(reviewInput.requestId).status, 'completed');
 });
 test('unfinished work changing during setup retains ownership and never dispatches', async () => {
-  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = request();
+  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = await confirmChanges(request());
   const claim = plane.workflow.claimSetup.bind(plane.workflow);
   plane.workflow.claimSetup = (id) => { const claimed = claim(id); if (claimed) appendFileSync(join(root, 'app.txt'), 'external writer\n'); return claimed; };
   await assert.rejects(plane.submitImplementation(input), /unfinished work changed/);
@@ -1363,7 +1497,7 @@ test('unfinished work changing during setup retains ownership and never dispatch
   await assert.rejects(plane.submitImplementation(input)); assert.equal(sent.length, 0);
 });
 test('captured unfinished work cannot authorize a changed branch, tip, or a dirty later turn', async () => {
-  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = request();
+  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = await confirmChanges(request());
   await plane.submitImplementation(input); const fingerprint = run(input.requestId).implementation!.initialWorktreeFingerprint;
   await assert.rejects(assertWorktreeInput(root, 'task/other', input.branch.head, fingerprint), /branch or commit changed/);
   await assert.rejects(assertWorktreeInput(root, input.branch.branch, 'f'.repeat(40), fingerprint), /branch or commit changed/);
@@ -1371,12 +1505,12 @@ test('captured unfinished work cannot authorize a changed branch, tip, or a dirt
 });
 test('Send & relay rejects an already modified tracked relay log without committing or discarding it', async () => {
   writeFileSync(join(root, 'RELAY-LOG.jsonl'), 'unfinished journal');
-  await assert.rejects(plane.submitImplementation(request({ logPath: 'RELAY-LOG.jsonl' })), /relay log has uncommitted changes/);
+  await assert.rejects(plane.submitImplementation(await confirmChanges(request({ logPath: 'RELAY-LOG.jsonl' }))), /relay log has uncommitted changes/);
   assert.equal(readFileSync(join(root, 'RELAY-LOG.jsonl'), 'utf8'), 'unfinished journal'); assert.equal(sent.length, 0);
 });
 
 test('unfinished work changing after setup is rejected at dispatch without refreshing the captured input', async () => {
-  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = request();
+  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = await confirmChanges(request());
   adapter.preflight = async () => { if (plane.workflow.run(input.requestId)?.implementation?.setup === 'ready') appendFileSync(join(root, 'app.txt'), 'external writer\n'); };
   const result = await plane.submitImplementation(input);
   assert.equal(result.status, 'rejected'); assert.match(result.error!, /unfinished work changed/);
@@ -1385,7 +1519,7 @@ test('unfinished work changing after setup is rejected at dispatch without refre
   await plane.submitImplementation(input); assert.equal(sent.length, 0);
 });
 test('restart preserves the captured unfinished input without redelivery', async () => {
-  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = request(); await plane.submitImplementation(input);
+  appendFileSync(join(root, 'app.txt'), 'unfinished\n'); const input = await confirmChanges(request()); await plane.submitImplementation(input);
   const fingerprint = run(input.requestId).implementation!.initialWorktreeFingerprint;
   plane = new ControlPlane(new Controller(config(), store, adapter));
   await plane.recovered;
@@ -1402,7 +1536,7 @@ for (const policy of ['peer', 'worker_reviewer'] as const) for (const autoContin
   appendFileSync(join(root, 'app.txt'), 'staged\n'); git('add', 'app.txt'); appendFileSync(join(root, 'app.txt'), 'unstaged\n');
   writeFileSync(join(root, 'new.txt'), 'unfinished\n');
   const input = parseImplementation(request({ kind: 'commit', text: undefined, handoff: true, reviewBase, autoContinue, policy, ...(policy === 'worker_reviewer' ? { workerId: 'codex' } : {}) }));
-  const before = git('status', '--porcelain'); const index = readFileSync(join(root, '.git', 'index'));
+  await confirmChanges(input); const before = git('status', '--porcelain'); const index = readFileSync(join(root, '.git', 'index'));
   await plane.submitImplementation(input); await plane.submitImplementation(input);
   assert.equal(sent.length, 1); assert.equal(git('rev-parse', 'HEAD'), input.branch.head);
   assert.equal(git('status', '--porcelain'), before); assert.deepEqual(readFileSync(join(root, '.git', 'index')), index);
@@ -1446,8 +1580,8 @@ test('commit and relay validates the selected baseline inside the task and permi
   appendFileSync(join(root, 'app.txt'), 'integration\n'); git('add', 'app.txt'); git('commit', '-m', 'Integration baseline');
   const taskBase = git('rev-parse', 'HEAD');
   appendFileSync(join(root, 'app.txt'), 'unfinished\n');
-  const input = request({ kind: 'commit', handoff: true, reviewBase: taskBase, autoContinue: false,
-    branch: { branch: 'task/fixture', head: taskBase, taskBase } });
+  const input = await confirmChanges(request({ kind: 'commit', handoff: true, reviewBase: taskBase, autoContinue: false,
+    branch: { branch: 'task/fixture', head: taskBase, taskBase } }));
   await assert.rejects(plane.submitImplementation({ ...input, reviewBase: beforeTask }), /precedes the task baseline/);
   await assert.rejects(plane.submitImplementation({ ...input, reviewBase: 'f'.repeat(40) }), /Git inspection failed|ancestor/);
   assert.deepEqual(sent, []); assert.deepEqual(plane.workflow.runs(), []);
@@ -1460,7 +1594,7 @@ test('commit and relay keeps earlier selected changes when the snapshot has no n
   appendFileSync(join(root, 'app.txt'), 'earlier work\n'); git('add', 'app.txt'); git('commit', '-m', 'Earlier proposal');
   const contents = readFileSync(join(root, 'app.txt'), 'utf8');
   appendFileSync(join(root, 'app.txt'), 'staged only\n'); git('add', 'app.txt'); writeFileSync(join(root, 'app.txt'), contents);
-  const input = request({ kind: 'commit', handoff: true, reviewBase, autoContinue: false });
+  const input = await confirmChanges(request({ kind: 'commit', handoff: true, reviewBase, autoContinue: false }));
   await plane.submitImplementation(input); const candidate = publish(input.requestId); await complete(input.requestId);
   assert.equal(sent.length, 2);
   const review = plane.workflow.execution(run(input.requestId).currentCommandId)!;
@@ -1468,7 +1602,7 @@ test('commit and relay keeps earlier selected changes when the snapshot has no n
 });
 for (const fault of ['missing publication', 'leftovers', 'human decision'] as const) test(`Commit and relay never dispatches a peer with ${fault}`, async () => {
   appendFileSync(join(root, 'app.txt'), 'unfinished\n');
-  const input = request({ kind: 'commit', text: undefined, handoff: true, autoContinue: true }); await plane.submitImplementation(input);
+  const input = await confirmChanges(request({ kind: 'commit', text: undefined, handoff: true, autoContinue: true })); await plane.submitImplementation(input);
   if (fault !== 'missing publication') publish(input.requestId, false, fault === 'human decision' ? { needsHuman: true, summary: 'A scope decision is needed.' } : {});
   if (fault === 'leftovers') appendFileSync(join(root, 'app.txt'), 'external writer\n');
   await complete(input.requestId); assert.equal(sent.length, 1); assert.equal(run(input.requestId).status, 'paused');
@@ -1489,7 +1623,7 @@ test('commit snapshot rejects clean input and automatic continuation without a h
 });
 test('commit snapshot targets the fixed worker and treats text as context, not an implementation instruction', async () => {
   appendFileSync(join(root, 'app.txt'), 'unfinished work\n');
-  const input = request({ kind: 'commit', handoff: false, autoContinue: false, policy: 'worker_reviewer', workerId: 'codex', text: 'Still pending: add retry support.' });
+  const input = await confirmChanges(request({ kind: 'commit', handoff: false, autoContinue: false, policy: 'worker_reviewer', workerId: 'codex', text: 'Still pending: add retry support.' }));
   await assert.rejects(plane.submitImplementation({ ...input, agentId: 'claude' }), /Work targets the assigned worker/);
   await plane.submitImplementation(input);
   const assignment = JSON.parse(readFileSync(join(plane.workflow.assignmentDirectory, `${input.requestId}.json`), 'utf8'));
@@ -1537,7 +1671,7 @@ test('solo Commit snapshots unfinished input and completes without a successor',
   plane.removeGroup(group.id);
   const solo = await plane.createGroup({ name: 'Solo', members: ['codex'] });
   appendFileSync(join(root, 'app.txt'), 'unfinished\n');
-  const input = request({ groupId: solo.id, kind: 'commit', policy: 'solo', handoff: false, autoContinue: false });
+  const input = await confirmChanges(request({ groupId: solo.id, kind: 'commit', policy: 'solo', handoff: false, autoContinue: false }));
   await plane.submitImplementation(parseImplementation(input));
   const candidate = publish(input.requestId); await complete(input.requestId);
   assert.equal(run(input.requestId).status, 'completed'); assert.equal(sent.length, 1);

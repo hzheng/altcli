@@ -1,6 +1,6 @@
 import type { CheckpointInput, InteractionInput } from '../contracts/interactions.ts';
 import { AppError } from './errors.ts';
-import { agentId, object, promptText, requestId } from './validation.ts';
+import { agentId, normalizeDraft, object, promptText, requestId } from './validation.ts';
 
 function revision(value: unknown): number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) throw new AppError('INVALID_REVISION', 'A current interaction revision is required.');
@@ -31,7 +31,7 @@ export function parseInteraction(value: unknown): InteractionInput {
     if (b.confirmInterrupt === true) result.confirmInterrupt = true;
   } else {
     if (b.key !== undefined || b.confirmInterrupt !== undefined) throw new AppError('INVALID_KEY', 'Text input cannot include a key.');
-    result.text = promptText(b.text);
+    result.text = promptText(b.purpose === 'detail' && typeof b.text === 'string' ? normalizeDraft(b.text) : b.text);
     if (/\[altcli-command:/i.test(result.text)) throw new AppError('INVALID_TEXT', 'An update cannot contain a controller command marker.');
   }
   return result;

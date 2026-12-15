@@ -10,6 +10,20 @@ servers:
 security:
 - ownerToken: []
 paths:
+  /api/v1/sessions/interrupt:
+    post:
+      operationId: interruptAgent
+      description: Request one Ctrl+C in the displayed CLI instance. Holds affected automation for inspection before writing. Delivery does not establish cancellation. Never replay an uncertain write.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InterruptInput'}
+      responses:
+        '200': {description: Manual input receipt, content: {application/json: {schema: {$ref: '#/components/schemas/InterruptReceipt'}}}}
+        '400': {description: Invalid interrupt request}
+        '403': {description: Input disabled or access denied}
+        '409': {description: Changed or unsafe terminal}
   /api/v1/sessions/clear-context:
     post:
       operationId: clearContext
@@ -172,7 +186,7 @@ paths:
   /api/v1/terminals/socket:
     get: {"operationId":"terminalSocket","description":"Exact WebSocket upgrade path; rejects query strings, missing/null/foreign Origin and foreign Host. Send single-use ticket in the first JSON frame within five seconds. No bearer or ticket URL. See docs/TERMINAL-PROTOCOL.md for frames, processed-credit and heartbeat contract. Next and the host share one runtime broker.","responses":{"101":{"description":"WebSocket upgrade; first-frame authentication still required"},"403":{"description":"Upgrade refused"}}}
   /api/v1/interactions:
-    post: {"operationId":"sendTerminalInput","description":"Literal input to the exact current worker; delivery is not completion. Unknown transport is never replayed.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionInput"}}}},"responses":{"200":{"description":"Recorded decision or delivery","content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionRecord"}}}},"409":{"description":"Stale, uncertain or unsafe state; inspect without retrying input","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
+    post: {"operationId":"sendTerminalInput","description":"Literal input to one exact active turn. Discuss and Stage relay allow detail only. Delivery does not establish completion. Unknown transport is never replayed.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionInput"}}}},"responses":{"200":{"description":"Recorded decision or delivery","content":{"application/json":{"schema":{"$ref":"#/components/schemas/InteractionRecord"}}}},"409":{"description":"Stale, uncertain or unsafe state; inspect without retrying input","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/checkpoints:
     post: {"operationId":"reconcileCheckpoint","description":"Review delivered input only after its original valid result, or restore a previously settled checkpoint after exact external settlement. Restore sends nothing.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CheckpointInput"}}}},"responses":{"200":{"description":"Recorded decision or delivery","content":{"application/json":{"schema":{"type":"object","properties":{"reconciled":{"const":true}},"required":["reconciled"],"additionalProperties":false}}}},"409":{"description":"Stale, uncertain or unsafe state; inspect without retrying input","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/discussions:
@@ -220,7 +234,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiError'}
   /api/v1/implementation:
-    post: {"operationId":"startImplementation","description":"INTEGRATION_BRANCH refuses the default or a configured integration branch as the implementation branch, or as a new branch name. BASELINE_REQUIRED asks for a confirmed taskBase on an existing task branch whose start cannot be inferred; INVALID_BASELINE rejects one outside the branch or a review range before it.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ImplementationStart"}}}},"responses":{"200":{"description":"Recorded result; not proof of task acceptance","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CommandRecord"}}}},"409":{"description":"State, ownership, validation, or policy conflict","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
+    post: {"operationId":"startImplementation","description":"INTEGRATION_BRANCH refuses the default or a configured integration branch as the implementation branch, or as a new branch name. BASELINE_REQUIRED asks for a confirmed taskBase on an existing task branch whose start cannot be inferred; INVALID_BASELINE rejects one outside the branch or a review range before it. HOOK_PORT_MISMATCH refuses Squash when the worker or requested reviewer is known to report to another server. WORKTREE_CHANGED refuses work or a commit whose checkout no longer matches the displayed clean state or the confirmed existingChanges; nothing is reserved or sent.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ImplementationStart"}}}},"responses":{"200":{"description":"Recorded result; not proof of task acceptance","content":{"application/json":{"schema":{"$ref":"#/components/schemas/CommandRecord"}}}},"409":{"description":"State, ownership, validation, or policy conflict","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApiError"}}}}}}
   /api/v1/implementation/preview:
     post:
       operationId: previewCommittedReview
@@ -1410,6 +1424,19 @@ components:
     CliUpgrade: {"type":"object","properties":{"preview":{"$ref":"#/components/schemas/CliUpgradePreview"},"status":{"enum":["applying","done","failed","uncertain","reconciled"]},"pid":{"type":["integer","null"]},"processStart":{"type":["string","null"]},"startedAt":{"type":"string"},"endedAt":{"type":["string","null"]},"exitCode":{"type":["integer","null"]},"signal":{"type":["string","null"]},"outputTail":{"type":"string"},"message":{"type":"string"},"after":{"anyOf":[{"type":"object","properties":{"target":{"type":"string"},"version":{"type":["string","null"]}},"required":["target","version"],"additionalProperties":false},{"type":"null"}]}},"required":["preview","status","pid","processStart","startedAt","endedAt","exitCode","signal","outputTail","message","after"],"additionalProperties":false}
     CliInspection: {"type":"object","properties":{"operation":{"$ref":"#/components/schemas/CliUpgrade"},"groupAlive":{"type":["boolean","null"]},"matchingProcess":{"type":["boolean","null"]},"target":{"type":["string","null"]},"digest":{"type":"string"}},"required":["operation","groupAlive","matchingProcess","target","digest"],"additionalProperties":false}
     CliInstallation: {"type":"object","properties":{"cli":{"enum":["codex","claude","agy"]},"default":{"$ref":"#/components/schemas/CliDefault"},"launcher":{"type":["string","null"]},"resolved":{"type":["string","null"]},"problem":{"type":["string","null"]},"layout":{"enum":["homebrew-cask","claude-native","unknown"]},"version":{"type":["string","null"]},"qualified":{"type":"object","properties":{"resume":{"type":["string","null"]},"background":{"type":["array","null"],"items":{"type":"string"}}},"required":["resume","background"],"additionalProperties":false},"drift":{"type":"array","items":{"$ref":"#/components/schemas/CliUse"}},"latest":{"anyOf":[{"$ref":"#/components/schemas/CliUpgrade"},{"type":"null"}]},"effective":{"type":"string"},"source":{"enum":["default","path"]},"upgrade":{"type":"object","properties":{"available":{"type":"boolean"},"reason":{"type":["string","null"]}},"required":["available","reason"],"additionalProperties":false},"currentSessions":{"type":"array","items":{"$ref":"#/components/schemas/CliUse"},"description":"Managed launch sessions already using the current executable."}},"required":["cli","default","launcher","resolved","problem","layout","version","qualified","drift","latest","effective","source","upgrade"],"additionalProperties":false}
+    InterruptInput:
+      type: object
+      additionalProperties: false
+      required: [requestId, clientInstanceId, agentId, registrationId, expectedCommandId, expectedActivityUpdatedAt, confirmInterrupt]
+      properties:
+        requestId: {type: string, format: uuid}
+        clientInstanceId: {type: string, format: uuid}
+        agentId: {$ref: '#/components/schemas/AgentId'}
+        registrationId: {type: string, format: uuid}
+        expectedCommandId: {type: [string, 'null'], format: uuid}
+        expectedActivityUpdatedAt: {type: [string, 'null'], format: date-time}
+        confirmInterrupt: {const: true}
+    InterruptReceipt: {type: object, properties: {status: {enum: [delivered, uncertain]}}, required: [status], additionalProperties: false}
     ClearContextInput:
       type: object
       additionalProperties: false
@@ -2777,6 +2804,10 @@ components:
             $ref: '#/components/schemas/AgentId'
           stage:
             $ref: '#/components/schemas/StageBinding'
+          groupRevision:
+            type: integer
+            minimum: 1
+            description: Saved workspace group revision. Required with two exact registrations to start Stage relay from a larger group.
           registrations:
             type: object
             minProperties: 1
@@ -2822,6 +2853,10 @@ components:
             $ref: '#/components/schemas/AgentId'
           stage:
             $ref: '#/components/schemas/StageBinding'
+          groupRevision:
+            type: integer
+            minimum: 1
+            description: Saved workspace group revision. Required with two exact registrations to start Stage relay from a larger group.
           registrations:
             type: object
             minProperties: 1
@@ -2899,6 +2934,15 @@ components:
         taskBase:
           oneOf: [{$ref: '#/components/schemas/GitSha'}, {type: 'null'}]
           description: Where task work on this branch begins. The head when no commit lies beyond an integration tip, the single nearest merge base when known, null when the user must confirm it or the branch is an integration branch.
+        squashLast:
+          type: [object, 'null']
+          description: An unsigned single-parent task tip with no other known branch, tag or remote-tracking ref containing it. Null when ineligible. Omitted if the host did not report a check.
+          properties:
+            parent: {$ref: '#/components/schemas/GitSha'}
+            subject: {type: string, maxLength: 120}
+          required: [parent, subject]
+          additionalProperties: false
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: 'Worktree fingerprint of the uncommitted changes, read before the displayed status. Present only for a readable dirty checkout. Echo it as ImplementationStart.existingChanges to confirm those changes.'}
         stageRelay:
           type: object
           description: True on task branches, local main and the recorded default. Other configured integration branches and detached HEAD are ineligible.
@@ -3027,6 +3071,15 @@ components:
         pauseOnObjection: {"type":"boolean","description":"Agreement: a reviewer objection pauses for the human instead of routing to the author. Default false."}
         logPath: {"type":"string","maxLength":200,"description":"Explicit project preference: also mirror every journal entry into this tracked, nonignored JSON-lines file inside the handoff commit, so report-only turns commit too. Absent (default), the journal lives only in AltCLI and report-only turns publish no commit."}
         branch: {"$ref":"#/components/schemas/BranchConsent"}
+        squashLast:
+          type: object
+          description: Confirm branch.head is unpublished and authorize the first work or snapshot assignment to replace it once, retaining its exact parent. Existing task branch only, without logPath, newBranch or reviewBase. A peer reviews the entire replacement.
+          properties:
+            parent: {$ref: '#/components/schemas/GitSha'}
+            confirm: {const: true}
+          required: [parent, confirm]
+          additionalProperties: false
+        existingChanges: {type: string, pattern: '^[0-9a-f]{64}$', description: "The displayed uncommitted changes the human confirmed including: WorkspaceGit.fingerprint. Absent means the displayed checkout was clean. Not accepted for kind review. A work or commit start whose checkout no longer matches is refused with 409 WORKTREE_CHANGED before anything is reserved, set up or sent; recheck and confirm again."}
         reviewBase: {"$ref":"#/components/schemas/GitSha"}
         reviewNote: {type: string, maxLength: 1900, description: A note from the human for the peer that reviews this handoff, delivered with the review assignment as its note. Requires handoff and is not accepted for kind review, whose text is the review context.}
         attachments: {"$ref":"#/components/schemas/AttachmentIds","description":"kind work only. Frozen and pinned at admission; every assignment of the run, including reviews, carries the descriptors."}
@@ -3369,7 +3422,7 @@ components:
         relay: {"enum":["stage","commit",null],"description":"Explicit post-plan handoff. Null or absent waits for confirmation. Stage requires two peers, text only and the existing branch and HEAD."}
         groupId: {"$ref":"#/components/schemas/AgentId"}
         groupRevision: {"type":"integer","minimum":1}
-        registrations: {"type":"object","additionalProperties":{"type":"string","format":"uuid"}}
+        registrations: {"type":"object","minProperties":1,"maxProperties":2,"additionalProperties":{"type":"string","format":"uuid"},"description":"The same selected registrations for both phases. Plan & Implement selects two from the saved group. A legacy solo group can still use the API."}
         agentId: {"$ref":"#/components/schemas/AgentId"}
         handoff: {"type":"boolean"}
         policy: {"enum":["solo","peer","worker_reviewer"]}
@@ -3384,8 +3437,8 @@ components:
         requestId: {"type":"string","format":"uuid"}
         groupId: {"$ref":"#/components/schemas/AgentId"}
         groupRevision: {"type":"integer","minimum":1}
-        registrations: {"type":"object","additionalProperties":{"type":"string","format":"uuid"}}
-        firstPlannerId: {"$ref":"#/components/schemas/AgentId","description":"Receives the first dispatch and synthesizes the drafts. Defaults to the first group member. Both initial drafts run concurrently, then all turns are sequential."}
+        registrations: {"type":"object","minProperties":1,"maxProperties":2,"additionalProperties":{"type":"string","format":"uuid"},"description":"The same selected registrations for both phases. Plan & Implement selects two from the saved group. A legacy solo group can still use the API."}
+        firstPlannerId: {"$ref":"#/components/schemas/AgentId","description":"Receives the first dispatch and synthesizes the drafts. Defaults to the first selected planner. Both initial drafts run concurrently, then all turns are sequential."}
         text: {"type":"string","minLength":1,"maxLength":2000}
         baseline: {"$ref":"#/components/schemas/PlanBaseline"}
         autoContinue: {"type":"boolean"}
@@ -3576,6 +3629,9 @@ components:
       properties:
         agentId:
           $ref: '#/components/schemas/AgentId'
+        hookPortMismatch:
+          type: string
+          description: Guidance when the verified launch reports to another listener. Absence does not establish readiness.
         status:
           type: string
           enum:
@@ -3593,7 +3649,7 @@ components:
         startedAt: {type: string, format: date-time}
       required: [sourceTurnId, startedAt]
       additionalProperties: false
-    InteractionInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"agentId":{"$ref":"#/components/schemas/AgentId"},"registrationId":{"type":"string","format":"uuid"},"sessionId":{"type":"string"},"sourceTurnId":{"type":"string"},"terminalTurn":{"$ref":"#/components/schemas/TerminalTurn"},"expectedRevision":{"type":"integer","minimum":0},"confirmPresent":{"const":true},"purpose":{"enum":["detail","answer","key"]},"text":{"type":"string","description":"Literal text, at most 2000 UTF-8 bytes; no command markers or terminal controls."},"key":{"enum":["Enter","Escape"]},"confirmInterrupt":{"const":true}},"required":["requestId","runId","commandId","agentId","registrationId","sessionId","sourceTurnId","expectedRevision","confirmPresent","purpose"],"additionalProperties":false,"description":"Detail and answer require text and forbid key and confirmInterrupt. Key forbids text. Escape requires confirmInterrupt=true. Only detail accepts terminalTurn, a separate active follow-up in the same session. The original command and sourceTurnId stay bound to the paused owner. Input grants no handoff or commit authority."}
+    InteractionInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"agentId":{"$ref":"#/components/schemas/AgentId"},"registrationId":{"type":"string","format":"uuid"},"sessionId":{"type":"string"},"sourceTurnId":{"type":"string"},"terminalTurn":{"$ref":"#/components/schemas/TerminalTurn"},"expectedRevision":{"type":"integer","minimum":0},"confirmPresent":{"const":true},"purpose":{"enum":["detail","answer","key"]},"text":{"type":"string","description":"At most 2000 UTF-8 bytes without command markers or terminal controls. Detail converts tabs to spaces and Unicode line and paragraph separators to line breaks before validation. Answers retain literal text."},"key":{"enum":["Enter","Escape"]},"confirmInterrupt":{"const":true}},"required":["requestId","runId","commandId","agentId","registrationId","sessionId","sourceTurnId","expectedRevision","confirmPresent","purpose"],"additionalProperties":false,"description":"Detail and answer require text and forbid key and confirmInterrupt. Key forbids text. Escape requires confirmInterrupt=true. Only detail accepts terminalTurn, a separate active follow-up in the same session. The original command and sourceTurnId stay bound to the paused owner. Input grants no handoff or commit authority."}
     InteractionRecord: {"type":"object","properties":{"overlappedCompletion":{"const":true},"input":{"$ref":"#/components/schemas/InteractionInput"},"repository":{"type":"string"},"status":{"enum":["recorded","sending","delivered","rejected","uncertain"]},"createdAt":{"type":"string"},"updatedAt":{"type":"string"},"error":{"type":["string","null"]}},"required":["input","repository","status","createdAt","updatedAt","error"],"additionalProperties":false}
     InteractionHold: {"type":"object","properties":{"keyboardIds":{"type":"array","items":{"type":"string","format":"uuid"}},"requests":{"type":"array","items":{"type":"string","format":"uuid"}},"priorReason":{"type":"string"},"origin":{"const":"keyboard"},"revision":{"type":"integer","minimum":0},"active":{"type":"boolean"},"fault":{"type":"boolean"},"disposition":{"enum":["complete","automatic","waiting","plan"]}},"required":["revision","active","fault"],"additionalProperties":false}
     CheckpointInput: {"type":"object","properties":{"requestId":{"type":"string","format":"uuid"},"runId":{"type":"string","format":"uuid"},"commandId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":0},"action":{"enum":["review_input","restore"]},"confirmReady":{"const":true}},"required":["requestId","runId","commandId","expectedRevision","action","confirmReady"],"additionalProperties":false}

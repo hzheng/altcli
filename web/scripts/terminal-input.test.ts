@@ -63,15 +63,17 @@ async function fixture(directory: string, layout: 'claude' | 'codex') {
   return { run, adapter, session, draft, setDraft, submitted, wait, bytes: () => read(files[0]!) };
 }
 
-test('private tmux transmits literal UTF-8, multiline paste and key-only Enter/Escape exactly', async () => {
+test('private tmux transmits literal UTF-8, multiline paste and key-only Enter/Escape/Ctrl+C exactly', async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'altcli-terminal-')));
   const { run, adapter, session, wait, bytes } = await fixture(directory, 'codex');
   try {
     await adapter.send(session, '1'); await adapter.press(session, 'Enter'); await adapter.press(session, 'Escape'); await adapter.send(session, 'é\n次');
-    const expected = Buffer.from('1\r\r\x1b\x1b[200~é\r次\x1b[201~\r');
+    await adapter.press(session, 'C-c');
+    const expected = Buffer.from('1\r\r\x1b\x1b[200~é\r次\x1b[201~\r\x03');
     await wait(async () => (await bytes()).length >= expected.length);
     assert.deepEqual(await bytes(), expected);
     await run(['copy-mode', '-t', '%0']); await assert.rejects(adapter.press(session, 'Enter'), /copy mode/);
+    await assert.rejects(adapter.press(session, 'C-c'), /copy mode/);
     assert.deepEqual(await bytes(), expected);
   } finally { await run(['kill-server']).catch(() => {}); await rm(directory, { recursive: true, force: true }); }
 });

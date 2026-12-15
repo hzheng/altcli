@@ -5,8 +5,8 @@ import type { Workspace, WorkspaceDiscovery } from '../contracts/workflow.ts';
 import { messageOf } from '../core/errors.ts';
 import { groupWorkspaces, type DirectoryInspection } from '../core/workspaces.ts';
 import type { ListedPane, TerminalAdapter } from './adapters/terminal.ts';
-import { currentBranch, resolveWorktree } from './worktree.ts';
-import { branchState, stageRelayEligibility, taskBaseline } from './commit-handoff.ts';
+import { currentBranch, resolveWorktree, worktreeFingerprint } from './worktree.ts';
+import { branchState, squashCandidate, stageRelayEligibility, taskBaseline } from './commit-handoff.ts';
 
 export function liveLaunchSessionIds(workspaces: Workspace[], origins: Pick<SessionRegistration, 'repository' | 'identity'>[]): string[] {
   const ids = new Set<string>();
@@ -42,11 +42,16 @@ export async function discoverWorkspaces(adapter: TerminalAdapter, mode: Adapter
     if (mode === 'mock') {
       const branch = mockBranch(workspace.cwd); const head = 'a'.repeat(40);
       workspace.git = { branch, primary: 'main', head, clean: true, changes: [], changeCount: 0, integration: branch === 'main', taskBase: branch === 'main' ? null : head,
-        stageRelay: stageRelayEligibility(branch, 'main', integrationBranches) }; return;
+        squashLast: null, stageRelay: stageRelayEligibility(branch, 'main', integrationBranches) }; return;
     }
     try {
+      // Read before the status: a later edit can then only make the confirmed fingerprint stale and refused, never newer than the display.
+      const fingerprint = await worktreeFingerprint(workspace.worktree.root).catch(() => undefined);
       const state = await branchState(workspace.worktree.root);
-      workspace.git = { ...state, ...await taskBaseline(workspace.worktree.root, state, integrationBranches), stageRelay: stageRelayEligibility(state.branch, state.primary, integrationBranches) };
+      const policy = await taskBaseline(workspace.worktree.root, state, integrationBranches);
+      const squashLast = await squashCandidate(workspace.worktree.root, state, policy).then(candidate => candidate ?? null).catch(() => undefined);
+      workspace.git = { ...state, ...policy, squashLast, ...(!state.clean && fingerprint ? { fingerprint } : {}),
+        stageRelay: stageRelayEligibility(state.branch, state.primary, integrationBranches) };
     }
     catch (error) { workspace.gitError = messageOf(error); }
   }));

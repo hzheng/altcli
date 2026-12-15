@@ -366,7 +366,7 @@ cannot read a host path.
 Control reuses the uploads for plain Send, new committed work and a Plan's shared brief (other Control
 fields stay text-only and say so). An instruction or brief is required with images. Pending or failed
 uploads and recipients other than Claude Code or Codex block the action before any hold is cleared.
-Adding, removing or replacing an image, or an upload finishing, revokes the readiness check. Uploads
+Adding, removing or replacing an image, or an upload finishing, clears any pending risk confirmation. Uploads
 belong to the page draft, so one that finishes after its composer was hidden by a phase, view or
 workspace switch still reaches the draft.
 Admission freezes ordered descriptors (path, media type, size, dimensions, SHA-256) and pins them with

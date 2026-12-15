@@ -5,6 +5,23 @@
 
 Date: 2026-09-22. Status: implementation proposal from the approved terminal-input plan; installed-provider and physical-device acceptance remain open.
 
+## December 14, 2026 amendment
+
+An explicit Ask, Start or Send confirms the request on screen. Preserve server
+readiness checks and additional consent for overrides, new branches and commits
+that include existing work. Plan approval remains a distinct decision.
+
+The owner can send detail to one or both active Discuss or Plan turns. Bind
+each delivery to its own registration, command, native session and source turn.
+Use consecutive run revisions and stop on refusal or uncertainty. Finish
+collecting independent answers under the hold, then review input before closing
+the discussion. A Stage update keeps the existing manual-input restriction
+on further relay. No update changes the participants or grants a new task.
+
+The toolbar interrupt is a single pane-directed Ctrl+C under the manual
+keyboard barrier. Pause affected automation before writing, retain ownership
+and inspect the terminal. Never infer cancellation or replay an uncertain key.
+
 ## December 13, 2026 amendment
 
 [ADR-0017](ADR-0017-phase-orchestration-and-evidence.md#handoff-recovery-december-13-2026)

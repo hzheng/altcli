@@ -36,6 +36,10 @@ export function requestId(value: unknown): string {
   }
   return value;
 }
+/** Pasted lists often contain tabs. Convert them before validating or delivering any draft to a terminal. */
+export function normalizeDraft(text: string): string {
+  return text.replace(/\t/g, " ").replace(/[\u2028\u2029]/gu, "\n");
+}
 /** Prompt text for a CLI: one or more lines, CRLF normalized, no other control characters, at most 2,000 UTF-8 bytes. */
 export function promptText(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) throw new AppError("INVALID_TEXT", "Enter a nonempty instruction.");

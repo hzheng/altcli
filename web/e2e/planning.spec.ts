@@ -50,14 +50,13 @@ test('Plan and Implementation are explicit readonly choices; Plan collects indep
   await expect(readinessGroup).toContainText('Implementation waits for your Next turn');
   await editSettings(page); await approval.check(); await settings.click();
   await expect(readinessGroup).toContainText('Implementation waits for your approval');
-  await (await readiness(page, 'Ready for planning')).check();
   await page.screenshot({ path: info.outputPath('planning-setup.png'), fullPage: true });
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ groupId: group.id, autoContinue: false, requireApproval: true, pauseOnObjection: false, confirmReady: true, implementation: { groupId: group.id, policy: 'peer', handoff: true, branch: null } });
   await page.getByRole('button', { name: 'Lock', exact: true }).click(); expect(starts).toHaveLength(1);
 });
-test('Start Plan explains why it is disabled, including a confirmation cleared by editing the brief', async ({ page, request }) => {
+test('Start Plan explains blockers and enables itself when the brief and settings are valid', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Planners', members: ['codex','claude'] }); let starts = 0;
   await page.route('**/api/v1/planning', async (route) => { starts++; await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
@@ -65,15 +64,12 @@ test('Start Plan explains why it is disabled, including a confirmation cleared b
   const reason = page.getByRole('region', { name: 'Plan setup' }).getByRole('status');
   await expect(start).toBeDisabled(); await expect(reason).toHaveText('Enter the task brief.');
   await expect(start).toHaveAccessibleDescription('Enter the task brief.');
-  // Ticking Ready first and typing afterwards is the sequence that used to fail silently.
-  await ready.check(); await page.getByLabel('Task brief').fill('Plan a scoped feature.');
-  await expect(ready).not.toBeChecked(); await expect(start).toBeDisabled();
-  await expect(reason).toHaveText(/Check Ready for planning above\. Changing the brief, a setting or the checkout clears an earlier confirmation\./);
-  await expect(start).toHaveAccessibleDescription(/Check Ready for planning above/); await expect(start).toHaveAttribute('title', /Check Ready for planning above.*Start document-only planning\./);
-  await ready.check(); await expect(reason).toHaveCount(0); await expect(start).toBeEnabled(); await expect(start).toHaveAttribute('title', 'Start document-only planning.');
+  await page.getByLabel('Task brief').fill('Plan a scoped feature.');
+  await expect(ready).toHaveCount(0);
+  await expect(reason).toHaveCount(0); await expect(start).toBeEnabled(); await expect(start).toHaveAttribute('title', 'Start document-only planning.');
   await editSettings(page); await page.getByLabel('Maximum automatic turns across both phases').fill('0');
-  await expect(ready).not.toBeChecked(); await expect(reason).toHaveText('Set the maximum automatic turns to a whole number from 1 to 200.');
-  await page.getByLabel('Maximum automatic turns across both phases').fill('20'); await ready.check(); await expect(reason).toHaveCount(0);
+  await expect(ready).toHaveCount(0); await expect(reason).toHaveText('Set the maximum automatic turns to a whole number from 1 to 200.');
+  await page.getByLabel('Maximum automatic turns across both phases').fill('20'); await expect(reason).toHaveCount(0);
   await start.click(); await expect.poll(() => starts).toBe(1);
 });
 test('a refused Start Plan shows the server reason beside its button and Recheck clears it', async ({ page, request }) => {
@@ -81,7 +77,7 @@ test('a refused Start Plan shows the server reason beside its button and Recheck
   await page.route('**/api/v1/planning', async (route) => { starts++; await route.fulfill({ status: 409, json: { error: { message: 'Planning must preserve its clean branch and code baseline.' } } }); });
   await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   const setup = page.getByRole('region', { name: 'Plan setup' });
-  await page.getByLabel('Task brief').fill('Plan a scoped feature.'); await (await readiness(page, 'Ready for planning')).check();
+  await page.getByLabel('Task brief').fill('Plan a scoped feature.');
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click(); await expect.poll(() => starts).toBe(1);
   // The refusal appears beside Start Plan, not only in the console message below the history.
   await expect(setup.getByRole('alert')).toHaveText('Planning must preserve its clean branch and code baseline.');
@@ -96,7 +92,7 @@ test('an unconfirmed Plan start reports the failure once and keeps the host erro
     await route.fulfill({ status: 503, json: { error: { message: 'The host lost contact with tmux.' } } });
   });
   await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
-  await page.getByLabel('Task brief').fill('Plan this feature.'); await (await readiness(page, 'Ready for planning')).check();
+  await page.getByLabel('Task brief').fill('Plan this feature.');
   await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   const warning = page.getByRole('alert').filter({ hasText: 'Request delivery uncertain' });
   await expect(warning).toBeInViewport();
@@ -107,13 +103,17 @@ test('an unconfirmed Plan start reports the failure once and keeps the host erro
   await expect(diagnostic).toBeHidden(); await issue.getByText('Request details', { exact: true }).click();
   await expect(diagnostic).toBeVisible(); expect(ids).toEqual([await issue.locator('code').innerText()]);
 });
-test('solo Plan can preauthorize automatic Implementation without creating a second planner', async ({ page, request }) => {
-  await post(request, 'sessions', { paneId: '%3', label: 'Solo worker' });
-  const group = await post(request, 'groups', { name: 'Solo plan', members: ['solo-worker'] }); let start: PlanStart | null = null;
+test('Plan needs two selected agents and can preauthorize automatic Implementation', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Plan', members: ['codex', 'claude'] }); let start: PlanStart | null = null;
   await page.route('**/api/v1/planning', async (route) => { start = route.request().postDataJSON(); await route.fulfill({ json: { status: 'delivered', error: null } }); });
   await openGroup(page, group); await page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true }).click();
   await page.getByRole('radiogroup', { name: 'After planning' }).locator('input[value="commit"]').check();
   await page.getByLabel('Task brief').fill('Plan first, then implement.');
+  const planner = page.getByRole('group', { name: 'Planners' }).getByRole('checkbox').first();
+  await planner.uncheck();
+  await expect(page.getByRole('button', { name: 'Start Plan', exact: true })).toBeDisabled();
+  await expect(page.getByText('Plan & Implement currently requires exactly two agents.')).toBeVisible();
+  await planner.check();
   await editSettings(page); await page.getByLabel('Require my approval before implementation').uncheck();
   await page.getByLabel('Pause on a reviewer objection').check();
   await page.getByLabel('Implementation branch', { exact: true }).selectOption('new'); await page.getByLabel('New branch name').fill('task/after-plan');
@@ -122,7 +122,7 @@ test('solo Plan can preauthorize automatic Implementation without creating a sec
   await expect(effects).toContainText('Implementation may start automatically'); await expect(effects).toContainText('create task/after-plan');
   await expect(effects).toContainText('20 automatic turns across both phases');
   await (await readiness(page, 'Ready for planning')).check(); await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
-  await expect.poll(() => start).toMatchObject({ autoContinue: true, requireApproval: false, pauseOnObjection: true, implementation: { policy: 'solo', branch: { newBranch: 'task/after-plan' } } });
+  await expect.poll(() => start).toMatchObject({ autoContinue: true, requireApproval: false, pauseOnObjection: true, implementation: { policy: 'peer', handoff: true, branch: { newBranch: 'task/after-plan' } } });
 });
 async function checkpoint(page: Page, request: APIRequestContext, consent: 'upfront' | 'deferred' = 'upfront') {
   const group = await post(request, 'groups', { name: 'Plan checkpoint', members: ['codex', 'claude'] }) as Group;
@@ -153,17 +153,16 @@ test('Plan can preauthorize Stage for the chosen peer independently of the focus
   await activeControl(page).getByRole('button', { name: 'Plan & Implement' }).click();
   const setup = page.getByRole('region', { name: 'Plan setup' });
   await expect(setup).toContainText('Both draft at the same time, then take turns refining one plan.');
-  await expect(setup).toContainText('every planner’s prompt is empty');
+  await expect(setup).toContainText('selected prompts are empty');
   await page.getByLabel('Task brief').fill('Plan the small change.');
   await page.getByRole('button', { name: 'Swap agents' }).click();
   await expect(page.getByRole('combobox', { name: 'First implementer' })).toHaveValue('claude');
   await page.getByRole('combobox', { name: 'First implementer' }).selectOption('claude');
   await page.getByLabel('Require my approval before implementation').uncheck();
   const ready = await readiness(page, 'Ready for planning');
-  await ready.check();
   await page.getByRole('radiogroup', { name: 'After planning' }).locator('input[value="stage"]').check();
-  await expect(ready).not.toBeChecked(); await expect(page.getByLabel('Attach image to brief')).toHaveCount(0);
-  await ready.check(); await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
+  await expect(ready).toHaveCount(0); await expect(page.getByLabel('Attach image to brief')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Start Plan', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
   expect(starts[0]).toMatchObject({ firstPlannerId: 'claude', requireApproval: false, autoContinue: true, implementation: { relay: 'stage', agentId: 'claude', branch: { branch: 'main', head: 'a'.repeat(40) } } });
 });

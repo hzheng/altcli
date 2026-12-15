@@ -22,7 +22,7 @@ import { isCodexHelper } from './processes.ts';
 import { launchProcess } from './provider-checkpoint.ts';
 import { discoverWorkspaces, liveLaunchSessionIds, mockCheckout } from './workspaces.ts';
 import type { BranchState, CommitAssignment, Group, GroupInput, GroupSelection, ImplementationRun, ImplementationStart, PolicyChange, PublicationResult, ReviewPreviewInput, StandaloneStart } from '../contracts/implementation.ts';
-import { archiveCommit, assertClean, assertLogPath, assertWorktreeInput, branchState, checkoutHead, gitRead, createConsentedBranch, integrationNames, isAncestor, previewCommittedRange, readPublication, taskBaseline, stageRelayEligibility, validateExistingLog, validateNewBranch, validateReviewRange } from './commit-handoff.ts';
+import { archiveCommit, assertClean, assertLogPath, assertWorktreeInput, branchState, checkoutHead, gitRead, createConsentedBranch, integrationNames, isAncestor, previewCommittedRange, readPublication, squashCandidate, taskBaseline, stageRelayEligibility, validateExistingLog, validateNewBranch, validateReviewRange } from './commit-handoff.ts';
 import { classifyAgent, groupName } from '../core/workspaces.ts';
 import { sessionNamesOf } from '../core/session-names.ts';
 import { listDirectory } from './directories.ts';
@@ -45,14 +45,14 @@ import { accounted, InputAuthority } from './input-authority.ts';
 import { scopesFor, type InputScopes } from '../core/input-scope.ts';
 import type { WorktreeIdentity } from '../contracts/workflow.ts';
 import type { DirectoryAgent, LaunchInstance } from '../contracts/launches.ts';
-import { LaunchService, unavailableLaunchSnapshot } from './launches.ts';
+import { LaunchService, recordedHookPort, unavailableLaunchSnapshot } from './launches.ts';
 import { runPhaseName } from './attention/derive.ts';
 import { MockAdapter, mockSessions } from './adapters/mock.ts';
 import { TerminalBroker } from './terminal-broker.ts';
 import { inspectAttach, type AttachTarget } from './tmux-attach.ts';
 import { foregroundPid, paneProcesses } from './processes.ts';
-import type { ManualPane, ManualReconcile, ManualSession, TerminalOpen, TerminalTarget } from '../contracts/terminals.ts';
-import { parseManualReconcile } from '../core/terminal-validation.ts';
+import type { InterruptReceipt, ManualPane, ManualReconcile, ManualSession, TerminalOpen, TerminalTarget } from '../contracts/terminals.ts';
+import { parseInterrupt, parseManualReconcile } from '../core/terminal-validation.ts';
 import { AttachmentService, imageAgent } from './attachments.ts';
 import type { AttachmentDescriptor, InstructionManifest } from '../contracts/attachments.ts';
 import { ObservedRead } from './observation.ts';
@@ -385,7 +385,73 @@ export class ControlPlane {
       processes: this.config.mode === 'mock' || pane.dead ? [] : await paneProcesses(pane.identity.panePid) })));
     return snapshots.sort((a, b) => a.identity.paneId.localeCompare(b.identity.paneId));
   }
-  private async beginKeyboard(input: TerminalOpen, connectionId: string, generation: string, prior?: ManualSession, scope?: WorktreeIdentity | null): Promise<ManualSession> {
+  /** A toolbar interrupt is one manual key with the same durable barrier as a keyboard writer. */
+  async interrupt(value: unknown): Promise<InterruptReceipt> {
+    const input = parseInterrupt(value);
+    if (!this.config.inputEnabled) throw new AppError('READ_ONLY', 'Input is disabled by the host.', 403);
+    const previous = (): InterruptReceipt | undefined => {
+      const receipt = this.authority.duplicate<{ periodId: string; connectionId: string }>(input.requestId, input);
+      if (!receipt) return;
+      const writer = this.authority.writer(receipt.periodId, receipt.connectionId);
+      return { status: writer.frames?.confirmed === 1 ? 'delivered' : 'uncertain' };
+    };
+    const recorded = previous(); if (recorded) return recorded;
+    const session = this.workspaceSessions(await this.workspaces()).find(s => s.id === input.agentId && s.registrationId === input.registrationId);
+    if (!session?.worktree) throw new AppError('TARGET_CHANGED', 'The terminal changed. Check the current agent before interrupting.', 409);
+    const target = { agentId: session.id, registrationId: session.registrationId };
+    const scope = this.authority.pending().some(s => !s.scope) ? null : session.worktree;
+    return this.authority.acquire<InterruptReceipt>(async () => {
+      const duplicate = previous(); if (duplicate) return duplicate;
+      const current = () => {
+        const turn = this.workflow.activeExecutions().find(t => t.agentId === session.id && t.status === 'delivered' && !t.completion);
+        if ((turn?.commandId ?? null) !== input.expectedCommandId || this.activity.read(session, true).updatedAt !== input.expectedActivityUpdatedAt)
+          throw new AppError('TARGET_CHANGED', 'The task or terminal activity changed. Inspect the agent again. No Ctrl+C was sent.', 409);
+      };
+      await this.validateMembers([session], session.cwd, true);
+      current();
+      const prior = this.authority.pending().find(s => (s.scope?.indexPath ?? null) === (scope?.indexPath ?? null));
+      const connectionId = randomUUID(), generation = randomUUID();
+      // The period blocks automation at once; its run holds wait for the final checks, so a refusal before writing leaves no
+      // lasting fault (Discuss and Stage fault on any keyboard hold). Earlier holds and concurrent faults are untouched.
+      const period = await this.beginKeyboard({ target, clientInstanceId: input.clientInstanceId }, connectionId, generation, prior, scope, true);
+      let outcome: 'refused' | 'uncertain' | 'confirmed' = 'refused';
+      this.authority.frame(period.id, connectionId, generation, 1, 'admitted');
+      try {
+        await this.validateMembers([session], session.cwd, true);
+        current();
+        this.store.db.transaction(() => {
+          const latest = this.authority.get(period.id);
+          this.holdKeyboardRuns(period.id, this.ownedRuns().filter(run => latest.runs.some(r => r.id === run.id)));
+          this.authority.decide(input.requestId, input, { periodId: period.id, connectionId });
+          for (const run of latest.runs) {
+            this.interactions.invalidate(run.id, 'Ctrl+C requires inspection.');
+            this.workflow.pause(run.id, `Ctrl+C requested for ${session.label}. Inspect the terminal and any unfinished work.`);
+          }
+          this.authority.markInput(period.id, connectionId, generation, 1, 1);
+        }).immediate();
+        outcome = 'uncertain';
+        try { await this.adapter.press(session, 'C-c'); }
+        catch { return { status: 'uncertain' }; }
+        outcome = 'confirmed';
+        return { status: 'delivered' };
+      } finally {
+        this.authority.frame(period.id, connectionId, generation, 1, outcome);
+        this.authority.release(period.id, connectionId, `Ctrl+C for ${session.label}: ${outcome}.`, outcome === 'uncertain');
+      }
+    }, scopesFor(scope));
+  }
+  /** Holds each affected run for a keyboard period unless its hold already names that period. Call inside the reservation
+   * transaction, before any terminal byte. A deferred interrupt lists its runs first and holds them only after its final checks. */
+  private holdKeyboardRuns(periodId: string, runs: RelayRun[]): void {
+    for (const run of runs) if (!run.interaction?.keyboardIds?.includes(periodId)) {
+      const cp = this.interactions.checkpoint(run.id);
+      this.workflow.beginKeyboard(run.id, periodId);
+      // Preserve the original checkpoint bytes/evidence; never recapture away intervening work.
+      if (run.status === 'waiting' && cp?.kind === 'waiting' && cp.commandId === run.currentCommandId) this.interactions.saveCheckpoint({ ...cp, kind: 'interaction', revision: cp.revision + 1 });
+      else if (run.status === 'paused' && !run.interaction?.disposition) this.interactions.invalidate(run.id, 'Keyboard acquisition cannot restore an already paused run.');
+    }
+  }
+  private async beginKeyboard(input: Pick<TerminalOpen, 'target' | 'clientInstanceId'>, connectionId: string, generation: string, prior?: ManualSession, scope?: WorktreeIdentity | null, deferHolds = false): Promise<ManualSession> {
     if (scope === undefined) scope = await this.keyboardScope(input.target);
     this.assertNativeBoundary(scope);
     const scopes = scopesFor(scope);
@@ -408,13 +474,7 @@ export class ControlPlane {
       }
       const periodId = prior?.id ?? randomUUID();
       const known = new Set(prior?.runs.map(r => r.id) ?? []);
-      for (const run of runs) if (!known.has(run.id)) {
-        const cp = this.interactions.checkpoint(run.id);
-        this.workflow.beginKeyboard(run.id, periodId);
-        // Preserve the original checkpoint bytes/evidence; never recapture away intervening work.
-        if (run.status === 'waiting' && cp?.kind === 'waiting' && cp.commandId === run.currentCommandId) this.interactions.saveCheckpoint({ ...cp, kind: 'interaction', revision: cp.revision + 1 });
-        else if (run.status === 'paused' && !run.interaction?.disposition) this.interactions.invalidate(run.id, 'Keyboard acquisition cannot restore an already paused run.');
-      }
+      if (!deferHolds) this.holdKeyboardRuns(periodId, runs);
       const now = new Date().toISOString();
       return this.authority.save({ scope, id: periodId, revision: prior?.revision ?? 0, bootId: this.authority.bootId,
         clientInstanceId: prior?.clientInstanceId ?? input.clientInstanceId, connectionId: prior?.connectionId ?? connectionId,
@@ -505,9 +565,16 @@ export class ControlPlane {
     const runsOf = this.workflow.runsOf(base.commands.map((c) => c.id));
     const commands = base.commands.map((c) => ({ ...c, runId: runsOf.get(c.id)?.runId ?? null, pairId: runsOf.get(c.id)?.pairId ?? null, groupId: runsOf.get(c.id)?.groupId ?? null, repository: runsOf.get(c.id)?.repository ?? null }));
     await this.launches.refreshDisplay(sessions.map(s=>s.identity));
-    const activities = sessions.map((session) => instances.find((i) => i.agentId === session.id)?.status === 'current' ? this.activity.read(session,true)
-      : { agentId: session.id, state: 'unknown' as const, updatedAt: null, detail: 'The current CLI instance cannot be verified.' });
     const launches = this.launches.batches().flatMap(batch => batch.items);
+    const activities = sessions.map((session, i) => {
+      const instance = instances[i]!;
+      if (instance.status !== 'current') return { agentId: session.id, state: 'unknown' as const, updatedAt: null, detail: 'The current CLI instance cannot be verified.' };
+      const activity = this.activity.read(session, true);
+      const mismatch = this.hookPortMismatch(session, launches);
+      if (!mismatch) return activity;
+      instance.hookPortMismatch = mismatch;
+      return { ...activity, detail: `${activity.detail} ${mismatch}` };
+    });
     const liveIds=this.config.mode==='tmux'
       ? discovery.workspaces.flatMap(w=>w.agents.flatMap(a=>a.observable && !a.external && a.session ? [a.session.id] : []))
       : liveLaunchSessionIds(discovery.workspaces,[...mockSessions(),...launches.flatMap(i=>!i.closed && i.identity?[{repository:i.worktree.root,identity:i.identity}]:[])]);
@@ -863,6 +930,27 @@ export class ControlPlane {
     return items.find(i=>!i.closed && i.worktree.root===session.repository && isDeepStrictEqual(i.identity,session.identity) &&
       (!i.adopted || (i.adopted.cliPid===session.cliPid && i.profile.adapterHint===session.agentType)));
   }
+  private hookPortMismatch(session: ManagedSession, items: LaunchInstance[]) {
+    const port = backendPort();
+    if (!port || this.config.mode !== 'tmux') return;
+    const item = this.recordedLaunch(session, items);
+    if (!item || item.status !== 'running' || item.phase !== 'observed') return;
+    const record = agentFor(this.store.db, item);
+    if (!record || record.intent !== 'running' || record.pendingLaunchId || record.provider !== session.agentType ||
+        record.generation !== (item.generation ?? 1)) return;
+    const target = recordedHookPort(item, record);
+    if (target && target !== port)
+      return `${session.label} reports to port ${target}. This server listens on ${port}. Once work is idle, run this build on ${target} or relaunch the agent through ${port}.`;
+  }
+  /** A different listener can consume completion and reject the replacement after the worker has already amended Git. */
+  private assertSquashHooks(input: ImplementationStart, participants: ManagedSession[]) {
+    const items = this.launches.batches().flatMap(batch => batch.items);
+    for (const member of participants) {
+      if (!input.handoff && member.id !== input.agentId) continue;
+      const mismatch = this.hookPortMismatch(member, items);
+      if (mismatch) throw new AppError('HOOK_PORT_MISMATCH', `Squash requires direct completion reports. ${mismatch}`, 409);
+    }
+  }
   private assertManagedSelection(members:ManagedSession[]) {
     if(this.config.mode!=='tmux')return;
     const items=this.launches.batches().flatMap(b=>b.items);
@@ -1150,8 +1238,10 @@ export class ControlPlane {
     if (!session?.registrationId) throw new AppError('REGISTRATION_REQUIRED', 'Register or re-register this worker before issuing commands.', 409);
     this.projects.assertWorktreeReady(session.repository);
     const workspaceGroup = input.pairId ? this.workspaceGroups(discovery).find((group) => group.id === input.pairId) : undefined;
-    if (workspaceGroup && workspaceGroup.members.length !== 2) throw new AppError('INVALID_PAIR', 'Stage relay requires exactly two selected agents.', 409);
-    const pair = input.pairId ? (workspaceGroup ? { ...workspaceGroup, sessions: workspaceGroup.members } : this.store.pairs().find((p) => p.id === input.pairId)) : undefined;
+    if (input.groupRevision !== undefined && fresh && (!workspaceGroup || workspaceGroup.revision !== input.groupRevision)) throw new AppError('GROUP_CHANGED', 'Recheck the workspace group before starting Stage relay.', 409);
+    const selected = input.groupRevision !== undefined ? Object.keys(input.registrations ?? {}) : workspaceGroup?.members;
+    if (workspaceGroup && (selected?.length !== 2 || selected.some(id => !workspaceGroup.members.includes(id)))) throw new AppError('INVALID_PAIR', 'Stage relay requires exactly two selected agents.', 409);
+    const pair = input.pairId ? (workspaceGroup ? { ...workspaceGroup, sessions: selected! } : this.store.pairs().find((p) => p.id === input.pairId)) : undefined;
     if (input.pairId && (!pair || !pair.sessions.includes(input.agentId))) throw new AppError('INVALID_PAIR', 'The chosen pair does not contain this target.', 409);
     if (fresh && !pair) throw new AppError('PAIR_REQUIRED', 'Stage relay needs the two-member workspace group. Use Send for a single instruction.', 409);
     if ((input.autoContinue || input.handoff) && !pair) throw new AppError('PAIR_REQUIRED', 'Select an explicit pair to arm automatic handoffs.', 409);
@@ -1286,14 +1376,15 @@ export class ControlPlane {
     const discovery = await this.workspaces();
     const group = this.workspaceGroups(discovery).find((g) => g.id === input.groupId);
     const discuss = !('policy' in input);
-    if (!group || (!discuss && !group.members.includes(input.agentId))) throw new AppError('INVALID_GROUP', 'The selected group is unavailable or no longer shares the same canonical current directory. Recheck its members.', 409);
+    const ids = Object.keys(input.registrations);
+    if (!group) throw new AppError('INVALID_GROUP', 'The selected group is unavailable or no longer shares the same canonical current directory. Recheck its members.', 409);
     if (group.revision !== input.groupRevision) throw new AppError('GROUP_CHANGED', 'The selected group changed after confirmation. Recheck its membership and canonical current directory.', 409);
-    if (!discuss && ((group.members.length === 1) !== (input.policy === 'solo') || group.members.length > 2 || (input.policy === 'solo' && (input.handoff || input.kind === 'review' || input.autoContinue)))) throw new AppError('INVALID_POLICY', 'Solo implementation performs one work turn. Collaboration requires two distinct members.', 409);
-    if (!discuss && input.policy === 'worker_reviewer' && (!input.workerId || !group.members.includes(input.workerId) || (input.kind !== 'review' ? input.agentId !== input.workerId : input.agentId === input.workerId))) throw new AppError('INVALID_ROLE', 'Work targets the assigned worker; review targets the other group member.', 409);
+    if (!ids.length || ids.some(id => !group.members.includes(id)) || (!discuss && !ids.includes(input.agentId)))
+      throw new AppError('INVALID_GROUP', 'Choose recipients from the current selected group and direct the request to a checked agent.', 409);
+    if (!discuss && ((ids.length === 1) !== (input.policy === 'solo') || ids.length > 2 || (input.policy === 'solo' && (input.handoff || input.kind === 'review' || input.autoContinue)))) throw new AppError('INVALID_POLICY', 'Solo implementation performs one work turn. Collaboration requires two distinct members.', 409);
+    if (!discuss && input.policy === 'worker_reviewer' && (!input.workerId || !ids.includes(input.workerId) || (input.kind !== 'review' ? input.agentId !== input.workerId : input.agentId === input.workerId))) throw new AppError('INVALID_ROLE', 'Work targets the assigned worker; review targets the other group member.', 409);
     const sessions = this.workspaceSessions(discovery);
-    const ids = discuss ? Object.keys(input.registrations) : group.members;
-    if (discuss && (group.members.length > 2 || !ids.length || ids.some(id => !group.members.includes(id))))
-      throw new AppError('INVALID_GROUP', 'Choose one or two agents from the current one- or two-member group.', 409);
+    if (discuss && ids.length > 2) throw new AppError('INVALID_GROUP', 'Choose one or two agents from the current group.', 409);
     const participants = ids.map((id) => sessions.find((s) => s.id === id)) as ManagedSession[];
     if (participants.some((p) => !p?.registrationId)) throw new AppError('REGISTRATION_REQUIRED', 'Re-register the group members.', 409);
     if (Object.keys(input.registrations).length !== participants.length || participants.some((p) => input.registrations[p.id] !== p.registrationId)) throw new AppError('GROUP_CHANGED', 'The selected group or registered instance changed after confirmation. Refresh and inspect the current agents.', 409);
@@ -1310,6 +1401,10 @@ export class ControlPlane {
     if (input.kind === 'commit' && !input.handoff && input.reviewBase !== undefined) throw new AppError('INVALID_BASELINE', 'A review baseline requires relay.', 409);
     if (input.kind === 'commit' && state.clean) throw new AppError('NO_CHANGES', 'There are no uncommitted changes. Use Relay last commit or Relay recent commits to review committed work.', 409);
     const initialWorktreeFingerprint = !state.clean ? await worktreeFingerprint(worktree.root) : undefined;
+    // Only changes the human saw and confirmed become the first turn's input: none for a displayed clean checkout.
+    if ((input.existingChanges ?? null) !== (initialWorktreeFingerprint ?? null)) throw new AppError('WORKTREE_CHANGED', state.clean
+      ? 'The uncommitted changes you confirmed are gone. Recheck the checkout and confirm again; nothing was sent.'
+      : `The checkout's uncommitted changes differ from what you confirmed${input.existingChanges ? '' : ' (it was displayed clean)'}. Recheck, inspect them and confirm again; nothing was sent.`, 409);
     // A tracked journal mirror is an explicit project preference; its existing entries stay immutable even when the initial project work is unfinished.
     if (input.logPath) {
       if (initialWorktreeFingerprint && await gitRead(worktree.root, ['status', '--porcelain=v1', '--untracked-files=all', '--', `:(literal)${input.logPath}`])) throw new AppError('LOG_CHANGED', 'The relay log has uncommitted changes. Reconcile it or choose a new log path.', 409);
@@ -1329,7 +1424,13 @@ export class ControlPlane {
     const taskBase = input.branch.newBranch ? input.branch.head : input.branch.taskBase ?? policy.taskBase;
     if (!taskBase) throw new AppError('BASELINE_REQUIRED', 'Confirm where this task branch began. Its commits beyond the integration branch cannot be inferred; enter the task baseline commit.', 409);
     if (taskBase !== input.branch.head && !await isAncestor(worktree.root, taskBase, input.branch.head)) throw new AppError('INVALID_BASELINE', 'The task baseline must be the current commit or one of its ancestors.', 409);
-    if (input.kind === 'review' || (input.kind === 'commit' && input.handoff)) {
+    if (input.squashLast) {
+      this.assertSquashHooks(input, participants);
+      const candidate = await squashCandidate(worktree.root, state, policy);
+      if (input.squashLast.confirm !== true || input.branch.newBranch || input.kind === 'review' || input.reviewBase || input.logPath ||
+          !candidate || candidate.parent !== input.squashLast.parent || taskBase !== policy.taskBase)
+        throw new AppError('SQUASH_UNAVAILABLE', 'Recheck the latest unpublished task commit and its parent before confirming Squash.', 409);
+    } else if (input.kind === 'review' || (input.kind === 'commit' && input.handoff)) {
       const reviewBase = input.reviewBase ?? input.branch.head;
       await validateReviewRange(worktree.root, reviewBase, input.branch.head, input.logPath ?? null, input.kind === 'commit');
       if (!await isAncestor(worktree.root, taskBase, reviewBase)) throw new AppError('INVALID_BASELINE', 'The review baseline precedes the task baseline. Both ranges are recorded; keep the review inside the task.', 409);
@@ -1337,7 +1438,7 @@ export class ControlPlane {
     const implementation: ImplementationRun = { phase: 'implementation', handoff: 'commit', group: { ...group, cwd }, cwd, worktree,
       policy: input.policy, workerId: input.policy === 'worker_reviewer' ? input.workerId! : null, revision: 1,
       branch: input.branch.newBranch ?? input.branch.branch!, consent: input.branch, setup: 'pending', logPath: input.logPath ?? null,
-      taskBaseSha: taskBase, acceptedSha: input.reviewBase ?? input.branch.head,
+      taskBaseSha: taskBase, acceptedSha: input.squashLast?.parent ?? input.reviewBase ?? input.branch.head,
       candidateSha: input.kind === 'review' ? input.branch.head : null,
       candidateAuthor: input.kind === 'review' ? participants.find((p) => p.id !== input.agentId)!.id : null,
       expectedParentSha: input.branch.head, turn: 1, findings: null, latestPublication: null, next: null, request: input,
@@ -1452,15 +1553,19 @@ export class ControlPlane {
     if (this.store.get(input.requestId)) throw new AppError('ID_CONFLICT', 'This request ID belongs to an older command.', 409);
     const discovery = await this.workspaces();
     const group = this.workspaceGroups(discovery).find((g) => g.id === input.groupId);
-    if (!group || group.members.length < 1 || group.members.length > 2 || new Set(group.members).size !== group.members.length) throw new AppError('INVALID_GROUP', 'Select one or two distinct planners.', 409);
-    const first = input.firstPlannerId ?? group.members[0]!;
-    if (!group.members.includes(first)) throw new AppError('INVALID_GROUP', 'The first planner must belong to the selected group.', 409);
+    const ids = Object.keys(input.registrations);
+    // Retain the original API for a saved solo group. A selection from a multi-agent group must name two planners.
+    if (!group || ids.length !== Math.min(2, group.members.length) || !ids.length || ids.some(id => !group.members.includes(id))) throw new AppError('INVALID_GROUP', 'Select two distinct planners from this group.', 409);
+    const first = input.firstPlannerId ?? ids[0]!;
+    if (!ids.includes(first)) throw new AppError('INVALID_GROUP', 'The first planner must belong to the selected group.', 409);
     const sessions = this.workspaceSessions(discovery);
-    const participants = [first, ...group.members.filter(id => id !== first)].map(id => sessions.find(s => s.id === id)) as ManagedSession[];
+    const participants = [first, ...ids.filter(id => id !== first)].map(id => sessions.find(s => s.id === id)) as ManagedSession[];
     if (group.revision !== input.groupRevision || Object.keys(input.registrations).length !== participants.length || participants.some((p) => !p?.registrationId || input.registrations[p.id] !== p.registrationId)) throw new AppError('GROUP_CHANGED', 'The planning group or registration generation changed after confirmation.', 409);
     const cwd = await this.validateMembers(participants, group.cwd ?? undefined, true);
     const { relay, ...settings } = input.implementation;
     const implementationInput: ImplementationStart = { ...settings, branch: input.implementation.branch ?? input.baseline, requestId: input.requestId, kind: 'work', text: input.text, autoContinue: false, turnLimit: input.turnLimit, confirmReady: true };
+    if (input.implementation.groupId !== input.groupId || input.implementation.groupRevision !== input.groupRevision || !isDeepStrictEqual(input.implementation.registrations, input.registrations))
+      throw new AppError('INVALID_GROUP', 'Use the selected planners for both phases.', 409);
     const implementation = await this.executionGroup(implementationInput);
     if (implementation.cwd !== cwd || !sameWorktree(implementation.participants[0]!.worktree, participants[0]!.worktree)) throw new AppError('DIFFERENT_WORKTREE', 'Both phases must use the same prepared workspace.', 409);
     // Plan documents belong to AltCLI, not the project: they live beside the assignments, outside every checkout.
@@ -1621,10 +1726,17 @@ export class ControlPlane {
         if (run.implementation && turn.implementation) {
           await this.validateMembers(run.participants, run.implementation.cwd, false, 'observe');
           const initialWorktreeFingerprint = turn.implementation.identity.turn === 1 && turn.implementation.identity.action === 'work' ? run.implementation.initialWorktreeFingerprint : undefined;
-          await assertWorktreeInput(run.repository, run.implementation.branch, turn.implementation.identity.parent, initialWorktreeFingerprint);
+          const state = await assertWorktreeInput(run.repository, run.implementation.branch, turn.implementation.identity.parent, initialWorktreeFingerprint);
+          const squashLast = turn.implementation.identity.turn === 1 && turn.implementation.identity.action === 'work' ? run.implementation.request.squashLast : undefined;
+          if (squashLast) {
+            this.assertSquashHooks(run.implementation.request, run.participants);
+            const policy = await taskBaseline(run.repository, state, this.config.integrationBranches);
+            if (policy.taskBase !== run.implementation.taskBaseSha || (await squashCandidate(run.repository, state, policy))?.parent !== squashLast.parent)
+              throw new AppError('SQUASH_UNAVAILABLE', 'The confirmed task tip is no longer eligible for Squash.', 409);
+          }
           if (run.implementation.logPath) await assertLogPath(run.repository, run.implementation.logPath);
           if (run.planning) await assertPlanArtifacts(run.planning);
-          const assignment: CommitAssignment = { identity: turn.implementation.identity, branch: run.implementation.branch, cwd: run.implementation.cwd,
+          const assignment: CommitAssignment = { identity: turn.implementation.identity, ...(squashLast ? { squashLast } : {}), branch: run.implementation.branch, cwd: run.implementation.cwd,
             // A Plan-entered run carries the approved shared brief, including every requested change; the Start text stays history.
             root: run.repository, logPath: run.implementation.logPath, resultPath: turn.implementation.resultPath, instruction: turn.input.text!, task: run.planning?.frozen?.brief ?? run.implementation.request.text ?? (run.implementation.request.kind === 'commit' ? 'Review the current changes; no claim of task completion.' : 'Review the explicitly assigned committed candidate.'), findings: run.implementation.findings,
             note: turn.agentId !== run.implementation.request.agentId ? run.implementation.request.reviewNote ?? null : null,
@@ -1832,7 +1944,7 @@ export class ControlPlane {
     // A late duplicate must not create a new wait or pump a later assignment.
     if (turn.status === 'finished') return;
     const run = this.workflow.run(turn.runId)!;
-    if (run.discussion || !['running', 'waiting', 'paused'].includes(run.status)) return;
+    if ((run.discussion && !run.interaction?.active) || !['running', 'waiting', 'paused'].includes(run.status)) return;
     const member = run.participants.find(s => s.id === turn.agentId)!;
     const barrier = new Set([input.reporterPid]);
     pending.set(turn.commandId, barrier);
@@ -1933,6 +2045,7 @@ export class ControlPlane {
             this.nativeIn(scopes).revision !== native.revision || !isDeepStrictEqual(input.terminalTurn, this.activity.terminalTurn(participant, input.sessionId)))
           throw new AppError('INTERACTION_CHANGED', 'The terminal follow-up changed before typing.', 409);
       } else if (current.status !== 'running' || current.pauseRequested || current.interaction?.fault || !this.workflow.assigned(current, input.commandId) ||
+          current.discussion?.turns?.some(t => t.commandId === input.commandId && t.error) ||
           turn?.status !== 'delivered' || turn.completion || completing()) throw new AppError('INTERACTION_CHANGED', 'The assignment changed before typing.', 409);
     } catch (error) {
       record = { ...record, status: 'rejected', error: messageOf(error), updatedAt: new Date().toISOString() };
@@ -1956,7 +2069,7 @@ export class ControlPlane {
   private checkpointResult(run: RelayRun): string | null {
     const turn = this.workflow.execution(run.currentCommandId);
     if (turn?.status !== 'finished') return null;
-    const result = run.implementation ? turn.implementation?.published : run.planning ? turn.planning?.captured : run.standalone ? { commandId: turn.commandId } : null;
+    const result = run.discussion ? run.discussion.answers : run.implementation ? turn.implementation?.published : run.planning ? turn.planning?.captured : run.standalone ? { commandId: turn.commandId } : null;
     return result ? JSON.stringify({ result, next: run.implementation?.next ?? run.planning?.next, plan: run.planning?.current, brief: run.planning?.briefRevision, policy: run.implementation?.revision ?? run.planning?.policyRevision }) : null;
   }
   private async checkpointMembers(run: RelayRun, recovery = false): Promise<ManagedSession[]> {

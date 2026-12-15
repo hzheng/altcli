@@ -8,6 +8,11 @@ This documentation-only change does not enable the described features.
 
 Relationship: The implementation-only task model; this is additive and does not rewrite the legacy skill.
 
+> **December 14, 2026 amendment.** Plan & Implement requires exactly two
+> checked agents from the workspace group. The same two participate in both
+> phases. The existing API for a saved solo group and its frozen runs remains
+> compatible. Larger planning runs remain deferred.
+
 > **December 13, 2026 · D60 implemented locally.** [Plan & Implement](#implementation-policy-and-scope)
 > offers Stage and Commit wherever eligible. Omitting the handoff waits for a checkpoint decision.
 

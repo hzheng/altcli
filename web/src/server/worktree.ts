@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, type Hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -65,15 +66,18 @@ function gitInto(hash: Hash, root: string, args: string[]): Promise<{ status: nu
 }
 function untrackedPaths(root: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    execFile(spawnPath('git'), ['-C', root, 'ls-files', '--others', '--exclude-standard', '-z'], { encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024, shell: false, env: gitEnvironment() },
-      (error, stdout) => error ? reject(error) : resolve(stdout.split('\0').filter(Boolean)));
+    execFile(spawnPath('git'), ['-C', root, 'ls-files', '--others', '--exclude-standard', '-z'], { encoding: 'buffer', timeout: 30000, maxBuffer: 16 * 1024 * 1024, shell: false, env: gitEnvironment() },
+      (error, stdout) => error || !isUtf8(stdout) ? reject(UNREADABLE()) : resolve(stdout.toString('utf8').split('\0').filter(Boolean)));
   });
 }
-async function fileInto(hash: Hash, path: string): Promise<void> {
+async function fileDigest(path: string): Promise<Buffer> {
   const stat = await lstat(path);
-  if (stat.isSymbolicLink()) { hash.update(`link:${await readlink(path)}`); return; }
-  if (!stat.isFile()) { hash.update(`special:${stat.mode}`); return; } // never block on a fifo or socket
-  await new Promise<void>((resolve, reject) => createReadStream(path).on('data', (chunk) => hash.update(chunk)).on('end', resolve).on('error', reject));
+  const hash = createHash('sha256');
+  if (stat.isSymbolicLink()) return hash.update('120000\0').update(await readlink(path, { encoding: 'buffer' })).digest();
+  if (!stat.isFile()) return hash.update(`special:${stat.mode}`).digest(); // never block on a fifo or socket
+  hash.update(stat.mode & 0o100 ? '100755\0' : '100644\0');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest();
 }
 /** Read-only digest of everything a reviewer could see: HEAD, index entries, unstaged content and untracked file contents.
  * Equal digests before and after a turn mean the agent left nothing to review. Ignored files do not count. */
@@ -87,9 +91,11 @@ export async function worktreeFingerprint(root: string): Promise<string> {
     section('index');
     if ((await gitInto(hash, root, ['ls-files', '--stage', '-z'])).status !== 0) throw UNREADABLE();
     section('worktree');
-    if ((await gitInto(hash, root, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary'])).status !== 0) throw UNREADABLE();
+    // Plumbing: porcelain `git diff` refreshes and rewrites the index even with GIT_OPTIONAL_LOCKS=0, and discovery runs this.
+    if ((await gitInto(hash, root, ['diff-files', '-p', '--no-ext-diff', '--no-textconv', '--no-color', '--binary'])).status !== 0) throw UNREADABLE();
     section('untracked');
-    for (const path of await untrackedPaths(root)) { hash.update(`\0${path}\0`); await fileInto(hash, join(root, path)); }
+    // A NUL-delimited path and fixed-size digest keep binary content from encoding another entry.
+    for (const path of await untrackedPaths(root)) { section(path); hash.update(await fileDigest(join(root, path))); }
   } catch (error) {
     throw error instanceof AppError ? error : UNREADABLE();
   }

@@ -6,7 +6,7 @@ export type PlanAction = 'draft' | 'synthesize' | 'review' | 'revise';
 export type PlanOutcome = 'complete' | 'accept' | 'object' | 'blocked';
 /** Implementation membership and branch consent are separate from planning membership/approval. */
 export type PlanRelay = 'stage' | 'commit';
-export type PlannedImplementation = Omit<ImplementationStart, 'requestId' | 'text' | 'kind' | 'autoContinue' | 'turnLimit' | 'confirmReady' | 'reviewBase' | 'branch' | 'keyboardSettlement' | 'attachments'> & { branch: BranchConsent | null; relay?: PlanRelay | null };
+export type PlannedImplementation = Omit<ImplementationStart, 'requestId' | 'text' | 'kind' | 'autoContinue' | 'turnLimit' | 'confirmReady' | 'reviewBase' | 'squashLast' | 'branch' | 'keyboardSettlement' | 'attachments'> & { branch: BranchConsent | null; relay?: PlanRelay | null };
 export interface PlanStart {
   requestId: string;
   groupId: string;

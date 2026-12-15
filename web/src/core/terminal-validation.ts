@@ -1,7 +1,16 @@
-import type { KeyboardBatch, KeyboardInput, KeyboardSettlement, ManualReconcile, NativeImageInput, NativeInput, TerminalOpen, TerminalTarget } from '../contracts/terminals.ts';
+import type { InterruptInput, KeyboardBatch, KeyboardInput, KeyboardSettlement, ManualReconcile, NativeImageInput, NativeInput, TerminalOpen, TerminalTarget } from '../contracts/terminals.ts';
 import { TERMINAL_LIMITS } from '../contracts/terminals.ts';
 import { AppError } from './errors.ts';
-import { object, requestId } from './validation.ts';
+import { agentId, object, requestId } from './validation.ts';
+export function parseInterrupt(value: unknown): InterruptInput {
+  const b = terminalFields(value, ['requestId', 'clientInstanceId', 'agentId', 'registrationId', 'expectedCommandId', 'expectedActivityUpdatedAt', 'confirmInterrupt']);
+  if (b.confirmInterrupt !== true) throw new AppError('CONFIRM_REQUIRED', 'Explicitly request Ctrl+C for this terminal.');
+  if (b.expectedActivityUpdatedAt !== null && (typeof b.expectedActivityUpdatedAt !== 'string' || !Number.isFinite(Date.parse(b.expectedActivityUpdatedAt))))
+    throw new AppError('INVALID_ACTIVITY', 'Include the displayed activity timestamp, or null when unknown.');
+  return { requestId: requestId(b.requestId), clientInstanceId: requestId(b.clientInstanceId), agentId: agentId(b.agentId),
+    registrationId: requestId(b.registrationId), expectedCommandId: b.expectedCommandId === null ? null : requestId(b.expectedCommandId),
+    expectedActivityUpdatedAt: b.expectedActivityUpdatedAt, confirmInterrupt: true };
+}
 export function terminalFields(value: unknown, allowed: string[]): Record<string, unknown> {
   const body = object(value);
   if (Object.keys(body).some(k => !allowed.includes(k))) throw new AppError('TERMINAL_INPUT', 'Unexpected terminal field.');
