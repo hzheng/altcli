@@ -8,7 +8,9 @@ export interface LaunchItem {
   agentId?: string; generation?: number;
   resume?: { conversationId: string; args: string[]; environment: 'recorded'|'current' };
   /** Owner-confirmed replacement of one live managed CLI in its original pane. */
-  relaunch?: { paneId: string; guard: string; installedDefault?: true; exitShell?: true };
+  relaunch?: { paneId: string; guard: string; installedDefault?: true; exitShell?: true;
+    /** The owner accepted relaunching without a native idle report. Observed work and background processes still block. */
+    unverifiedActivity?: true };
   recovery?: { attemptId: string };
   id: string; projectId: string; worktreeId: string; worktree: WorktreeIdentity; commonDir: string; branch: string|null; head: string;
   profile: LaunchProfile; executable: string; sessionName: string; environmentDigest: string;

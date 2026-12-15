@@ -16,6 +16,8 @@ export interface Assessment {
   evidence: { id: string; note: string; source: string; revision: string }[];
   surface: AssessmentSurface;
 }
+const limits = { summary: 300, likelyCause: 600, entry: 200, list: 4, evidence: 6 };
+export const ASSESSMENT_GUIDANCE = `Use concise plain text. Limit summary to ${limits.summary} characters and likelyCause to ${limits.likelyCause} characters. Include up to ${limits.list} nextSteps and up to ${limits.list} uncertainties. Cite 1 to ${limits.evidence} distinct evidenceId values returned by tools. Limit each step, uncertainty and evidence note to ${limits.entry} characters.`;
 /** The schema a structured CLI answer is asked to follow: a strict subset (every property required, nothing extra, no length
  * keywords). It is a request to the model; validateAssessment is the authority. */
 export const ASSESSMENT_SCHEMA = {
@@ -43,7 +45,7 @@ function array(value: unknown, field: string, minItems: number, maxItems: number
   if (!Array.isArray(value) || value.length < minItems || value.length > maxItems) throw new AssessmentError('ASSESSMENT_FIELD', `${field} must list ${minItems} to ${maxItems} entries.`);
   return value;
 }
-const lines = (value: unknown, field: string): string[] => array(value, field, 0, 4).map((item, index) => line(item, `${field}[${index}]`, 200));
+const lines = (value: unknown, field: string): string[] => array(value, field, 0, limits.list).map((item, index) => line(item, `${field}[${index}]`, limits.entry));
 /** Strictly validates a model's assessment against the attempt's binding. Invalid answers are rejected whole: a bad citation is never
  * dropped to salvage the rest. A valid assessment proves provenance of its citations, not the truth of its interpretation, and it
  * grants nothing: it cannot approve, resolve, certify readiness or act. */
@@ -55,15 +57,15 @@ export function validateAssessment(value: unknown, binding: AssessmentBinding): 
   // Echoed identity must match the host's binding exactly; it is a consistency check that grants no authority.
   if (b.itemId !== binding.itemId || b.itemRevision !== binding.itemRevision) throw new AssessmentError('ASSESSMENT_BINDING', 'The answer names another item or revision.');
   if (typeof b.surface !== 'string' || !(surfacesFor(binding.kind) as string[]).includes(b.surface)) throw new AssessmentError('ASSESSMENT_SURFACE', 'The suggested destination does not fit this item.');
-  const evidence = array(b.evidence, 'evidence', 1, 6).map((entry, index) => {
+  const evidence = array(b.evidence, 'evidence', 1, limits.evidence).map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join() !== 'id,note') throw new AssessmentError('ASSESSMENT_FIELD', `evidence[${index}] has exactly id and note.`);
     const { id, note } = entry as { id: unknown; note: unknown };
     const served = typeof id === 'string' ? binding.served.get(id) : undefined;
     if (!served) throw new AssessmentError('ASSESSMENT_EVIDENCE', `evidence[${index}] cites a reply this attempt was not served.`);
-    return { id: id as string, note: line(note, `evidence[${index}].note`, 200), ...served };
+    return { id: id as string, note: line(note, `evidence[${index}].note`, limits.entry), ...served };
   });
   if (new Set(evidence.map((e) => e.id)).size !== evidence.length) throw new AssessmentError('ASSESSMENT_EVIDENCE', 'Each evidence reply is cited once.');
-  return { itemId: binding.itemId, itemRevision: binding.itemRevision, summary: line(b.summary, 'summary', 300), likelyCause: line(b.likelyCause, 'likelyCause', 600),
+  return { itemId: binding.itemId, itemRevision: binding.itemRevision, summary: line(b.summary, 'summary', limits.summary), likelyCause: line(b.likelyCause, 'likelyCause', limits.likelyCause),
     nextSteps: lines(b.nextSteps, 'nextSteps'), uncertainties: lines(b.uncertainties, 'uncertainties'),
     evidence, surface: b.surface as AssessmentSurface };
 }

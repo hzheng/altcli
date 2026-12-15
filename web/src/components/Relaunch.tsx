@@ -15,6 +15,8 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
   const [preview,setPreview]=useState<LaunchPreview|null>(null),[progress,setProgress]=useState('');
   const [error,setError]=useState(''),[result,setResult]=useState(''),[waiting,setWaiting]=useState('');
   const [consent,setConsent]=useState(''),[accepted,setAccepted]=useState('');
+  // Unknown activity: the owner may check the terminal and continue without a native idle report.
+  const [unknown,setUnknown]=useState(false),[risk,setRisk]=useState(false),[unverified,setUnverified]=useState(false);
   const key=JSON.stringify([launchId,overrideKey(override),override?.manualNotice]);
   const review=!result && override && key!==accepted ? override : null;
   const pendingReview=useLatest(review?key:'');
@@ -22,15 +24,16 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
   // A new writer or more input invalidates both the acknowledgement and any earlier preview.
   const [seen,setSeen]=useState(key);
   if(seen!==key){
-    setSeen(key);setConsent('');
+    setSeen(key);setConsent('');setRisk(false);
     if(override){setPreview(null);setOptions(null);setAccepted('');}
   }
-  async function choose(choices:RelaunchOptions,id:string,profile:string) {
+  async function choose(choices:RelaunchOptions,id:string,profile:string,accept=unverified) {
     setSelection(id);setProfileId(profile);setPreview(null);setError('');
     if(!id || (choices.profileChoices && !profile))return;
     setProgress('Checking the session and launch command…');
     try {
-      const body={projectId,recreateLaunchIds:[launchId],relaunch:true,resume:true,conversationIds:{[launchId]:id},...(profile?{profileId:profile}:{})};
+      const body={projectId,recreateLaunchIds:[launchId],relaunch:true,resume:true,conversationIds:{[launchId]:id},...(profile?{profileId:profile}:{}),
+        ...(accept?{unverifiedActivity:true}:{})};
       const next=await api<LaunchPreview>(token,'launches/preview',{body});
       if(!pendingReview.current)setPreview(next);
     } catch(e){setError(e instanceof Error?e.message:'Could not preview the relaunch.');}
@@ -41,16 +44,19 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
     dialog.current?.showModal();
     return check();
   }
-  async function check(){
-    setOptions(null);setPreview(null);setSelection('');setError('');setProgress('Checking activity and saved conversations…');
+  async function check(accept=false){
+    // Only Continue opts in. Opening or rechecking starts a fresh review.
+    setUnverified(accept);
+    setOptions(null);setPreview(null);setSelection('');setError('');setUnknown(false);setRisk(false);setProgress('Checking activity and saved conversations…');
     try {
-      const choices=await api<RelaunchOptions>(token,`launches/${launchId}/relaunch`);
+      const choices=await api<RelaunchOptions>(token,`launches/${launchId}/relaunch${accept?'?activity=unverified':''}`);
       if(!mounted.current || !dialog.current?.open || pendingReview.current)return;
       setOptions(choices);
-      await choose(choices,choices.current??'',choices.profileChoices?.preferredId??'');
+      await choose(choices,choices.current??'',choices.profileChoices?.preferredId??'',accept);
     } catch(e){
       // The scoped acknowledgement already explains this hold. Show any independent blocker alongside it.
       if(e instanceof HttpError && e.code==='MANUAL_INPUT_HELD' && pendingReview.current)return;
+      if(e instanceof HttpError && !accept && (e.code==='UNKNOWN_ACTIVITY'||e.code==='HOOK_PORT_MISMATCH'))setUnknown(true);
       setError(e instanceof Error?e.message:'Cannot verify the session.');
     }
     finally{setProgress('');}
@@ -63,6 +69,10 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
     if(!mounted.current||!dialog.current?.open)return;
     setAccepted(key);
     await check();
+  }
+  function continueUnverified(){
+    if(!risk||disabled||busy)return;
+    return check(true);
   }
   async function confirm(){
     if(!preview||!item?.relaunch||item.resume?.conversationId!==selection)return;
@@ -134,16 +144,22 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
             ? <p>Confirming links the <strong>{item.profile.label}</strong> profile to the replacement agent for future recovery and relaunch.</p>
             : <p>AltCLI will use the current <strong>{item.profile.label}</strong> profile.</p>}
         {item.relaunch.exitShell && <p>AltCLI will start the replacement directly. Shell-only settings and jobs will not carry over.</p>}
+        {item.relaunch.unverifiedActivity && <p className="notice">AltCLI has no idle report for this CLI. You checked the terminal; if {label} is still working, relaunching interrupts its turn.</p>}
         <p>{tilde(item.worktree.root)}</p>
         <pre className="cli-command">{JSON.stringify([item.executable,...item.resume!.args])}</pre>
         {preview?.blockers.map(reason=><p key={reason} role="alert">{reason}</p>)}</>}
       {busy && <p role="status"><span className="command-spinner" aria-hidden="true"/> {progress}</p>}
       {error && <p role="alert">{tilde(error)}</p>}
+      {unknown && !review && !result && <Acknowledgement label="Relaunch without idle evidence" checked={risk} disabled={disabled||busy} onChange={setRisk} lines={[]}>
+        I checked the terminal and {label} is idle. If it is still working, relaunching interrupts its turn.
+      </Acknowledgement>}
       {result && <p role="status">{waiting && <span className="command-spinner" aria-hidden="true"/>} {result}</p>}
       <div className="row-tools">
         {review && <CommandButton type="button" className="primary" disabled={disabled||busy||consent!==key} onClick={acknowledge}>Acknowledge and recheck</CommandButton>}
         {!result && !busy && (error||(!review && (!options?.conversations.length||!!preview?.blockers.length))) &&
-          <CommandButton type="button" disabled={disabled} onClick={check}>{review?'Recheck activity':'Recheck'}</CommandButton>}
+          <CommandButton type="button" disabled={disabled} onClick={()=>check()}>{review?'Recheck activity':'Recheck'}</CommandButton>}
+        {unknown && !review && !result && !busy &&
+          <CommandButton type="button" disabled={disabled||!risk} onClick={continueUnverified}>Continue without idle evidence</CommandButton>}
         {item?.relaunch && <CommandButton type="button" className="primary" disabled={busy||disabled||!!preview?.blockers.length} onClick={confirm}>Confirm relaunch</CommandButton>}
         <button type="button" disabled={busy} onClick={dismiss}>{result?'Close':'Cancel'}</button>
       </div>

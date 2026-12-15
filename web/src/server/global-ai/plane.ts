@@ -58,7 +58,9 @@ export class GlobalControlPlane extends ControlPlane {
     this.attention = attention;
     const backgroundHost = new NativeBackgroundHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot, this.launches.defaults);
     this.qualifications = new Qualifications({ db:this.store.db, host:backgroundHost, installations:this.cliInstallations,
-      profiles:()=>this.launches.profiles(), scripts:join(repoRoot,'web/scripts'), launchGuard:work=>this.authority.automated(work) });
+      profiles:()=>this.launches.profiles(), scripts:join(repoRoot,'web/scripts'),
+      // Synthetic checks touch no worktree. Only server-wide input holds overlap them.
+      launchGuard: work => this.authority.automated(work, []) });
     this.background = new BackgroundService({ db: this.store.db, attention, reads,
       host: backgroundHost,
       directory: join(realpathSync(this.config.dataDir), 'background'), profiles: () => this.launches.profiles(),

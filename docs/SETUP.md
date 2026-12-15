@@ -195,6 +195,8 @@ and hash, review both probes and confirm within two minutes. The configured logi
 two synthetic jobs. One reads scoped evidence. The other tests exactly one approved temporary
 write and duplicate approval. The host checks the executable again before each step and before
 recording support. A changed path, version or hash requires fresh qualification.
+You can keep typing in workspace terminals during qualification. Earlier input tied to a
+known worktree can stay unresolved. A server-wide input hold still blocks the checks.
 Use **Revoke for future jobs** to withdraw local approval. Enabling Background is separate.
 
 A running or interrupted check holds the installation against upgrades and further checks.
@@ -206,11 +208,11 @@ process evidence retains the hold. Inspection never grants approval or starts an
 
 **Update status** shows progress and the result beside the upgrade button. Select it to see the installation paths, updater output and any inspection controls. **No upgrade needed** means the updater succeeded and the executable path and version stayed the same.
 
-For an idle Codex or Claude worktree agent, choose **Relaunch…** here or on the worktree’s **Agents** tab. This includes agents added from **External agents**. AltCLI preselects the current conversation only when it can verify the live ID and saved transcript. Otherwise, choose a verified saved conversation by time and ID. Busy agents, unknown activity and missing transcripts block relaunch.
+For an idle Codex or Claude worktree agent, choose **Relaunch…** here or on the worktree’s **Agents** tab. This includes agents added from **External agents**. AltCLI preselects the current conversation only when it can verify the live ID and saved transcript. Otherwise, choose a verified saved conversation by time and ID. Busy agents and missing transcripts block relaunch. Unknown activity blocks it until you recheck or continue without idle evidence.
 
-If the dialog lists manual terminal input, inspect the affected terminals first. **Acknowledge and recheck** stops the listed typing connections, records your acceptance of earlier input and checks the session again. The CLI stays open until you choose **Confirm relaunch**. After a server restart, AltCLI may still need a fresh idle report. Once the CLI reports a completed turn, choose **Recheck**. Manually marking an agent ready cannot supply that report.
+If the dialog lists manual terminal input, inspect the affected terminals first. **Acknowledge and recheck** stops the listed typing connections, records your acceptance of earlier input and checks the session again. The CLI stays open until you choose **Confirm relaunch**. After a server restart, AltCLI may still need a fresh idle report. Once the CLI reports a completed turn, choose **Recheck**. Manually marking an agent ready cannot supply that report. If you check the terminal and the CLI is idle, select the acknowledgement and choose **Continue without idle evidence** instead. The preview and confirmation then say that no idle report exists. If the CLI is still working, relaunching interrupts its turn. A reported working turn or background work, background processes in the pane and manual input still block relaunch.
 
-If Relaunch shows two ports, use the port that receives the session’s activity. Existing CLI sessions keep their original hook port when you restart AltCLI. For example, if the session reports to 8787 and your development server uses 8788, wait for active work to finish, stop both web servers and run `scripts/run-server.sh -p 8787` from the desired checkout. Keep the tmux session running. For an external agent, check the hook settings it started with. The saved recovery profile cannot establish its original port.
+If Relaunch shows two ports, either continue without idle evidence or use the port that receives the session’s activity. Existing CLI sessions keep their original hook port when you restart AltCLI. For example, if the session reports to 8787 and your development server uses 8788, wait for active work to finish, stop both web servers and run `scripts/run-server.sh -p 8787` from the desired checkout. Keep the tmux session running. For an external agent, check the hook settings it started with. The saved recovery profile cannot establish its original port.
 
 Review the command and tmux pane before confirming. AltCLI keeps the linked profile and passes its saved arguments in order before the resume command. For example, a Codex profile with `--sandbox danger-full-access --ask-for-approval never --no-daemon` keeps all five arguments. Only choose a profile whose permissions you intend to grant.
 

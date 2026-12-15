@@ -100,12 +100,14 @@ plan text, objection text or the publication summary and checks. `get_capabiliti
 
 ## Assessment validation
 
-A Background job's answer is validated by the host independently of any CLI-side schema:
+Both qualification checks and regular Background jobs tell Claude the assessment limits. The host checks each answer independently of the CLI schema.
 
-- exact fields, with the item ID and revision echoed exactly;
-- bounded plain text, rejecting control and bidirectional-override characters;
-- one to six citations of host-minted evidence IDs actually served to that attempt;
-- a destination allowed for the item's kind.
+- Exact fields, with the item ID and revision echoed exactly
+- Plain text without disallowed control or bidirectional-override characters
+- Up to 300 characters for the summary, 600 for the likely cause and 200 per step, uncertainty or evidence note
+- Up to four next steps and four uncertainties
+- One to six citations of host-minted evidence IDs actually served to that attempt
+- A destination allowed for the item's kind
 
 One bad citation rejects the whole answer. A valid assessment proves its citations' provenance, not its interpretation, and the assessment itself cannot
 approve, resolve, certify readiness or act. Effects use the separate action admission contract below.
@@ -178,7 +180,7 @@ requires Inspect and Resume. It never creates a replacement session automaticall
 Built-in support covers Claude Code **2.1.288** and **2.1.289**. The owner may also [qualify an exact local executable](SETUP.md#cli-installations). Preview reports the detected and supported versions
 when a CLI update is not yet supported; other versions require a native capability probe before enablement.
 It disables built-in tools, inherited settings and hooks, skills, automatic memory,
-connectors and the bundled instruction/authoring plugins; only the scoped MCP server and structured-output tool are accepted at initialization.
+connectors and known built-in plugins. Only the scoped MCP server and structured-output tool are accepted at initialization.
 It removes owner and tmux correlation variables from the child environment. Unexpected tools, plugins or hook events fail the invocation.
 This is a cooperative same-user CLI boundary, not an OS sandbox. Managed policy can prevent it from operating; it does not bypass that policy.
 The adapter follows the official [CLI](https://code.claude.com/docs/en/cli-reference),

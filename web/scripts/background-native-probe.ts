@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { probeBody } from './probe-request.ts';
 import { probeInput } from './qualification-process.ts';
 import { claudeJobArgs, invokeClaude, VERIFIED_CLAUDE_VERSIONS } from './background-native.mjs';
-import { ASSESSMENT_SCHEMA, validateAssessment } from '../src/server/attention/assessment.ts';
+import { ASSESSMENT_GUIDANCE, ASSESSMENT_SCHEMA, validateAssessment } from '../src/server/attention/assessment.ts';
 
 const probe = await probeInput('native');
 let requests = 0;
@@ -42,7 +42,7 @@ try {
   const result = await invokeClaude({ executable: probe.executable, onStarted: (pid:number)=>probe.started('provider',pid), directory, sessionId, deadlineMs: 120000,
     onInit: event => { if (!probe.version) console.log(JSON.stringify({ initialization: event })); },
     args: claudeJobArgs(['--model', 'haiku', '--effort', 'low'], sessionId, ASSESSMENT_SCHEMA, fileURLToPath(new URL('./global-ai-mcp.mjs',import.meta.url)), descriptor),
-    prompt: `Read get_attention_item for itemId ${itemId}. Explain this synthetic issue, citing the returned evidenceId. Return itemId ${itemId}, itemRevision 1 and surface control_access in the structured assessment. Do not invent facts or claim the delivery completed.` });
+    prompt: `Read get_attention_item for itemId ${itemId}. Explain this synthetic issue, citing the returned evidenceId. Return itemId ${itemId}, itemRevision 1 and surface control_access in the structured assessment. Do not invent facts or claim the delivery completed. ${ASSESSMENT_GUIDANCE} For this check, use at most 12 words per text entry.` });
   assert.equal(result.settled, true, JSON.stringify({ category: result.category }));
   assert.equal(result.status, 'succeeded', JSON.stringify({ category: result.category, model: result.model, calls }));
   assert.ok(calls >= 1 && calls <= 12);

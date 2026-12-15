@@ -36,9 +36,15 @@ export function claudeStart(payload, target, previous) {
   // Fail closed rather than let a queued prompt borrow the preceding turn's final response. A recorded completionSequence
   // is that intervening Stop, even when the slot stays active awaiting clear background evidence.
   const unfinished = ['active', 'rate_limited', 'checking_resume'].includes(previous?.phase) && previous.completionSequence === undefined;
-  const commandId = pairing === 'native' || (pairing === 'legacy' && !unfinished) ? marker(payload.prompt) : undefined;
+  // Claude Code 2.1.337 wraps collapsed pastes. Unwrap one complete block before reading the marker and flattening the echo.
+  let prompt = payload.prompt;
+  if (pairing === 'native' && typeof prompt === 'string') {
+    const paste = /^<pasted_content id="([0-9a-f]{4})">\n(.+)\n<\/pasted_content id="\1">$/s.exec(prompt.trim());
+    if (paste && Buffer.byteLength(paste[2]) <= 2000 && !/<\/?pasted_content\b/.test(paste[2])) prompt = paste[2];
+  }
+  const commandId = pairing === 'native' || (pairing === 'legacy' && !unfinished) ? marker(prompt) : undefined;
   return { source: 'claude', paneId: target.paneId, socketPath: target.socketPath, identity: target, sessionId: payload.session_id,
-    sourceTurnId: promptId(payload) ?? randomUUID(), prompt: plain(payload.prompt), ...(commandId ? { commandId } : {}) };
+    sourceTurnId: promptId(payload) ?? randomUUID(), prompt: plain(commandId ? prompt : payload.prompt), ...(commandId ? { commandId } : {}) };
 }
 /** Local-only pairing provenance. Never include `pairing` in the HTTP hook payload. */
 export function claudeStartState(payload, target, previous) {

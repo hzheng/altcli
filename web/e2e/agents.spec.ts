@@ -306,6 +306,50 @@ test('Relaunch reviews only the matching keyboard record and keeps unknown activ
   expect(calls).toEqual(['review','preview']);
 });
 
+test('Relaunch continues without idle evidence only after the owner checks the terminal',async({page,request})=>{
+  const rows:CliInstallation[]=await (await request.get('/api/v1/cli-installations',{headers})).json();
+  const row=rows.find(r=>r.cli==='codex')!,launchId=crypto.randomUUID(),id=crypto.randomUUID(),now=new Date().toISOString();
+  const destination={surface:'launch' as const,projectId:'project',worktreeId:'worktree',repository:'/demo/project',launchId};
+  row.latest=null;row.drift=[];row.currentSessions=[{id:launchId,name:'CX-unknown',next:'/bin/codex',recorded:'/bin/codex',busy:false,relaunch:true,destination}];
+  const calls:string[]=[];
+  await page.route('**/api/v1/cli-installations',r=>r.fulfill({json:rows}));
+  await page.route('**/api/v1/launches/'+launchId+'/relaunch*',r=>{
+    const unverified=new URL(r.request().url()).searchParams.get('activity')==='unverified';
+    calls.push(unverified?'options-unverified':'options');
+    return unverified?r.fulfill({json:{current:id,conversations:[{id,at:now}]}})
+      :r.fulfill({status:409,json:{error:{code:'UNKNOWN_ACTIVITY',message:'AltCLI cannot verify that Codex is idle.'}}});
+  });
+  await page.route('**/api/v1/launches/preview',r=>{
+    calls.push('preview');
+    expect(r.request().postDataJSON()).toEqual({projectId:'project',recreateLaunchIds:[launchId],resume:true,relaunch:true,conversationIds:{[launchId]:id},unverifiedActivity:true});
+    return r.fulfill({json:{requestId:crypto.randomUUID(),digest:'unverified',blockers:[],items:[{sessionName:'CX-unknown',
+      worktree:{root:destination.repository},profile:{label:'CX'},executable:'/bin/codex',relaunch:{paneId:'%23',unverifiedActivity:true},resume:{conversationId:id,args:['--no-daemon','resume',id]}}]}});
+  });
+  await unlock(page);await openAgents(page,'CLI installations');
+  await page.getByRole('tab',{name:/Codex/}).click();
+  const open=page.getByRole('button',{name:'Relaunch…'}),dialog=page.getByRole('dialog',{name:'Relaunch CX-unknown'});
+  await open.click();
+  await expect(dialog.getByRole('alert')).toContainText('cannot verify');
+  const accept=dialog.getByRole('checkbox',{name:'Relaunch without idle evidence'}),proceed=dialog.getByRole('button',{name:'Continue without idle evidence'});
+  await expect(proceed).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
+  await accept.check();await dialog.getByRole('button',{name:'Cancel'}).click();
+  await open.click();await expect(accept).not.toBeChecked();await expect(proceed).toBeDisabled();
+  expect(calls).toEqual(['options','options']);
+  await accept.check();await proceed.click();
+  await expect(dialog).toContainText('no idle report');
+  await expect(accept).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toBeEnabled();
+  expect(calls).toEqual(['options','options','options-unverified','preview']);
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  await open.click();
+  await expect(accept).toBeVisible();
+  await expect(accept).not.toBeChecked();
+  await expect(proceed).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
+  expect(calls).toEqual(['options','options','options-unverified','preview','options']);
+});
+
 test('repair a missing launcher, inspect drift and reconcile an interrupted upgrade', async ({page, request}) => {
   const rows: CliInstallation[] = await (await request.get('/api/v1/cli-installations', {headers})).json();
   const row = rows.find(r => r.cli === 'claude')!;

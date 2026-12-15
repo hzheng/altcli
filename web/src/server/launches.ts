@@ -125,7 +125,8 @@ const directoryResult = ({id,sessionId,directory}: DirectoryAdoption) => ({id,se
 export class LaunchService {
   readonly defaults: CliDefaults;
   assertUpgradeAvailable: (item: LaunchItem) => void = () => {};
-  relaunchActivity?: (identity:PaneIdentity,provider:AgentRecord['provider'],tree:WorktreeIdentity,cliPid:string,hookPort:number|null)=>number;
+  /** unverified: the owner accepts relaunching without a native idle report; observed work still blocks. */
+  relaunchActivity?: (identity:PaneIdentity,provider:AgentRecord['provider'],tree:WorktreeIdentity,cliPid:string,hookPort:number|null,unverified:boolean)=>number;
   detachObservers?: (paneId:string)=>Promise<void>;
   private resumePreviews=new Map<string,string>();
   private automatic=new Map<string,Map<string,SavedSelection>>();
@@ -392,7 +393,7 @@ export class LaunchService {
     const ended=(record:AgentRecord)=>{const item=items.get(record.launchId);return !record.pendingLaunchId&&!!item&&!item.sessionId&&SETTLED.has(item.status);};
     return agentRecords(this.store.db).filter(record=>!ended(record)).map(record=>({...recoveryView(record),stateDigest:digest(record)}));
   }
-  onRestoredActivity?: (item:LaunchInstance,state:NonNullable<AgentRecord['lastActivity']>['state'],at:string,detail:string)=>void;
+  onRestoredActivity?: (item:LaunchInstance,state:NonNullable<AgentRecord['lastActivity']>['state'],at:string,detail:string,busy:boolean)=>void;
   onRestoredBoundaryLost?:(item:LaunchInstance)=>void;
   onCoverageLoss?: (item:LaunchInstance,detail:string)=>void;
   importObservations(paneId?:string,limit=Infinity) {
@@ -546,6 +547,12 @@ export class LaunchService {
       return { blocker: 'The journal does not match the saved completion receipt.' };
     return native;
   }
+  private restoreActivity(item:LaunchInstance,record:AgentRecord,boundary:ActivityBoundary) {
+    const snapshot=coveredActivity(this.store.db,item,record,boundary);
+    // A readiness acknowledgement can change the badge without changing the native report.
+    if(snapshot)this.onRestoredActivity?.(item,snapshot.state,snapshot.at,snapshot.detail,
+      boundary.state==='working'||snapshot.background==='active');
+  }
   /** Read-side catch-up never initiates recovery effects. A changed or unavailable boundary drops the restored badge. */
   async refreshDisplay(identities:SessionRegistration['identity'][]) {
     if(!this.evidence.activityBoundary)return;
@@ -558,8 +565,7 @@ export class LaunchService {
       if(!record||record.intent!=='running'||record.pendingLaunchId)continue;
       const boundary=await this.evidence.activityBoundary(item,record).catch(()=>null);
       if(!boundary||digest(record)!==digest(agentFor(this.store.db,item)))continue;
-      const snapshot=coveredActivity(this.store.db,item,record,boundary);
-      if(snapshot)this.onRestoredActivity?.(item,snapshot.state,snapshot.at,snapshot.detail);
+      this.restoreActivity(item,record,boundary);
     }
   }
   runRecovery() {
@@ -653,8 +659,7 @@ export class LaunchService {
       if(status==='reused' && this.evidence.activityBoundary){
         const boundary=await this.evidence.activityBoundary(item,current);
         if(digest(agentFor(this.store.db,item))!==baseDigest)continue;
-        const snapshot=boundary&&coveredActivity(this.store.db,item,current,boundary);
-        if(snapshot)this.onRestoredActivity?.(item,snapshot.state,snapshot.at,snapshot.detail);
+        if(boundary)this.restoreActivity(item,current,boundary);
       }
       if(status==='reused'){
         current.cliStart??=cliStart;if(serverStart)current.serverStart??=serverStart;
@@ -1040,7 +1045,7 @@ export class LaunchService {
     const target=this.defaults.resolve('codex',launchEnvironment());
     return this.recoveryProfiles(item.projectId,'codex',target.realpath,item.id);
   }
-  private relaunchReadiness(item:LaunchInstance,pending:string|null=null) {
+  private relaunchReadiness(item:LaunchInstance,pending:string|null=null,unverified=false) {
     const record=agentFor(this.store.db,item);
     if(item.closed||item.cleanup||item.phase!=='observed'||item.status!=='running'||!item.identity||
       !item.windowId||!item.sessionId||!record||record.launchId!==item.id||record.intent!=='running'||record.code==='conflict'||
@@ -1050,7 +1055,7 @@ export class LaunchService {
     this.enabled();this.guard(item.worktree);this.assertUpgradeAvailable(item);
     // Surface independent activity blockers while the dialog is still showing its keyboard review.
     const port=recordedHookPort(item,record);
-    const revision=this.relaunchActivity?.(item.identity,record.provider,item.worktree,item.adopted?.cliPid??item.identity.panePid,port);
+    const revision=this.relaunchActivity?.(item.identity,record.provider,item.worktree,item.adopted?.cliPid??item.identity.panePid,port,unverified);
     if(revision===undefined)throw new AppError('UNKNOWN_ACTIVITY','Cannot verify that this agent is idle.',409);
     const scopes=scopesFor(item.worktree);
     this.authority.assertAutomated(scopes);
@@ -1066,8 +1071,8 @@ export class LaunchService {
       throw new AppError('RELAUNCH_CHANGED','Cannot verify the original conversation after the Homebrew upgrade. Inspect this pane.',409);
     return typeof live==='string'?live:null;
   }
-  async relaunchOptions(id:string):Promise<import('../contracts/launches.ts').RelaunchOptions> {
-    const {item}=this.lookup(requestId(id)),{record}=this.relaunchReadiness(item);
+  async relaunchOptions(id:string,unverified=false):Promise<import('../contracts/launches.ts').RelaunchOptions> {
+    const {item}=this.lookup(requestId(id)),{record}=this.relaunchReadiness(item,null,unverified);
     this.assertAvailable(item.worktree,item);
     const env=launchEnvironment(),probe=this.evidence.saved??(this.config.mode==='mock'?undefined:savedTranscript);
     const conversations=record.history.filter(h=>!probe||probe(record.provider,h.id,env,item.worktree.root)===true);
@@ -1076,8 +1081,8 @@ export class LaunchService {
     return {conversations,current:conversations.some(h=>h.id===live)?live:null,...(profileChoices?{profileChoices}:{})};
   }
   /** Observe the original foreground process and bracket the inspection with the keyboard and native activity revisions. */
-  private async relaunchTarget(item:LaunchInstance,choices:RecoveryProfileChoices|undefined,pending:string|null=null) {
-    const before=this.relaunchReadiness(item,pending),{record,activity}=before,identity=item.identity!;
+  private async relaunchTarget(item:LaunchInstance,choices:RecoveryProfileChoices|undefined,pending:string|null=null,unverified=false) {
+    const before=this.relaunchReadiness(item,pending,unverified),{record,activity}=before,identity=item.identity!;
     const cliPid=item.adopted?.cliPid??identity.panePid,shellBacked=cliPid!==identity.panePid;
     let start=record.cliStart,shell:string|undefined;
     if(this.config.mode!=='mock'){
@@ -1103,21 +1108,25 @@ export class LaunchService {
         throw new AppError('AGENT_BUSY','This pane still has background work. Wait for it to finish.',409);
     }
     const current=await this.relaunchConversation(item,record);
-    if(!isDeepStrictEqual(before,this.relaunchReadiness(item,pending))||
+    if(!isDeepStrictEqual(before,this.relaunchReadiness(item,pending,unverified))||
        !isDeepStrictEqual(this.lookup(item.id).item,item))
       throw new AppError('RELAUNCH_CHANGED','The session changed during inspection. Preview again.',409);
     return {paneId:identity.paneId,guard:digest({activity,start,current,shell,choices}),
-      ...(shellBacked?{exitShell:true as const}:{}),...(usesInstalledDefault(item)&&!choices?{installedDefault:true as const}:{})};
+      ...(shellBacked?{exitShell:true as const}:{}),...(usesInstalledDefault(item)&&!choices?{installedDefault:true as const}:{}),
+      ...(unverified?{unverifiedActivity:true as const}:{})};
   }
   private async checkRelaunch(original:LaunchInstance,item:LaunchItem,pending:string|null=null) {
-    if(!isDeepStrictEqual(item.relaunch,await this.relaunchTarget(original,this.relaunchProfiles(original),pending)))
+    if(!isDeepStrictEqual(item.relaunch,await this.relaunchTarget(original,this.relaunchProfiles(original),pending,item.relaunch?.unverifiedActivity===true)))
       throw new AppError('RELAUNCH_CHANGED','Activity or the running CLI changed. Preview again.',409);
     this.assertUpgradeAvailable(item);
     if(this.config.mode!=='mock')assertComponents(item,item.profile.label);
   }
   async preview(value:unknown,proofs?:Map<string,SavedSelection>):Promise<LaunchPreview> {
-    this.enabled();const b=terminalFields(value,['projectId','items','recreateLaunchIds','resume','conversationIds','relaunch','profileId']);const projectId=terminalText(b.projectId);
+    this.enabled();const b=terminalFields(value,['projectId','items','recreateLaunchIds','resume','conversationIds','relaunch','profileId','unverifiedActivity']);const projectId=terminalText(b.projectId);
     if(b.profileId!==undefined && !b.relaunch)throw new AppError('RELAUNCH_TARGET','Choose a profile only when relaunching an unlinked agent.');
+    if(b.unverifiedActivity!==undefined && (b.unverifiedActivity!==true||!b.relaunch))
+      throw new AppError('RELAUNCH_TARGET','Accept unverified activity only when relaunching a running agent.');
+    const unverified=b.unverifiedActivity===true;
     if(b.relaunch!==undefined && (b.relaunch!==true||b.resume!==true||proofs||!Array.isArray(b.recreateLaunchIds)||b.recreateLaunchIds.length!==1))
       throw new AppError('RELAUNCH_TARGET','Relaunch requires one running agent and an exact conversation.');
     if(b.resume!==undefined && (b.resume!==true||!Array.isArray(b.recreateLaunchIds)))throw new AppError('LAUNCH_RESUME','Resume requires a missing recorded launch.');
@@ -1132,7 +1141,7 @@ export class LaunchService {
       for(const id of b.recreateLaunchIds){const original=this.lookup(requestId(id)).item;
         if(original.projectId!==projectId||(!b.relaunch&&!(await this.missing(original)||b.resume===true&&!proofs&&resumableAfterStop(original,agentFor(this.store.db,original)))))
           throw new AppError('LAUNCH_NOT_MISSING','The original session is not verified missing. Recheck before recreating it.',409);
-        if(b.relaunch)this.relaunchReadiness(original);
+        if(b.relaunch)this.relaunchReadiness(original,null,unverified);
         originals.push(original);
       }
       if(new Set(originals.map(i=>i.worktreeId)).size!==1)throw new AppError('LAUNCH_ITEMS','Recreate sessions for one worktree at a time.');
@@ -1173,7 +1182,7 @@ export class LaunchService {
         resume={conversationId:selected,args,environment};
       }
       const exactName=original ? removedName ?? record?.sessionName ?? original.sessionName : undefined;
-      const relaunch=b.relaunch?await this.relaunchTarget(original!,choices):undefined;
+      const relaunch=b.relaunch?await this.relaunchTarget(original!,choices,null,unverified):undefined;
       if(exactName!==undefined && (!isTmuxAgentName(exactName)||taken.has(exactName)))blockers.push(`The last verified session name is unavailable: ${exactName}.`);
       for(let n=0;n<count;n++){const id=randomUUID(),sessionName=exactName??uniqueSessionName(`${slug(profile.label)}-${slug(tree.branch??'detached')}`,taken);taken.add(sessionName);
         items.push({id,...(profile.adapterHint!=='manual'?{agentId:record?.agentId??id,generation:(record?.generation??0)+1}:{}),

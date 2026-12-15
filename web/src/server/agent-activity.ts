@@ -87,9 +87,9 @@ export class AgentActivityTracker {
     const key=this.key({identity,agentType:provider},identity.panePid),prior=this.observations.get(key);
     this.restored.delete(key);if(prior)this.observations.delete(key);this.gaps.set(key,detail);
   }
-  private readonly restored=new Map<string,{state:AgentActivity['state'];at:string;detail:string}>();
-  restore(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType'],state:AgentActivity['state'],at:string,detail:string) {
-    this.restored.set(this.key({identity,agentType:provider},identity.panePid),{state,at,detail});
+  private readonly restored=new Map<string,{state:AgentActivity['state'];at:string;detail:string;busy:boolean}>();
+  restore(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType'],state:AgentActivity['state'],at:string,detail:string,busy:boolean) {
+    this.restored.set(this.key({identity,agentType:provider},identity.panePid),{state,at,detail,busy});
   }
   clearRestored(identity:SessionRegistration['identity'],provider:SessionRegistration['agentType']) {
     this.restored.delete(this.key({identity,agentType:provider},identity.panePid));
@@ -185,6 +185,23 @@ export class AgentActivityTracker {
     const key = this.key(session, session.cliPid), saved = this.saved(key);
     return saved?.provenance === 'native' && saved.updatedAt > this.boot && !this.observations.has(key);
   }
+  /** A current report on another listener can veto an exit or reset. Only direct evidence can establish idle. */
+  reportedBusy(session: Pick<ManagedSession,'identity'|'agentType'|'cliPid'>) {
+    if (!session.cliPid) return false;
+    const key = this.key(session, session.cliPid), observed = this.observations.get(key);
+    if (observed?.state === 'working' || observed?.backgroundState === 'active' || this.restored.get(key)?.busy) return true;
+    // The display can show an idle turn with active background work, and hides the original
+    // launch after reservation. Keep checking live reports for that exact CLI until exit.
+    const live = this.saved(key);
+    if (live?.provenance !== 'native' || !(live.updatedAt > this.boot) || (observed && live.updatedAt < observed.updatedAt) ||
+        (live.state !== 'working' && live.backgroundState !== 'active')) return false;
+    const launch = this.launch(key);
+    if (!launch?.start || launch.start !== live.cliStart || (launch.item.adopted?.cliPid ?? launch.item.identity?.panePid) !== session.cliPid) return false;
+    // Another listener may already have imported a later turn or completion without a live receipt.
+    return !live.spool || (live.spool.key === launch.stream && !this.db?.prepare(
+      "SELECT 1 FROM agent_activity WHERE stream=? AND value->>'$.seq'>?"
+    ).get(launch.stream,live.spool.seq));
+  }
   /** Native evidence for a Git mutation, never a display acknowledgement. The caller must also inspect all live pane
    * processes: Codex cannot report in-process background state, whereas Claude must explicitly report clear. */
   settledForGit(session: Pick<ManagedSession,'identity'|'agentType'|'cliPid'>): boolean {
@@ -196,6 +213,8 @@ export class AgentActivityTracker {
   confirmReady(session: ManagedSession, expectedUpdatedAt: string | null): AgentActivity {
     const current = this.read(session, true);
     if (!session.cliPid || current.state !== 'unknown' || current.updatedAt !== expectedUpdatedAt) throw new AppError('ACTIVITY_CHANGED', 'Activity changed or the CLI is unverified. Refresh and inspect the terminal again.', 409);
+    // An unsettled completion can leave the turn unknown while explicitly reporting active work.
+    if (this.reportedBusy(session)) throw new AppError('AGENT_BUSY', 'The agent reported active work. Wait for it to finish before marking it ready.', 409);
     const now = new Date().toISOString();
     this.remember(this.key(session, session.cliPid), { sessionId: '', sourceTurnId: null, startedAt: now,
       state: 'ready', updatedAt: now, detail: backgroundAuthorization()?.decision === 'policy'

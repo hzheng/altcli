@@ -394,8 +394,20 @@ test('Relaunch explains a different saved hook port before suggesting a fresh tu
     await assert.rejects(plane.launches.relaunchOptions(source.id),mismatch);
     await assert.rejects(plane.launches.preview({projectId:project.id,recreateLaunchIds:[source.id],relaunch:true,resume:true,
       conversationIds:{[source.id]:randomUUID()}}),mismatch);
+    // The owner may continue without idle evidence, but never past a reported working turn.
+    assert.ok(Array.isArray((await plane.launches.relaunchOptions(source.id,true)).conversations));
     bridge.loopbackOrigin='http://127.0.0.1:8787';
-    await assert.rejects(plane.launches.relaunchOptions(source.id),{code:'UNKNOWN_ACTIVITY',message:/complete a new turn/});
+    await assert.rejects(plane.launches.relaunchOptions(source.id),{code:'UNKNOWN_ACTIVITY',message:/complete a new turn.*without idle evidence/});
+    assert.ok(Array.isArray((await plane.launches.relaunchOptions(source.id,true)).conversations));
+    plane.adapter.foreground=async s=>s.identity.panePid;
+    await plane.workspaces();
+    const identity=source.identity!,hook={source:'codex' as const,identity,cliPid:identity.panePid,paneId:identity.paneId,
+      socketPath:identity.socketPath,sessionId:randomUUID(),sourceTurnId:randomUUID(),startedAt:new Date().toISOString()};
+    await plane.recordEvent({...hook,event:'turn_started'});
+    await assert.rejects(plane.launches.relaunchOptions(source.id,true),{code:'AGENT_BUSY'});
+    // A completed Codex turn can still report active background work.
+    await plane.recordEvent({...hook,event:'turn_complete',settled:true,backgroundState:'active'});
+    await assert.rejects(plane.launches.relaunchOptions(source.id,true),{code:'AGENT_BUSY'});
     assert.equal(plane.launches.batches().length,1);
   } finally {
     bridge.loopbackOrigin=previous;

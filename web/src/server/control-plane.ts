@@ -136,24 +136,26 @@ export class ControlPlane {
       if (hold) throw new AppError('WORKTREE_BUSY', hold, 409);
     }, async () => { this.syncMockLaunches(); return sessionNamesOf(await this.adapter.listPanes()); });
     this.launches.onRestoredBoundaryLost=item=>{if(item.identity)this.activity.clearRestored(item.identity,item.profile.adapterHint==='claude'?'claude':'codex');};
-    this.launches.onRestoredActivity=(item,state,at,detail)=>{if(item.identity)this.activity.restore(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',state,at,detail);};
+    this.launches.onRestoredActivity=(item,state,at,detail,busy)=>{if(item.identity)this.activity.restore(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',state,at,detail,busy);};
     this.launches.onCoverageLoss=(item,detail)=>{if(item.identity)this.activity.invalidate(item.identity,item.profile.adapterHint==='claude'?'claude':'codex',detail);};
     this.cliInstallations = new CliInstallations(this.config, this.launches.defaults, () => this.installationUses());
     this.workflow.assertParticipantsAvailable = participants => { for (const p of participants) this.assertParticipantInstallation(p); };
     this.launches.assertUpgradeAvailable = item => this.cliInstallations.assertAvailable(this.profileTool(item.profile), item.executable);
-    this.launches.relaunchActivity = (identity,agentType,tree,cliPid,hookPort) => {
+    this.launches.relaunchActivity = (identity,agentType,tree,cliPid,hookPort,unverified) => {
       const native=this.nativeIn(scopesFor(tree));
       if(native.active)throw new AppError('AGENT_BUSY','AltCLI is updating agent activity for this worktree. Wait a moment and recheck.',409);
-      if(!this.activity.settledForGit({identity,agentType,cliPid})){
-        const {state}=this.activity.read({identity,agentType,cliPid,id:identity.paneId});
-        if(state==='working')throw new AppError('AGENT_BUSY','The agent is still working. Wait for the turn to finish, then recheck.',409);
+      const session={identity,agentType,cliPid};
+      if(this.activity.reportedBusy(session))throw new AppError('AGENT_BUSY','The agent is still working. Wait for work to finish, then recheck.',409);
+      if(!this.activity.settledForGit(session)){
+        // The owner checked the terminal and accepts that exiting may interrupt unreported work.
+        if(unverified)return native.revision;
         const cli=agentType==='codex'?'Codex':'Claude Code';
         const port=backendPort();
         if(port && hookPort && hookPort!==port)throw new AppError('HOOK_PORT_MISMATCH',
-          `This ${cli} session reports activity to port ${hookPort}. AltCLI on port ${port} needs a direct idle report for Relaunch. Once work finishes, run just this version of AltCLI on port ${hookPort} and open Relaunch there. Leave the tmux session running.`,409);
+          `This ${cli} session reports activity to port ${hookPort}. AltCLI on port ${port} cannot verify that it is idle. For a verified Relaunch, wait for work to finish and run just this version of AltCLI on port ${hookPort}. Leave the tmux session running.`,409);
         if(port && !hookPort)throw new AppError('UNKNOWN_ACTIVITY',
           `AltCLI cannot verify that ${cli} is idle or which port receives its activity. Check that the session’s hooks report to port ${port}, then recheck after a completed turn.`,409);
-        throw new AppError('UNKNOWN_ACTIVITY',`AltCLI cannot verify that ${cli} is idle. If the session is already idle, complete a new turn there so ${cli} can report it. Then choose Recheck. Marking the agent ready by hand won’t enable Relaunch.`,409);
+        throw new AppError('UNKNOWN_ACTIVITY',`AltCLI cannot verify that ${cli} is idle. If the session is already idle, complete a new turn there so ${cli} can report it. Then choose Recheck. Or, after checking the terminal, relaunch without idle evidence.`,409);
       }
       return native.revision;
     };

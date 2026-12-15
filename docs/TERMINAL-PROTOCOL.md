@@ -236,6 +236,8 @@ even if the agents disappear. **Command history** remembers its open state per w
 
 When the pane shows **activity unknown · Mark ready**, clicking it confirms that you inspected
 the terminal, found an empty prompt and verified that there are no background writers.
+AltCLI refuses the mark while a current report for that CLI shows a working turn or active
+background work, including a report received by another AltCLI listener.
 **Connected** and **last seen** labels open the agent’s row, where you can inspect the
 report and optionally mark an unowned agent ready. Opening the row changes nothing.
 When an agent needs attention,

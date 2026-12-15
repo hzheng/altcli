@@ -66,6 +66,23 @@ test('a unique marker distinguishes identical relay instructions', () => {
   assert.equal(marker(`relay: [altcli-command:${ID}] altered`), undefined);
 });
 const codexStart = (prompt, turn = 'turn1', saved = null) => codexStartState({ hook_event_name: 'UserPromptSubmit', session_id: 'thread1', turn_id: turn, prompt }, identity, saved);
+const claudePaste = (text) => `\n\n<pasted_content id="671f">\n${text}\n</pasted_content id="671f">\n`;
+test('only a single complete Claude paste can supply a native command marker', () => {
+  const wire = `relay: Review the changes.\nFirst line\n\nLast line [altcli-command:${ID}]`;
+  const wrapped = claudePaste(wire);
+  const start = (prompt, prompt_id = 'p1') => claudeStart({ session_id: 's1', prompt_id, prompt }, identity, null);
+  const atLimit = 'é' + wire.padStart(1998, 'x');
+  assert.equal(start(claudePaste(atLimit)).commandId, ID);
+  for (const prompt of [
+    `draft${wrapped}`, `${wrapped}extra`, wrapped.replace('671f', 'abcd'), claudePaste(`${wire} extra`),
+    claudePaste('other') + wrapped, claudePaste(claudePaste('other') + wire), claudePaste(atLimit + ' '),
+  ]) assert.equal(start(prompt).commandId, undefined);
+  assert.equal(start(wrapped, '').commandId, undefined);
+  assert.equal(claudeStart({ session_id: 's1', prompt: wrapped }, identity, null).commandId, undefined);
+  assert.equal(codexStart(wrapped).context.commandId, undefined);
+  // A changed body must reach the server intact for its exact prompt comparison.
+  assert.equal(start(claudePaste(`draft ${wire}`)).prompt, `draft ${wire.replaceAll('\n', ' ')}`);
+});
 test('Codex completion uses the exact native turn even when notify contains many historical commands', () => {
   const old = 'Old command [altcli-command:22345678-1234-4234-8234-123456789abc]';
   const prompt = `Finish this task. [altcli-command:${ID}]`;
@@ -409,6 +426,14 @@ test('the real hooks preserve Claude prompt pairing and Codex correlation throug
     assert.equal(events.at(-1).backgroundState, 'unknown'); assert.equal(JSON.parse(readFileSync(slot, 'utf8')).phase, 'active');
     await invoke({ hook_event_name: 'UserPromptSubmit', prompt: `Legacy [altcli-command:${ID}]` });
     assert.equal(events.at(-1).event, 'turn_started'); assert.equal(events.at(-1).commandId, ID);
+    const wire = `relay: Review the changes.\nFirst line\n\nLast line [altcli-command:${ID}]`;
+    await invoke({ hook_event_name: 'UserPromptSubmit', prompt_id: 'p-paste', prompt: claudePaste(wire) });
+    await invoke({ ...response, prompt_id: 'p-paste' });
+    assert.deepEqual(events.slice(-2).map(e => e.event), ['turn_started', 'turn_complete']);
+    for (const event of events.slice(-2)) {
+      assert.equal(event.sourceTurnId, 'p-paste'); assert.equal(event.commandId, ID);
+      assert.equal(event.prompt, wire.replaceAll('\n', ' '));
+    }
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise((resolve) => server.close(resolve));

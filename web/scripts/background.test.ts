@@ -81,6 +81,8 @@ test('off by default; reads, preview and enablement launch nothing; one settled 
 });
 test('valid evidence produces a current explanation; repeated polls cannot reassess an unchanged version', async () => {
   const f = fixture(), job = await f.start(); await f.complete(job);
+  assert.match(job.prompt, /summary to 300 characters and likelyCause to 600 characters/);
+  assert.match(job.prompt, /each step, uncertainty and evidence note to 200 characters/);
   assert.equal(f.service.activity().diagnosis, null);
   assert.equal(f.service.view().attempts[0]!.assessment!.likelyCause, 'A receipt was lost.');
   await f.advance(60000); assert.equal(await f.claim(), null);

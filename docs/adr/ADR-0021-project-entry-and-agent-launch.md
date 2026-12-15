@@ -208,6 +208,20 @@ adopted PID and start time only when both files are absent. Keep the recorded
 executable unchanged and require the live conversation before relaunch. This
 exception grants no automatic recovery or permission to dispatch with missing files.
 
+### December 15 amendment — relaunching without idle evidence
+
+When no current native report shows the CLI idle, the owner may explicitly accept
+unverified activity for one relaunch. This covers a missing report after a server
+restart, a manual ready mark, an interrupted turn and a different or unknown hook port.
+The preview records the acceptance, its digest covers it, and confirmation rechecks it.
+The acceptance never extends to a reported working turn, reported background work or an
+in-progress activity update. This includes a current report received by another AltCLI
+listener or restored from the verified journal; such reports can block but never establish idle.
+Every other pre-exit check still applies: background processes, input ownership,
+the checkout, the profile, the executable, the exact foreground CLI and the conversation.
+Background never supplies this acceptance. If the CLI was still working, the guarded
+exit interrupts that turn.
+
 ### December 13 amendment — Codex profile selection
 
 Adoption, recovery and relaunch recognize stable numeric Codex releases in the
@@ -240,7 +254,9 @@ external panes remain available for live management.
 ## December 15 amendment on Claude Code qualification
 
 A confirmed two-minute preview can reserve one resolved Claude installation for two fixed
-synthetic probes. Recheck selection, path, file identity, version and streamed SHA-256.
+synthetic probes. Preview, confirmation and both probes use no worktree, so only server-wide
+manual input holds apply. Qualification leaves all input records and the Background runner's
+launch guard intact. Recheck selection, path, file identity, version and streamed SHA-256.
 Exclude conflicting upgrades in both directions. Preserve private start receipts for the
 wrapper, detached provider and action fixture until all groups settle. Uncertainty survives
 restart. Owner inspection can release a failed attempt only after verified settlement.

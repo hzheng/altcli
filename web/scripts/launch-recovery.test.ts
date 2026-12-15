@@ -187,6 +187,45 @@ test('same-pane relaunch requires fresh idle evidence, a saved ID and separate c
   assert.equal(store.db.prepare('SELECT 1 FROM launch_reservations').get(),undefined);
 });
 
+test('same-pane relaunch accepts unverified activity only on explicit request and rechecks it at confirmation',async()=>{
+  const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
+  const {AppError}=await import('../src/core/errors.ts');
+  const source=original.items[0]!,record=agentFor(store.db,source)!;
+  const id=crypto.randomUUID(),at=source.updatedAt;
+  record.history=[{id,at}];saveAgent(store.db,record);
+  absent=false;live.add(source.sessionName);
+  service=new LaunchService(service.config,store,service.projects,service.authority,service.guard,service.sessionNames,service.cleanupHost,{
+    saved:(_provider,target)=>target===id?true:null,
+  });
+  let working=false;const accepted:boolean[]=[];
+  service.relaunchActivity=(_pane,_kind,_tree,_pid,_port,unverified)=>{
+    accepted.push(unverified);
+    if(working)throw new AppError('AGENT_BUSY','The agent is still working.',409);
+    if(!unverified)throw new AppError('UNKNOWN_ACTIVITY','AltCLI cannot verify that Codex is idle.',409);
+    return 1;
+  };
+  const body={projectId:source.projectId,recreateLaunchIds:[source.id],relaunch:true,resume:true,conversationIds:{[source.id]:id}};
+  await assert.rejects(service.relaunchOptions(source.id),{code:'UNKNOWN_ACTIVITY'});
+  await assert.rejects(service.preview(body),{code:'UNKNOWN_ACTIVITY'});
+  await assert.rejects(service.preview({...body,unverifiedActivity:false}),{code:'RELAUNCH_TARGET'});
+  await assert.rejects(service.preview({...body,relaunch:undefined,unverifiedActivity:true}),{code:'RELAUNCH_TARGET'});
+  assert.deepEqual(await service.relaunchOptions(source.id,true),{current:null,conversations:[{id,at}]});
+  const p=await service.preview({...body,unverifiedActivity:true});
+  assert.equal(p.items[0]!.relaunch?.unverifiedActivity,true);
+  const consent={requestId:p.requestId,previewDigest:p.digest,confirm:true,resume:true,relaunch:true};
+  // Acceptance never covers a reported working turn, even after the preview.
+  working=true;accepted.length=0;
+  await assert.rejects(service.confirm(consent),{code:'AGENT_BUSY'});
+  assert.deepEqual(accepted,[true]);
+  assert.equal(service.batches().length,1);
+  working=false;accepted.length=0;
+  const batch=await service.confirm(consent),replacement=batch.items[0]!;
+  assert.equal(replacement.relaunch?.unverifiedActivity,true);
+  assert.ok(accepted.length>0 && accepted.every(Boolean),'every recheck keeps the accepted scope');
+  assert.equal(replacement.identity!.paneId,source.identity!.paneId);
+  assert.equal(agentFor(store.db,source)!.pendingLaunchId,replacement.id);
+});
+
 for(const scenario of ['managed','adopted','repeated'])test(`plain Send binds a relaunched agent in its original pane (${scenario})`,async()=>{
   const {agentFor,saveAgent}=await import('../src/server/agent-records.ts');
   if(scenario==='adopted')change(i=>{i.adopted={cliPid:'91',start:'original'};});
@@ -613,7 +652,7 @@ test('schema 24 migration preserves a unique predecessor and fails closed on a f
   }finally{rmSync(copy,{recursive:true,force:true});}
 });
 
-test('listeners share current activity for display only and a restart keeps dated history for the exact CLI', async t => {
+for(const background of ['clear','active'] as const)test(`listeners share activity without granting idle, including after restart (background ${background})`, async t => {
   const {agentFor,importAgentJournal,saveAgent}=await import('../src/server/agent-records.ts');
   const {finish,reserve,streamKey}=await import('../src/server/observation-spool.mjs');
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
@@ -625,6 +664,7 @@ test('listeners share current activity for display only and a restart keeps date
   const key=streamKey(item.id,item.identity,item.sessionId,item.windowId)!;
   const listener=()=>new AgentActivityTracker(adapter,undefined,store.db);
   const sender=listener(),viewer=listener(),quiet=listener();
+  const plane=new ControlPlane(new Controller(service.config,store,adapter));
   assert.equal(viewer.read(session,true).lastReported,null);
   t.mock.timers.tick(1);
   viewer.confirmReady(session,null);
@@ -635,14 +675,22 @@ test('listeners share current activity for display only and a restart keeps date
   const startedAt=new Date().toISOString(),sessionId=crypto.randomUUID();
   for(const event of ['turn_started','turn_complete'] as const){
     const settled=event==='turn_complete',at=new Date().toISOString();
-    const spool=finish(reserve(agent.journalRoot,key),{event,origin,provider:'codex',session:sessionId,turn:'one',startedAt,settled,at});
+    const backgroundState=settled?background:undefined;
+    const spool=finish(reserve(agent.journalRoot,key),{event,origin,provider:'codex',session:sessionId,turn:'one',startedAt,settled,at,background:backgroundState});
     importAgentJournal(store.db,item);
     const offline=listener().read(session,true);
     assert.equal(offline.state,'unknown');
     assert.equal(offline.lastReported,settled?'idle':'working');
-    await sender.record({source:'codex',event,sessionId,sourceTurnId:'one',startedAt,settled,spool,
+    assert.equal(quiet.reportedBusy(session),false,'an older live receipt cannot override a newer journal entry');
+    await sender.record({source:'codex',event,sessionId,sourceTurnId:'one',startedAt,settled,spool,backgroundState,
       identity:session.identity,cliPid:session.cliPid,paneId:session.identity.paneId,socketPath:session.identity.socketPath},session);
     assert.equal(viewer.read(session,true).state,settled?'idle':'working');
+    // A finished turn can have active background work even while the display reads idle.
+    if(!settled||background==='active')await assert.rejects(plane.launches.relaunchOptions(item.id,true),{code:'AGENT_BUSY'});
+    else {
+      await assert.rejects(plane.launches.relaunchOptions(item.id),{code:'UNKNOWN_ACTIVITY'});
+      await plane.launches.relaunchOptions(item.id,true);
+    }
     assert.equal(viewer.settledTurn(session),false);
     assert.equal(viewer.settledForGit(session),false);
     assert.equal(quiet.hasSharedReport(session),true);
@@ -656,8 +704,37 @@ test('listeners share current activity for display only and a restart keeps date
   assert.equal(restarted.read(session).state,'unknown');
   assert.throws(()=>restarted.confirmReady(session,null),/Activity changed/);
   assert.equal(restarted.read({...session,cliPid:'11'},true).lastReported,undefined);
-  store.db.prepare("UPDATE hook_spool_cursors SET gap='missed event' WHERE stream=?").run(key);
+  const afterRestart=new ControlPlane(new Controller(service.config,store,adapter));
+  await afterRestart.launches.relaunchOptions(item.id,true); // Dated history alone is not a current report.
+  const boundary={id:sessionId,...origin,key,seq:2,state:'idle',turn:'one'};
+  Object.defineProperty(afterRestart.launches,'evidence',{value:{activityBoundary:async()=>boundary}});
+  await afterRestart.launches.refreshDisplay([session.identity]);
+  if(background==='active')await assert.rejects(afterRestart.launches.relaunchOptions(item.id,true),{code:'AGENT_BUSY'});
+  else await assert.rejects(afterRestart.launches.relaunchOptions(item.id),{code:'UNKNOWN_ACTIVITY'});
+  reserve(agent.journalRoot,key); // An unfinished journal entry invalidates the restored boundary.
+  await afterRestart.launches.refreshDisplay([session.identity]);
+  assert.equal(agentFor(store.db,item)?.code,'observation-gap');
   assert.equal(restarted.read(session,true).lastReported,undefined);
+  await afterRestart.launches.relaunchOptions(item.id,true);
+  const pending=agentFor(store.db,item)!;
+  pending.pendingLaunchId=crypto.randomUUID();saveAgent(store.db,pending);
+  assert.equal(quiet.reportedBusy(session),background==='active','the original CLI remains protected until exit');
+  pending.cliStart='Mon Dec  7 12:15:02 2026';saveAgent(store.db,pending);
+  assert.equal(quiet.reportedBusy(session),false,'a report for a prior process cannot block a replacement');
+});
+
+test('a ready mark cannot erase reported background work on an unsettled Codex turn',async()=>{
+  const adapter=new MockAdapter(),session={...mockSessions()[0]!,cliPid:'10',registrationId:crypto.randomUUID(),worktree:null};
+  adapter.foregrounds.set(session.id,session.cliPid);
+  const tracker=new AgentActivityTracker(adapter),{identity,cliPid}=session;
+  const hook={source:'codex' as const,identity,cliPid,paneId:identity.paneId,socketPath:identity.socketPath,
+    sessionId:crypto.randomUUID(),sourceTurnId:'one',startedAt:new Date().toISOString()};
+  await tracker.record({...hook,event:'turn_started'},session);
+  await tracker.record({...hook,event:'turn_complete',settled:false,backgroundState:'active'},session);
+  const activity=tracker.read(session,true);
+  assert.equal(activity.state,'unknown');
+  assert.throws(()=>tracker.confirmReady(session,activity.updatedAt),{code:'AGENT_BUSY'});
+  assert.equal(tracker.reportedBusy(session),true);
 });
 
 test('a quiet writer needs independent coverage through the exact native completion in its launch journal',async()=>{
@@ -729,6 +806,10 @@ test('only a contiguous journal and exact provider boundary publish activity, in
   store.db.prepare("UPDATE agent_activity SET value=json_set(value,'$.spool.seq',2) WHERE stream=?").run('live:'+liveKey);
   assert.equal(coveredActivity(store.db,item,agent,working)?.state,'ready');
   assert.equal(coveredActivity(store.db,item,agent,working,true)?.state,'working');
+  const plane=new ControlPlane(new Controller(service.config,store,new MockAdapter()));
+  Object.defineProperty(plane.launches,'evidence',{value:{activityBoundary:async()=>working}});
+  await plane.launches.refreshDisplay([item.identity]);
+  await assert.rejects(plane.launches.relaunchOptions(item.id,true),{code:'AGENT_BUSY'});
   assert.equal(coveredActivity(store.db,item,agent,{...working,start:'different'}),null);
   assert.equal(coveredActivity(store.db,item,agent,{...working,turn:'missed'}),null);
   assert.equal(coveredActivity(store.db,item,agent,{...working,state:'idle'}),null);

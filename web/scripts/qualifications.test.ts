@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import { Store } from '../src/server/store.ts';
 import { loadConfig } from '../src/server/config.ts';
+import { Controller } from '../src/server/controller.ts';
+import { MockAdapter } from '../src/server/adapters/mock.ts';
+import { GlobalControlPlane } from '../src/server/global-ai/plane.ts';
 import { CliDefaults } from '../src/server/cli-defaults.ts';
 import { CliInstallations } from '../src/server/cli-installations.ts';
 import { NativeBackgroundHost } from '../src/server/background/host.ts';
@@ -38,10 +41,17 @@ if(process.env.TMUX || process.env.ALTCLI_TOKEN || process.env.NODE_OPTIONS)proc
 if(process.argv.includes('--version')){console.log(fault==='builtin'?'2.1.289 (Claude Code)':${JSON.stringify(version)});process.exit(0);}
 if(fault==='timeout')setInterval(()=>{},10000);
 const opt=k=>process.argv[process.argv.indexOf(k)+1], sid=opt('--session-id');
+// Claude Code 2.1.348 loads both built-ins unless the job explicitly disables them.
+const {enabledPlugins}=JSON.parse(opt('--settings'));
+const builtins=['cc-plugin-privacy','cc-plugin-verbs'];
+if(fault==='plugin')builtins.push('unexpected');
+const plugins=builtins.filter(name=>enabledPlugins?.[name+'@builtin']!==false).map(name=>({name}));
 const d=JSON.parse(fs.readFileSync(JSON.parse(opt('--mcp-config')).mcpServers.altcli_job.args[1]));
 let prompt='';
 process.stdin.on('data',x=>prompt+=x).on('end',async()=>{
  if(fault==='timeout')return;
+ // Both probes must give Claude the field limits omitted from the structured output schema.
+ if(!prompt.includes('summary to 300 characters')||!prompt.includes('evidence note to 200 characters'))process.exit(4);
  const itemId=prompt.match(/(?:itemId |for )([\\da-f-]{36})/)[1];
  const call=async(name,args)=>{const r=await fetch(d.endpoint,{method:'POST',headers:{authorization:'Bearer '+d.token},body:JSON.stringify({method:'call',name,arguments:args})});if(!r.ok)process.exit(2);return r.json();};
  const evidence=await call('get_attention_item',{itemId});
@@ -54,8 +64,9 @@ process.stdin.on('data',x=>prompt+=x).on('end',async()=>{
    if(fault==='duplicate')await call('request_action',{requestKey:'extra',reason:'Second request',operation});
  }
  const send=x=>console.log(JSON.stringify(x));
- send({type:'system',subtype:'init',session_id:sid,tools:['StructuredOutput'],mcp_servers:[{name:'altcli_job',status:'connected'}],plugins:[],model:'claude-fixture'});
- send({type:'result',subtype:'success',is_error:false,session_id:sid,structured_output:{itemId,itemRevision:1,summary:'Inspect.',likelyCause:'Unknown.',nextSteps:[],uncertainties:[],surface:'control_access',evidence:[{id:fault==='evidence'?'wrong':evidence.evidenceId,note:'Fixture.'}]}});
+ send({type:'system',subtype:'init',session_id:sid,tools:['StructuredOutput'],mcp_servers:[{name:'altcli_job',status:'connected'}],plugins,model:'claude-fixture'});
+ const summary=fault==='summary'?'x'.repeat(387):'Inspect.', note=fault==='note'?'x'.repeat(284):'Fixture.';
+ send({type:'result',subtype:'success',is_error:false,session_id:sid,structured_output:{itemId,itemRevision:1,summary,likelyCause:'Unknown.',nextSteps:[],uncertainties:[],surface:'control_access',evidence:[{id:fault==='evidence'?'wrong':evidence.evidenceId,note}]}});
 });
 `;
   writeFileSync(binary,provider,{mode:0o700}); symlinkSync(binary,launcher); defaults.save('claude',launcher,0);
@@ -74,6 +85,38 @@ async function settled(service: Qualifications,id:string) {
   }
   assert.fail('Fixture probes did not settle.');
 }
+test('qualification coexists with live and unreconciled worktree input while preserving server-wide holds',async()=>{
+  const {config,store,binary}=fixture();
+  const plane=new GlobalControlPlane(new Controller(config,store,new MockAdapter()));
+  const {authority,qualifications}=plane;
+  try {
+    const holds=[true,false].map(live=>{
+      const root=live?'/demo/project':'/demo/other', now=new Date().toISOString();
+      const writer={connectionId:randomUUID(),clientInstanceId:randomUUID(),generation:randomUUID(),target:{launchId:randomUUID()},
+        live,bytes:1,inputMayHaveOccurred:true};
+      return authority.save({...writer,id:randomUUID(),revision:0,bootId:authority.bootId,createdAt:now,updatedAt:now,
+        scope:{root,gitDir:root+'/.git',indexPath:root+'/.git/index'},reconciliationRequired:true,recoveryRequired:!live,
+        reason:live?'Typing':'Host restarted',targets:[writer.target],panes:[],runs:[],
+        writers:[{...writer,identity:null,sessionId:null,revision:1}]});
+    });
+    await assert.rejects(plane.background.services.launchGuard(async()=>{}),{code:'MANUAL_INPUT_HELD'});
+    const preview=await qualifications.preview({profileId:null});
+    await plane.cliInstallations.admit('claude',binary,async()=>{
+      await assert.rejects(qualifications.confirm(confirm(preview)),{code:'CLI_BUSY'});
+    });
+    await qualifications.confirm(confirm(preview));
+    await authority.acquire(async()=>{},['/demo/project/.git/index']);
+    const op=await settled(qualifications,preview.requestId);
+    assert.equal(op.status,'qualified',op.message);
+    assert.deepEqual(op.steps.map(s=>s.status),['passed','passed']);
+    assert.deepEqual(authority.pending(),holds);
+    authority.save({...holds[1]!,id:randomUUID(),scope:null});
+    await assert.rejects(qualifications.preview({profileId:null}),{code:'MANUAL_INPUT_HELD'});
+  } finally {
+    plane.attention.stop();
+    await Promise.all([plane.notices.shutdown(),qualifications.shutdown(),plane.background.shutdown(),plane.terminals.shutdown()]);
+  }
+});
 test('fixed probes use the selected fixture with private evidence and exactly one approved effect, never enabling Background',async()=>{
   const f=fixture();
   assert.equal(f.service.list().latest,null); assert.ok(!existsSync(f.touched));
@@ -101,13 +144,14 @@ test('fixed probes use the selected fixture with private evidence and exactly on
   assert.equal(localApproval(f.store.db,p),undefined);
   assert.equal(f.store.db.prepare('SELECT count(*) FROM background_state').pluck().get(),0);
 });
-for (const fault of ['evidence','action','early','duplicate']) test('failed probe never qualifies or retries: '+fault,async()=>{
+for (const fault of ['evidence','plugin','summary','note','action','early','duplicate']) test('failed probe never qualifies or retries: '+fault,async()=>{
   const {service}=fixture(fault);
   const p=await service.preview({profileId:null});
   await service.confirm(confirm(p));
   const op=await settled(service,p.requestId);
   assert.equal(op.status,'failed',op.message);
-  assert.equal(op.steps.length,fault==='evidence'?1:2);assert.equal(service.list().approvals.length,0);
+  assert.equal(op.steps.length,['action','early','duplicate'].includes(fault)?2:1);
+  assert.equal(service.list().approvals.length,0);
   assert.deepEqual(await service.confirm(confirm(p)),op);
 });
 test('owner authority, fixed selection and exact file consent cover built-ins, symlink changes and holds',async()=>{

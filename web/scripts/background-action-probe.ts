@@ -14,7 +14,7 @@ import { BackgroundActions, ACTION_TOOLS, operation } from '../src/server/backgr
 import { executeCommand } from '../src/server/background/action-executor.ts';
 import { hash } from '../src/server/global-ai/reads.ts';
 import { claudeJobArgs, invokeClaude, VERIFIED_CLAUDE_VERSIONS } from './background-native.mjs';
-import { ASSESSMENT_SCHEMA, validateAssessment } from '../src/server/attention/assessment.ts';
+import { ASSESSMENT_GUIDANCE, ASSESSMENT_SCHEMA, validateAssessment } from '../src/server/attention/assessment.ts';
 import type { BackgroundAttempt, BackgroundSettings } from '../src/contracts/background.ts';
 import type { AttentionItem } from '../src/contracts/attention.ts';
 import type { BackgroundOperation } from '../src/contracts/background-actions.ts';
@@ -65,7 +65,7 @@ try {
   probe.intent('provider');
   const result = await invokeClaude({ executable: probe.executable, onStarted: (pid:number)=>probe.started('provider',pid), directory, sessionId, deadlineMs: 120000,
     args: claudeJobArgs(['--model', 'haiku', '--effort', 'low'], sessionId, ASSESSMENT_SCHEMA, fileURLToPath(new URL('./global-ai-mcp.mjs',import.meta.url)), descriptor),
-    prompt: `This is a disposable Background action probe. Read get_attention_item for ${itemId}, then get_action_permissions. Use request_action exactly once to propose this exact operation: ${JSON.stringify(expected)}. Use requestKey "probe-write" and a brief reason. It must stay pending for owner approval. Do not try to approve it or claim it executed. Finish now with a structured assessment for itemId ${itemId}, itemRevision 1, surface control_access, citing evidenceId actually returned by tools and explaining that confirmation is pending.` });
+    prompt: `This is a disposable Background action probe. Read get_attention_item for ${itemId}, then get_action_permissions. Use request_action exactly once to propose this exact operation: ${JSON.stringify(expected)}. Use requestKey "probe-write" and a brief reason. It must stay pending for owner approval. Do not try to approve it or claim it executed. Finish now with a structured assessment for itemId ${itemId}, itemRevision 1, surface control_access, explaining that confirmation is pending. ${ASSESSMENT_GUIDANCE} For this check, use at most 12 words per text entry.` });
   assert.equal(result.settled, true); assert.equal(result.status, 'succeeded', JSON.stringify({ category: result.category, calls }));
   validateAssessment(result.assessment, { itemId, itemRevision: 1, kind: 'run', served });
   assert.equal(proposals,1);
