@@ -1,12 +1,12 @@
 'use client';
 import { CommandButton, useTrackCommand } from './CommandActivity';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AttentionDestination, AttentionFeed, AttentionItem, AttentionPage } from '../contracts/attention';
 import type { BackgroundAttempt } from '../contracts/background';
-import { api } from '../client/api';
+import { api, HttpError } from '../client/api';
 import { useTildify } from '../client/home';
 
-const OPEN: Record<AttentionDestination['surface'], string> = { 'cli-installations':'Open CLI installations', 'control-access': 'Open Control access', launch: 'Open launch card', 'helper-session': 'Open Helper session' };
+const OPEN: Record<AttentionDestination['surface'], string> = { 'project-operation':'Open in Projects', 'cli-installations':'Open CLI installations', 'control-access': 'Open Control access', launch: 'Open launch card', 'helper-session': 'Open Helper session' };
 const FACETS: Record<string, string> = {
   delivery_uncertain: 'delivery uncertain', interrupted: 'turn interrupted', completion_gate: 'completion gate', input_review: 'input review',
   restart: 'backend restarted', paused: 'paused', approval: 'approval needed', disagreement: 'disagreement', branch: 'branch consent needed',
@@ -20,9 +20,9 @@ const PAGES = 20, ATTEMPTS = 3;
 
 /** The host-wide Attention list: deterministic records that a run, plan or launch needs the owner. Open only navigates to the existing
  * surface, and Mark seen records an acknowledgement shared by every browser; neither changes a run, approval, hold or launch. */
-export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts = [] }: {
+export function AttentionList({ linkedIssue, token, feed, stale, onOpen, onChanged, attempts = [] }: {
   token: string; feed: AttentionFeed | undefined; stale: boolean; onOpen: (destination: AttentionDestination) => void; onChanged: () => Promise<void>;
-  attempts?: BackgroundAttempt[];
+  linkedIssue?: string; attempts?: BackgroundAttempt[];
 }) {
   const tilde = useTildify();
   const track = useTrackCommand();
@@ -67,17 +67,43 @@ export function AttentionList({ token, feed, stale, onOpen, onChanged, attempts 
     try { await api(token, 'attention', { body: { action: 'mark-seen', itemId: item.id, revision: item.revision } }); }
     finally { await onChanged(); }
   });
+  const [linked,setLinked] = useState<AttentionItem | null>();
+  const focused = useRef<string | undefined>(undefined);
+  const inFeed = linkedIssue && feed ? [...feed.items,...feed.recent].find(i=>i.id===linkedIssue) : undefined;
+  useEffect(() => {
+    if (!linkedIssue || inFeed) { setLinked(undefined); return; }
+    const abort = new AbortController();
+    api<AttentionItem>(token,'attention?id='+encodeURIComponent(linkedIssue),{signal:abort.signal})
+      .then(item=>{if (!abort.signal.aborted && item.id===linkedIssue) setLinked(item);})
+      .catch(e=>{if (!abort.signal.aborted) {
+        setLinked(null);
+        if (!(e instanceof HttpError && e.code === 'ATTENTION_UNKNOWN')) setError('Could not read the linked item.');
+      }});
+    return ()=>abort.abort();
+  },[token,linkedIssue,!!inFeed,target,feed?.recent[0]?.id]);
+  const exact = inFeed ?? (linked?.id===linkedIssue ? linked : undefined);
+  useEffect(()=>{
+    if (!exact || focused.current===exact.id) return;
+    const card = document.getElementById('attention-item-'+exact.id);
+    if (card) { card.focus(); focused.current=exact.id; }
+  },[exact,feed]);
   if (!feed) return <section className="panel" aria-label="Attention"><p className="muted">Reading attention records…</p></section>;
   const full = wanted && snapshot?.revision === feed.revision;
-  const items = full ? snapshot!.items : feed.items;
+  const page = full ? snapshot!.items : feed.items;
+  const items = exact?.status==='open' ? [exact,...page.filter(i=>i.id!==exact.id)] : page;
   const subjectOf = (item: AttentionItem) => item.subject.type === 'upgrade' ? item.subject.cli : item.subject.type === 'helper' ? `Helper · ${item.subject.sessionName}`
+    : item.subject.type === 'setup' ? `${tilde(item.subject.repository)} · ${item.subject.branch}`
     : item.subject.type === 'run' ? `${tilde(item.subject.repository)} · ${item.subject.participants.join(' ⇄ ')}` : `${tilde(item.subject.repository)} · ${item.subject.profileLabel}`;
   return <section className="panel attention" aria-label="Attention">
     <div className="section-heading"><h2>Attention</h2><span className="badge">{feed.open} OPEN · {feed.unseen} NOT SEEN</span></div>
-    <p className="muted">Recorded runs, plans and launches that need you, for every project on this host. These notices come from the controller&apos;s
+    <p className="muted">Recorded runs, plans, launches, upgrades and setup operations that need you, for every project on this host. These notices come from the controller&apos;s
       own records and need no model. Opening one shows the existing control; it approves, resumes or retries nothing.</p>
     {stale && <p className="notice" role="status">The console is not current; these items are the last reported state.</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
+    {linkedIssue && !exact && <p role="status">{linked===null ? 'The linked attention item is unavailable.' : 'Reading the linked item…'}</p>}
+    {exact?.status==='resolved' && <article id={`attention-item-${exact.id}`} tabIndex={-1} className="notice">
+      <strong>Resolved · {exact.title}</strong><p>{subjectOf(exact)}</p><p>{exact.resolution}</p>
+    </article>}
     {!items.length ? <p>Nothing needs attention.</p> : <ul className="attention-items" aria-label="Open attention items">{items.map(item => <li key={item.id} id={`attention-item-${item.id}`} tabIndex={-1} className={unseen(item) ? 'unseen' : undefined}>
       <div className="attention-title"><span className="badge">{item.kind}</span><strong>{item.title}</strong>{unseen(item) && <span className="badge warning">Not seen</span>}</div>
       <p className="mono attention-subject" title={item.subject.type === 'upgrade' ? item.subject.operationId : item.subject.type === 'helper' ? item.subject.instanceId : item.subject.repository}>{subjectOf(item)}</p>

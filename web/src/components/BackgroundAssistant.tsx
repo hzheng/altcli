@@ -4,14 +4,15 @@ import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useRef, useState } from 'react';
 import type { BackgroundPreview, BackgroundView } from '../contracts/background';
 import type { AttentionDestination, AttentionFeed } from '../contracts/attention';
-import { api } from '../client/api';
+import { api, HttpError } from '../client/api';
 import { AttentionList } from './AttentionList';
 import { BackgroundActions } from './BackgroundActions';
 
-export function BackgroundAssistant({ token, section, feed, stale, onOpen, onChanged }: {
-  token: string; section: 'attention' | 'activity' | 'settings' | 'log'; feed: AttentionFeed | undefined; stale: boolean;
+export function BackgroundAssistant({ onInstallations, linkedIssue, token, section, feed, stale, onOpen, onChanged }: {
+  onInstallations: ()=>void; linkedIssue?: string; token: string; section: 'attention' | 'activity' | 'settings' | 'log'; feed: AttentionFeed | undefined; stale: boolean;
   onOpen: (destination: AttentionDestination) => void; onChanged: () => Promise<void>;
 }) {
+  const [versionError,setVersionError] = useState(false);
   const [view, setView] = useState<BackgroundView | null>(null), [profileId, setProfileId] = useState('');
   const [preview, setPreview] = useState<BackgroundPreview | null>(null), [requestId, setRequestId] = useState('');
   const [confirmed, setConfirmed] = useState(false), [stopConfirm, setStopConfirm] = useState(false);
@@ -41,15 +42,16 @@ export function BackgroundAssistant({ token, section, feed, stale, onOpen, onCha
       if (['retry', 'resume', 'enable'].includes(body.action)) reportWorkStarted();
       await Promise.all([refresh(), onChanged()]); return true;
     }
-    catch (e) { setError(e instanceof Error ? e.message : 'Background operation failed.'); return false; }
+    catch (e) { setVersionError(e instanceof HttpError && e.code==='ADAPTER_VERSION'); setError(e instanceof Error ? e.message : 'Background operation failed.'); return false; }
     finally { setBusy(false); }
   }
   const instance = view?.settings.instance, settings = view?.settings;
   const control = (action: string, extra = {}) => act({ action, instanceId: instance?.id, ...extra });
   return <>
     {error && <p className="notice error" role="alert">{error}</p>}
+    {(versionError || settings?.startup?.code==='ADAPTER_VERSION') && <button type="button" onClick={onInstallations}>Qualify this release for Background in CLI installations</button>}
     {(section === 'log' || section === 'settings') && <BackgroundActions token={token} mode={section} />}
-    {section === 'attention' && <AttentionList token={token} feed={feed} stale={stale} onOpen={onOpen} onChanged={onChanged} attempts={current ? view?.explanations : []} />}
+    {section === 'attention' && <AttentionList linkedIssue={linkedIssue} token={token} feed={feed} stale={stale} onOpen={onOpen} onChanged={onChanged} attempts={current ? view?.explanations : []} />}
     {section === 'activity' && <section className="panel" aria-label="Background activity">
       <div className="section-heading"><h2>Activity</h2><span className="badge">{settings?.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
       <p>{settings?.message ?? 'Reading Background status…'}</p>
@@ -72,9 +74,9 @@ export function BackgroundAssistant({ token, section, feed, stale, onOpen, onCha
         <label>Background profile <select value={profileId} onChange={e => { setProfileId(e.target.value); setPreview(null); setConfirmed(false); }}>
           <option value="">Choose a profile</option>{view?.profiles.map(p => <option value={p.id} key={p.id}>{p.label}</option>)}</select></label>
         <CommandButton type="button" disabled={busy || !view?.available || !profileId || !current} onClick={() => {
-          setBusy(true); setError(''); setConfirmed(false);
+          setBusy(true); setError(''); setConfirmed(false); setVersionError(false);
           return api<BackgroundPreview>(token, 'background', { body: { action: 'preview', profileId } })
-            .then(p => { setPreview(p); setRequestId(crypto.randomUUID()); }).catch(e => setError(e.message)).finally(() => setBusy(false));
+            .then(p => { setPreview(p); setRequestId(crypto.randomUUID()); }).catch(e => {setVersionError(e instanceof HttpError && e.code==='ADAPTER_VERSION');setError(e.message);}).finally(() => setBusy(false));
         }}>Preview enablement</CommandButton>
         {!view?.profiles.length && <p>Create a named Background profile in Profiles first.</p>}
         {preview && <div className="notice">

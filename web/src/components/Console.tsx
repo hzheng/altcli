@@ -37,6 +37,7 @@ import { DEFAULT_PREFERENCES, RunSettingsEditor, RunSettingsRow, useRunSettings,
 import { runStatus } from '../core/run-status';
 import { MANUAL_ACKNOWLEDGEMENT, TakeControl } from './ControlAccess';
 import { controlItems, reviewOnNextAction } from '../core/control-items';
+import { PhoneNotices } from './PhoneNotices';
 import { worktreeHolds } from '../core/worktree-holds';
 const LAYOUT = 'altcli.paneLayout';
 const ACTIVITY_PLACEMENT = 'altcli.activityPlacement';
@@ -335,6 +336,22 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   // switching tabs and kinds.
   const [globalOpened, setGlobalOpened] = useState(false);
   useEffect(() => { if (tab === 'agents' && agentKind === 'helper' && helperSection !== 'guide') setGlobalOpened(true); }, [tab, agentKind, helperSection]);
+  const [linkedIssue,setLinkedIssue] = useState<string>();
+  useEffect(() => {
+    if (!state || !token) return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('attention')) return;
+    const id = url.searchParams.get('attention')!;
+    const valid = url.searchParams.getAll('attention').length === 1 && (!id || /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id));
+    url.searchParams.delete('attention');
+    window.history.replaceState(window.history.state,'',url);
+    if (valid) {
+      setLinkedIssue(id || undefined); setAgentKind('background'); setBackgroundSection('attention'); setTab('agents');
+    }
+  },[state,token]);
+  useEffect(() => {
+    if (tab && (tab !== 'agents' || agentKind !== 'background' || backgroundSection !== 'attention')) setLinkedIssue(undefined);
+  },[tab,agentKind,backgroundSection]);
   const [reveal, setReveal] = useState<ProjectReveal | null>(null);
   const [consoleTarget, setConsoleTarget] = useState<ManagedSession | null>(null);
   // Both sections stay mounted; each keeps its own page scroll across switches.
@@ -791,7 +808,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
   function lock() {
     void api(token, 'terminals/revoke', {body:{clientInstanceId}}).catch(() => {});
     try { localStorage.removeItem(SAVED_TOKEN); } catch { /* preference only */ }
-    generation.current++; readNumber.current++; discoveryRead.current++; setToken(''); setDraftToken(''); setState(null); setDiscovery(null); setTab(null); setGlobalOpened(false); setReveal(null); setReady(false);
+    generation.current++; readNumber.current++; discoveryRead.current++; setToken(''); setDraftToken(''); setState(null); setDiscovery(null); setTab(null); setGlobalOpened(false); setLinkedIssue(undefined); setReveal(null); setReady(false);
     installationRead.current++; setInstallations([]); setInstallationError('');
     setMessage(''); setError(''); setDiscoveryError(''); setRequestIssue(null); setResetFor(null); setConsent(''); setConfig(null); setConfigError(''); setSavingPreference(null); setPreferenceError('');
     setSavedPreferences(null); setPendingPreferences(null); preferenceChain.current = Promise.resolve(null);
@@ -966,6 +983,25 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
     {!!unseenAttention && <span aria-hidden="true">⚑ </span>}Attention · {unseenAttention}{!!unseenAttention && <span className="sr-only"> not seen</span>}</button>;
   /** Opens the existing surface an attention item names. View state only: it sends, approves, resumes and reconciles nothing. */
   const openDestination = (destination: AttentionDestination) => {
+    if (destination.surface === 'project-operation') {
+      const {projectId,operation,requestId,worktreeId} = destination;
+      const project = discovery?.projects?.find(p => p.id === projectId);
+      const records = project && (operation === 'finish' ? project.finishes : project[(operation+'s') as 'creations'|'integrations'|'updates'|'renames'|'removals'|'discards']);
+      const exact = records?.find(op => {
+        const input = 'preview' in op ? op.preview : op.input;
+        return input.projectId === projectId && input.requestId === requestId && ('worktreeId' in input ? input.worktreeId : null) === worktreeId &&
+          ['attention','uncertain','git_uncertain'].includes(op.status);
+      });
+      const hold = setupHolds.find(h => h.destination.projectId===projectId && h.destination.requestId===requestId);
+      if (!exact || !hold || workspaceError || stale) {
+        setMessage('The exact setup control is unavailable. Refresh Projects to check the recorded operation.');
+        setReveal(null);
+      } else {
+        setMessage('');
+        setReveal({...hold.destination, operation,nonce:Date.now()});
+      }
+      showTab('workspaces'); return;
+    }
     if (destination.surface === 'cli-installations') {openInstallations(destination.cli);return;}
     if (destination.surface === 'helper-session') { setAgentKind('helper'); setHelperSection('session'); showTab('agents'); return; }
     if (destination.surface === 'launch') { setReveal({ ...destination, nonce: Date.now() }); showTab('workspaces'); return; }
@@ -1554,7 +1590,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
       <section className="panel settings-panel" aria-label="Host configuration" hidden={settingsTab !== 'host'}>
         <h2>Host configuration</h2>
         {config && <>
-          <p className="muted">{config.inputEnabled ? 'Changes save immediately for everyone using this host.' : 'Host input is disabled. These preferences are read-only.'}</p>
+          <p className="muted">{config.inputEnabled ? 'Recovery and Stage relay changes save immediately for everyone using this host.' : 'Host input is disabled. These preferences are read-only.'}</p>
           <label className="readiness"><input type="checkbox" checked={savingPreference?.setting === 'autoRecovery' ? savingPreference.enabled : state?.autoRecovery ?? config.autoRecovery} disabled={!!savingPreference || !state || !config.inputEnabled}
             onChange={e => void commands.track('Saving host preference', saveHostPreference({ setting: 'autoRecovery', enabled: e.target.checked }))} />Automatic agent recovery</label>
           <p className="fine">Reopen missing AltCLI agents under their last tmux names using the last saved conversation. A switch just before shutdown may have gone unrecorded.</p>
@@ -1563,6 +1599,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
           <p className="fine">Allow new Stage relay runs on eligible branches. Active runs keep their original policy.</p>
           {savingPreference && <p role="status">Saving preference…</p>}
           {preferenceError && <p className="notice error" role="alert">{preferenceError}</p>}
+          {tab === 'settings' && settingsTab === 'host' && <PhoneNotices token={token} origins={config.allowedOrigins} enabled={!!state?.inputEnabled && !stale} />}
           <h3>Deployment settings</h3>
           <p className="muted">Edit the host environment or <span className="mono">web/.env.local</span> and restart the host to change these values.</p>
         </>}
@@ -1639,7 +1676,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <nav className="section-tabs settings-tabs" aria-label="Background assistant sections">
           {BACKGROUND_SECTIONS.map(([id, name]) => <button type="button" key={id} className={backgroundSection === id ? 'selected' : ''} aria-pressed={backgroundSection === id} onClick={() => setBackgroundSection(id)}>{name}</button>)}</nav>
         {tab === 'agents' && agentKind === 'background' && backgroundSection !== 'profiles'
-          && <BackgroundAssistant token={token} section={backgroundSection} feed={state.attention} stale={stale} onOpen={openDestination} onChanged={refresh} />}
+          && <BackgroundAssistant onInstallations={()=>openInstallations('claude')} linkedIssue={linkedIssue} token={token} section={backgroundSection} feed={state.attention} stale={stale} onOpen={openDestination} onChanged={refresh} />}
         {backgroundSection === 'profiles' && <GlobalAISettings installations={installations} onInstallations={openInstallations} purpose="background" token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
           onSaved={() => {}} />}
       </div>

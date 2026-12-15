@@ -119,7 +119,7 @@ records the broader proposed architecture from the next-step source. The Global 
 read increment is implemented; [GLOBAL-AI](docs/GLOBAL-AI.md) describes its current
 behavior and outstanding provider/device acceptance. Since October 2 (D56), deterministic
 attention, the Agents tab, role profiles and shared read contracts are also implemented
-([guide](docs/BACKGROUND-ASSISTANT.md)). Background jobs and current AI explanations are implemented locally. External notifications remain unimplemented; D57 adds confirmed/delegated Background effects and a database Log (schema 24). Source-attributed acceptance
+([guide](docs/BACKGROUND-ASSISTANT.md)). Background jobs and current AI explanations are implemented locally. Owner-configured phone notices and setup items share the Attention reconciliation transaction. Local Claude Code qualification is specific to Background. See the December 15 amendments to ADR-0021 through ADR-0023. D57 adds confirmed/delegated Background effects and a database Log (schema 24). Source-attributed acceptance
 is preserved in [provenance](docs/SOURCES.md#september-30-next-step-design-source);
 neither these records nor A1 grant delegated authority.
 

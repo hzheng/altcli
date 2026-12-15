@@ -475,6 +475,24 @@ Historical CI/provider results retain their original provenance. Exact counts
 are not copied here as current health. Future repairs must record the commands,
 environment and actual outcomes, rather than weakening checks to obtain a pass.
 
+## Phone notices, setup recovery and qualification
+
+Run `./scripts/check.sh` and `./scripts/check.sh --e2e` from the repository root.
+The workflow suite uses temporary SQLite stores and a local HTTPS receiver with ephemeral
+test trust. It covers claims, duplicate decisions, rate limits, delayed writer evidence and
+restarts. Projects and Finish exercise recovery transactions. The global AI suite invokes
+the fixed probes with disposable executables and a synthetic fixture action. The browser
+suite exercises Settings, links after sign-in, Projects focus and owner controls on desktop
+and emulated phone viewports.
+
+Record installed-provider runs separately. With owner authorization use an isolated data
+directory, one backend, a private destination and a disposable task. Keep Background off,
+close the browser, interrupt a setup step and follow the resulting notice on a physical phone.
+Verify its hold survives navigation and reboot without replay. For qualification, compare
+the preview hash to the selected binary, observe both probe results, revoke approval and
+confirm the next admission refuses. Record the release and model without credentials or
+provider transcripts. These checks do not establish restart readiness for quiet writers.
+
 ## Proposed app-wide assistance and completion checks
 
 **Planned requirements; no results are claimed by this catalog.** Global AI's A1

@@ -161,11 +161,46 @@ Migration records only what earlier records prove. Repositories await confirmati
 of their base checkout and integration branch. A task worktree whose identity
 has no supporting record stays pending. Git and tmux still supply the live inventory.
 
+## Phone notices
+
+Open **Settings → Host configuration → Phone notices**. Choose a private topic on an
+ntfy-compatible HTTPS server. Enter just its origin, select a Console origin your phone can
+reach and optionally replace the publishing token. Loopback on a phone points to the phone.
+The server receives the topic, decision title, link and any enabled project or branch name.
+Check who can subscribe before including details. Keep the publishing credential separate
+from the Console access token. Clear or replace it when changing servers.
+
+Save the settings, subscribe on your phone, then choose **Send test notice**. A test uses
+the saved destination even with automatic notices off. Saving alone sends nothing. Enable
+**Send phone notices** and save to receive new decisions with the browser closed.
+A sent receipt confirms acceptance by the server. Check the phone separately.
+After an uncertain result inspect the destination before choosing a new test. The host
+never automatically repeats an attempted send. The link opens Attention after sign-in.
+See [delivery and recovery](BACKGROUND-ASSISTANT.md#phone-delivery).
+
+Run one backend per store. Before changing binaries, settle deliveries and qualification
+attempts, including any interrupted groups. These tables are additive at schema 28.
+Older versions can ignore qualification holds and can select setup items for Background.
+Mixed-version scheduling is unsupported. Preserve unresolved ownership through upgrades.
+
 ## CLI installations
 
 Open **Agents → CLI installations** to edit the default launcher for Codex, Claude Code or Antigravity CLI. Each tool has its own tab. A dot on a tab marks a launcher problem, an upgrade in progress or one that needs inspection. Use an absolute path, preferably the stable launcher supplied by the installer. **Use PATH** restores lookup by tool name. The page shows the launcher and its current target. A missing default can be repaired here while the server is running.
 
 Workspace, Helper and Background profiles that name the tool inherit its default. Choose **Override path** in a profile to use a particular installation. **Launched with** shows the executable used to start a session. **Current profile uses** appears when that profile now resolves to a different path. Restarting AltCLI leaves the CLI in tmux on its original executable. Select a project heading to collapse or expand its sessions. Re-preview after editing a default. Antigravity has a manual workspace profile and no workflow adapter.
+
+For an unlisted release choose **Claude Code → Qualify this release for Background**.
+Choose the default launcher or an enabled Claude Background profile. Check the path, version
+and hash, review both probes and confirm within two minutes. The configured login pays for
+two synthetic jobs. One reads scoped evidence. The other tests exactly one approved temporary
+write and duplicate approval. The host checks the executable again before each step and before
+recording support. A changed path, version or hash requires fresh qualification.
+Use **Revoke for future jobs** to withdraw local approval. Enabling Background is separate.
+
+A running or interrupted check holds the installation against upgrades and further checks.
+Claude sessions and launches remain available. **Inspect probe processes** observes
+the wrapper and detached groups. After verified exit the attempt becomes failed. Missing
+process evidence retains the hold. Inspection never grants approval or starts another check.
 
 **Upgrade…** opens a confirmation dialog that previews one recognized Homebrew cask (Codex or Antigravity CLI) or native Claude installation. Review the exact command and affected sessions before confirming. Escape or **Cancel upgrade** closes it without running anything. Active or uncertain work can defer the upgrade. An installer can remove files needed by a running agent. Use **Recheck** after an external update or a manual installation change.
 

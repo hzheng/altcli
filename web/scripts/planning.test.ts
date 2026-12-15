@@ -1,3 +1,5 @@
+import { AttentionService } from '../src/server/attention/service.ts';
+import { NoticeService } from '../src/server/notices.ts';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -1176,6 +1178,15 @@ for (const change of ['new turn', 'new turn without hint', 'unfinished hook', 'n
 });
 test('a delayed startup from an unselected writer in a subdirectory cannot authorize synthesis after restart', async () => {
   const sub = join(root, 'sub'); mkdirSync(sub);
+  const messages:string[]=[];
+  const sender=()=>{
+    const attention=new AttentionService(store.db);
+    const service=new NoticeService(attention,config(),Date.now,async(_server,body)=>{
+      messages.push(JSON.parse(body).title);return {status:'sent',messageId:'fixture',code:'accepted'};
+    });
+    return {attention,service};
+  };
+  sender().service.save({expectedRevision:0,server:'https://notice.test',topic:'fixture',consoleOrigin:config().allowedOrigins[0],enabled:true,details:false,credential:'keep'});
   const inspect = adapter.inspect.bind(adapter), list = adapter.listPanes.bind(adapter);
   adapter.inspect = async id => ({ ...await inspect(id), cwd: id === '%3' ? sub : root });
   adapter.listPanes = async () => (await list()).filter(p => p.identity.paneId !== '%2');
@@ -1195,6 +1206,16 @@ test('a delayed startup from an unselected writer in a subdirectory cannot autho
   }
   await waitFor(() => run(id).recovery?.state === 'inspect');
   assert.match(run(id).recovery!.detail, /Side writer.*offline/);
+  const budget=run(id).automaticTurns;
+  for (let round=0;round<3;round++) {
+    if (round) await restarted('tmux');
+    const {attention,service}=sender();
+    attention.reconcile(true); await service.drain();
+    assert.deepEqual(messages,['Inspect the handoff']);
+    assert.equal(run(id).automaticTurns,budget);
+    assert.equal(plane.workflow.owner(run(id).lockKey),id);
+    assert.equal(sent.length,2);
+  }
   adapter.foregrounds.set(extra.id, '104');
   await assert.rejects(async () => plane.action({ action: 'inspect', runId: id, expectedCommandId: run(id).currentCommandId,
     expectedRevision: run(id).recovery!.revision, confirmReady: true }), /Side writer.*foreground process changed/);

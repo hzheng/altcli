@@ -285,9 +285,18 @@ not native process evidence or a fabricated human note. Unknown execution is ret
 Keep terminal/repository/image/tool content as untrusted data. Use minimal scoped
 context, explicit sharing and short retained decisions rather than incidental
 keylogging or full transcript collection. Workspace images and the user's Global
-AI conversation are not automatically background-job context. External notification
-destinations require explicit authorization and privacy choices; deleting AltCLI
-data cannot promise deletion from provider or CLI histories. No silent change of
+AI conversation are not automatically background-job context. Phone notices require an explicit HTTPS destination. The Console origin comes from the
+host allowlist. Subscribers can learn about issue type, timing, Console origin and any
+opted-in labels. Redirects are refused. The publishing token is write-only, bound to the
+destination ID and origin, and stored in a private file under the host data directory.
+Protect backups accordingly. Changing servers requires clearing or replacing the token.
+Deleting AltCLI data cannot erase messages already received by the server or subscribers.
+
+Local qualification runs a same-user executable with a filtered environment against
+synthetic loopback tools outside Git. Only the owner can confirm, inspect or revoke.
+Saved action permissions cannot use these app routes. Probes consume provider allowance.
+Approval applies to a canonical path, version and SHA-256 for Background. It says nothing
+about an existing agent’s readiness. Incomplete process evidence keeps the hold. No silent change of
 authentication or billing is permitted by this design.
 
 An app-tool allowlist, infrastructure role or separate tmux socket is not an OS sandbox. Background's native Claude tools, hooks and

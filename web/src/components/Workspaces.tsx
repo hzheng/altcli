@@ -18,7 +18,7 @@ import type { Override } from './Holds';
 export const nameOf = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 export const workspaceKey = (w: Workspace) => `${w.socketPath}\0${w.cwd}`;
 type WorktreeTab = 'agents' | 'branch';
-export type ProjectReveal = { nonce: number } & (
+export type ProjectReveal = { nonce: number; operation?: import('../contracts/attention').SetupOperation } & (
   { projectId: string; worktreeId: string; launchId: string } | { projectId: string; worktreeId: string; agentId: string } | WorktreeHold['destination']
 );
 export type ConsoleAgentLink = (tree: ProjectWorktree, target: ManagedSession | { launchId: string }) => ReactNode;
@@ -56,7 +56,9 @@ export function Workspaces(props: Props) {
     : { ...previous, [id]: { tab, revision: (previous[id]?.revision ?? 0) + 1 } });
   const tilde = useTildify();
   const revealed = props.reveal;
+  const [unavailable,setUnavailable] = useState(false);
   useEffect(() => {
+    setUnavailable(false);
     if (!revealed) return;
     setProjectId(revealed.projectId); setDirectoryRoot(null);
     const treeId = revealed.worktreeId;
@@ -64,12 +66,16 @@ export function Workspaces(props: Props) {
       setExpandedWorktrees(previous => ({ ...previous, [treeId]: true }));
       selectTab(treeId, 'requestId' in revealed ? 'branch' : 'agents');
     }
-    requestAnimationFrame(() => {
-      const entry = document.getElementById('requestId' in revealed ? `operation-${revealed.requestId}`
+    const frame = requestAnimationFrame(() => {
+      const entry = revealed.operation && 'requestId' in revealed
+        ? [...document.querySelectorAll<HTMLElement>('[data-operation]')].find(e=>e.dataset.operation===revealed.operation && e.id==='operation-'+revealed.requestId)
+        : document.getElementById('requestId' in revealed ? `operation-${revealed.requestId}`
         : 'agentId' in revealed ? `project-agent-${revealed.worktreeId}-${revealed.agentId}` : `launch-card-${revealed.launchId}`);
+      if (revealed.operation && !entry) { setUnavailable(true); return; }
       if (entry && !('launchId' in revealed)) entry.focus();
       (entry ?? document.getElementById(`worktree-${revealed.worktreeId}`))?.scrollIntoView({ block: 'nearest' });
     });
+    return () => cancelAnimationFrame(frame);
   // Each request is its nonce: rerenders of the same request never reveal again.
   }, [revealed?.nonce]);
   const workspaces = discovery?.workspaces ?? [];
@@ -89,6 +95,7 @@ export function Workspaces(props: Props) {
     viewEpoch={viewEpoch} onChanged={async notice => { setAdoptionRevision(r => r + 1); await props.onChanged(notice); }}/>;
   const otherDirectories = byWorktree.get(null);
   return <>
+    {unavailable && <p role="alert">The requested operation is unavailable.</p>}
     <section className="panel workspaces" aria-labelledby="workspaces-heading">
       <div className="section-heading"><div><p className="eyebrow">LOCAL REPOSITORIES</p><h2 id="workspaces-heading">Projects</h2></div>
         <div className="row-tools"><span className="muted">{discovery ? `Checked ${new Date(discovery.discoveredAt).toLocaleTimeString()}` : 'Checking…'}</span>

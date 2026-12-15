@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import type { GlobalAIInstance, GlobalAIView } from '../../contracts/global-ai.ts';
 import type { TerminalTarget } from '../../contracts/terminals.ts';
 import type { WorkflowState, WorkspaceDiscovery } from '../../contracts/workflow.ts';
+import { NoticeService } from '../notices.ts';
 import { AttentionService } from '../attention/service.ts';
 import { noteHelper, noting } from '../attention/sources.ts';
 import { ControlPlane } from '../control-plane.ts';
@@ -14,6 +15,7 @@ import { GlobalAIService, type InstanceRepository } from './service.ts';
 import { NativeGlobalHost } from './host.ts';
 import { KB } from './kb.generated.ts';
 import { BackgroundService } from '../background/service.ts';
+import { Qualifications } from '../background/qualifications.ts';
 import { NativeBackgroundHost } from '../background/host.ts';
 import { executeApp, executeCommand } from '../background/action-executor.ts';
 import { ObservedRead } from '../observation.ts';
@@ -22,7 +24,9 @@ import { ObservedRead } from '../observation.ts';
  * workspace dispatch. */
 export class GlobalControlPlane extends ControlPlane {
   readonly globalAI: GlobalAIService;
+  readonly notices: NoticeService;
   readonly attention: AttentionService;
+  readonly qualifications: Qualifications;
   readonly background: BackgroundService;
   private readonly helperObservation = new ObservedRead<GlobalAIView & { fallback: string; capturedAt: string }>(5000);
   constructor(transport: Controller) {
@@ -52,8 +56,11 @@ export class GlobalControlPlane extends ControlPlane {
       withCliAdmission: (profile,target,work) => this.cliInstallations.admit(profile.adapterHint,target,work),
     });
     this.attention = attention;
+    const backgroundHost = new NativeBackgroundHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot, this.launches.defaults);
+    this.qualifications = new Qualifications({ db:this.store.db, host:backgroundHost, installations:this.cliInstallations,
+      profiles:()=>this.launches.profiles(), scripts:join(repoRoot,'web/scripts'), launchGuard:work=>this.authority.automated(work) });
     this.background = new BackgroundService({ db: this.store.db, attention, reads,
-      host: new NativeBackgroundHost({ ...this.config, dataDir: realpathSync(this.config.dataDir) }, repoRoot, this.launches.defaults),
+      host: backgroundHost,
       directory: join(realpathSync(this.config.dataDir), 'background'), profiles: () => this.launches.profiles(),
       enabled: () => this.config.mode === 'tmux' && this.config.inputEnabled && this.config.terminalEnabled === true && this.config.launchEnabled === true,
       launchGuard: work => this.authority.automated(work),
@@ -63,9 +70,12 @@ export class GlobalControlPlane extends ControlPlane {
         ? executeApp(action, signal, admitted, grant, this.config.token, this.config.allowedOrigins)
         : this.authority.automated(() => executeCommand(action, signal, started, admitted, this.config.token)) } });
     const signal = () => attention.schedule();
+    this.store.attentionSignal = signal;
     this.cliInstallations.attentionSignal = signal;
     this.workflow.attentionSignal = signal; this.interactions.attentionSignal = signal; this.launches.attentionSignal = signal;
     // The first pass reconciles markers recovery wrote before anything listened; a sweep then repairs any missed path.
+    this.notices = new NoticeService(attention,{...this.config,dataDir:realpathSync(this.config.dataDir)});
+    this.notices.start();
     attention.start();
     this.background.start();
   }

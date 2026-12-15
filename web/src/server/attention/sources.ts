@@ -1,3 +1,5 @@
+import type { SetupOperation } from '../../contracts/attention.ts';
+import { setupAttention, setupKey, type SetupRecord } from './derive.ts';
 import type Database from 'better-sqlite3';
 import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
 import type { Checkpoint } from '../../contracts/interactions.ts';
@@ -13,7 +15,7 @@ const loadCheckpoint = (db: DB, runId: string): Checkpoint | undefined => parse(
 const exists = (db: DB, table: string): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
 /** Runs that still hold execution ownership; recent-history limits never hide one. Each is read separately, so one unreadable
  * record cannot stop the others from being reconciled. */
-export const ownedRunIds = (db: DB): string[] => (db.prepare('SELECT run_id FROM workflow_owners').all() as { run_id: string }[]).map((row) => row.run_id);
+export const ownedRunIds = (db: DB): string[] => !exists(db,'workflow_owners') ? [] : (db.prepare('SELECT run_id FROM workflow_owners').all() as { run_id: string }[]).map((row) => row.run_id);
 /** Unreadable rows are skipped: their items stay open and are labelled stale rather than blocking reconciliation. */
 function readable<T>(rows: { value: string }[]): T[] {
   return rows.flatMap((row) => { try { return [JSON.parse(row.value) as T]; } catch { return []; } });
@@ -57,4 +59,26 @@ export function noting(work: () => boolean, signal: (() => void) | null): void {
   let changed = false;
   try { changed = work(); } catch { /* repaired by the safety sweep */ }
   if (changed) signal?.();
+}
+
+const tables: Record<SetupOperation,string> = { creation:'worktree_creations', integration:'worktree_integrations',
+  removal:'worktree_removals', discard:'worktree_discards', update:'worktree_updates', rename:'worktree_renames', finish:'task_finishes' };
+export function setupSource(db: DB, key: string) {
+  const [,kind,id,...extra] = key.split(':'), operation = kind as SetupOperation;
+  if (!id || extra.length || !Object.hasOwn(tables,operation)) return;
+  const op = parse<SetupRecord>(db.prepare(`SELECT value FROM ${tables[operation]} WHERE id=?`).get(id));
+  if (op) return setupAttention(operation,id,op);
+}
+export function setupKeys(db: DB) {
+  const keys: string[] = [];
+  for (const operation of Object.keys(tables) as SetupOperation[]) {
+    const rows = db.prepare(`SELECT id FROM ${tables[operation]} WHERE CASE WHEN json_valid(value)
+      THEN json_extract(value,'$.status') IN ('uncertain','attention','git_uncertain') ELSE 0 END`).all() as {id:string}[];
+    for (const {id} of rows) keys.push(setupKey(operation,id));
+  }
+  return keys;
+}
+export function noteSetup(db: DB, operation: SetupOperation, record: SetupRecord) {
+  const id = 'preview' in record ? record.requestId : record.input.requestId;
+  return markSource(db,setupKey(operation,id),setupAttention(operation,id,record).derived?.fingerprint ?? '');
 }

@@ -211,7 +211,9 @@ unavailable evidence remains visible instead of being interpreted as approval.
 
 No mutation tools, arbitrary shell tool, terminal-transcript tool, image attachment
 scope, background queue or approval policy is added in A1. Attention items are
-deterministic host records that Helper can read, not a model notification service.
+deterministic host records. Helper can list and read setup and upgrade items, including
+their typed recovery destinations. Only the owner configures phone delivery, sends tests
+or manages local Claude qualifications. These controls are outside the Helper tool set.
 The owner can still operate the CLI natively under its normal permissions. A tool
 allowlist does not prevent a same-user process from accessing files outside it.
 

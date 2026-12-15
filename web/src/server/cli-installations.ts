@@ -116,12 +116,26 @@ export class CliInstallations {
     const marker = '/Caskroom/'+cask+'/', index = preview.target.indexOf(marker);
     return index >= 0 && executable.startsWith(preview.target.slice(0,index+marker.length));
   }
+  private qualifying(tool: string, executable: string, upgrade?: Pick<UpgradePreview,'cli'|'target'|'layout'>) {
+    const file = this.defaults.db.prepare(`SELECT json_extract(value,'$.preview.realpath') FROM background_qualifications
+      WHERE status IN ('running','interrupted')`).pluck().get() as string | undefined;
+    if (!file) return false;
+    if (upgrade) return this.affects(upgrade,'claude',file);
+    return executable ? file === executable : tool === 'claude';
+  }
+  assertQualificationAvailable(target: string) {
+    if (this.qualifying('claude','')) throw new AppError('QUALIFICATION_ACTIVE','Settle the Claude qualification first.',409);
+    this.assertAvailable('claude',target);
+    if (this.held() || [...this.admitting,...this.uses()].some(u=>u.busy && u.recorded===target))
+      throw new AppError('CLI_BUSY','Settle active work and upgrades before qualification.',409);
+  }
+  /** Upgrades alone gate agent input and launches. A qualification holds upgrades, never use of the installation. */
   assertAvailable(tool: string, executable = '') {
     const held = this.held();
     if (held && this.affects(held.preview,tool,executable))
       throw new AppError('CLI_UPGRADE_ACTIVE', `The ${held.preview.cli} installation has an unresolved upgrade.`, 409);
   }
-  busy(tool: string, executable='') { const held=this.held(); return !!held && this.affects(held.preview,tool,executable); }
+  busy(tool: string, executable='') { const held=this.held(); return this.qualifying(tool,executable) || (!!held && this.affects(held.preview,tool,executable)); }
   async admit<T>(tool: string, target: string, work: () => Promise<T>): Promise<T> {
     this.assertAvailable(tool, target);
     const claim = {id: randomUUID(), tool, recorded: target, next: target, name: 'Agent startup', busy: true};
@@ -165,6 +179,7 @@ export class CliInstallations {
     const sessions = [...this.sessions(missing), ...this.admitting].filter(u => this.affects({cli,target,layout:layout.layout},u.tool,u.recorded))
       .sort((a,b) => a.id.localeCompare(b.id)).map(({tool: _, ...use}) => use);
     const blockers = sessions.filter(s => s.busy).map(s => s.name + ' has active or unresolved work.');
+    if (this.qualifying(cli,target,{cli,target,layout:layout.layout})) blockers.push('A Claude qualification is running or needs inspection.');
     if (this.held()) blockers.push('Another upgrade is active or needs inspection.');
     const preview = {requestId: id, cli, launcher, target, version: layout.version, layout: layout.layout, argv: layout.argv, sessions, blockers, expiresAt};
     return {...preview, digest: hash([preview, source, layout.identity])};

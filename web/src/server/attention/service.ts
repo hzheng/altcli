@@ -7,7 +7,9 @@ import type { RelayRun } from '../../contracts/workflow.ts';
 import { AppError } from '../../core/errors.ts';
 import { hash } from '../global-ai/reads.ts';
 import { helperAttention, helperKey, helperResolution, launchKey, launchResolution, runKey, runResolution, type Derived } from './derive.ts';
-import { deriveLaunch, deriveRun, helperInstances, launchItems, loadRun, markSource, ownedRunIds } from './sources.ts';
+import { setupKeys, setupSource, deriveLaunch, deriveRun, helperInstances, launchItems, loadRun, markSource, ownedRunIds } from './sources.ts';
+
+import { observeNotice } from './notices.ts';
 
 const SWEEP_MS = 15_000;
 const FEED_ITEMS = 20, RECENT_ITEMS = 10, PAGE_ITEMS = 50, KEEP_RESOLVED = 200, KEEP_MS = 7 * 24 * 3600_000;
@@ -22,6 +24,7 @@ const itemOf = (row: { value: string }): AttentionItem => JSON.parse(row.value) 
 export class AttentionService {
   readonly db: Database.Database;
   private readonly now: () => Date;
+  afterReconcile?: () => void;
   private scheduled = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   /** The last failed reconciliation, kept for diagnostics; items keep their last known state meanwhile. */
@@ -45,6 +48,7 @@ export class AttentionService {
   /** `full` also scans every owned run and uncertain launch, repairing any marker a missed path did not write. */
   reconcile(full = false): void {
     this.db.transaction(() => this.reconcileNow(full)).immediate();
+    if (!this.db.inTransaction) this.afterReconcile?.();
   }
   private reconcileIfPending(): void {
     if (this.db.prepare('SELECT 1 FROM attention_sources WHERE pending=1 LIMIT 1').get()) this.reconcile(false);
@@ -56,6 +60,7 @@ export class AttentionService {
     let launches: Map<string, LaunchInstance> | null = null, helpers: GlobalAIInstance[] | null = null;
     const launchesNow = () => launches ??= launchItems(this.db), helpersNow = () => helpers ??= helperInstances(this.db);
     if (full) {
+      for (const key of setupKeys(this.db)) keys.add(key);
       for (const id of ownedRunIds(this.db)) keys.add(runKey(id));
       for (const item of launchesNow().values()) if (deriveLaunch(this.db,item)) keys.add(launchKey(item.id));
       for (const row of this.db.prepare("SELECT id FROM cli_upgrades WHERE status='uncertain'").all() as {id:string}[]) keys.add('upgrade:'+row.id);
@@ -65,6 +70,7 @@ export class AttentionService {
       const record = this.record(key, launchesNow, helpersNow), row = open.get(key);
       if (!record.found) {
         // An unreadable or missing source is unknown: keep the item, labelled stale, until a record proves its disposition.
+        if (row) observeNotice(this.db,row.id,itemOf(row).revision,null,Date.parse(at));
         if (row && !itemOf(row).stale) this.write(row, { ...itemOf(row), stale: true }, row.fingerprint);
         continue;
       }
@@ -76,21 +82,31 @@ export class AttentionService {
           detail: derived.detail, destination: derived.destination, revision: 1, sourceVersion: version, status: 'open', openedAt: at, updatedAt: at,
           resolvedAt: null, resolution: null, seenRevision: null, stale: false };
         this.db.prepare('INSERT INTO attention_items(id,key,status,fingerprint,updated_at,value) VALUES (?,?,?,?,?,?)').run(item.id, key, 'open', derived.fingerprint, at, JSON.stringify(item));
+        observeNotice(this.db,item.id,item.revision,derived,Date.parse(at));
       } else if (derived && row) {
         const item = itemOf(row), changed = row.fingerprint !== derived.fingerprint;
+        observeNotice(this.db,row.id,item.revision + (changed ? 1 : 0),derived,Date.parse(at));
         if (changed || item.sourceVersion !== version || item.stale) this.write(row, { ...item, kind: derived.kind, facets: derived.facets, subject: derived.subject,
           title: derived.title, detail: derived.detail, destination: derived.destination, revision: item.revision + (changed ? 1 : 0), sourceVersion: version,
           stale: false, updatedAt: changed ? at : item.updatedAt }, derived.fingerprint);
       } else if (row) {
         this.write(row, { ...itemOf(row), status: 'resolved', resolvedAt: at, resolution: record.resolution, sourceVersion: version, stale: false, updatedAt: at }, row.fingerprint, 'resolved');
       }
-      this.db.prepare('UPDATE attention_sources SET pending=0 WHERE source=? AND version=?').run(key, version);
+      this.db.prepare('UPDATE attention_sources SET pending=0 WHERE pending=1 AND source=? AND version=?').run(key, version);
     }
+    this.db.prepare("DELETE FROM notice_item_state WHERE id NOT IN (SELECT id FROM attention_items WHERE status='open')").run();
     this.prune(at);
   }
   private record(key: string, launches: () => Map<string, LaunchInstance>, helpers: () => GlobalAIInstance[]): SourceRecord {
     const [type, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
     try {
+      if (type === 'setup') {
+        const result = setupSource(this.db,key);
+        if (!result) return {found:false};
+        const current = this.db.prepare("SELECT value FROM attention_items WHERE key=? AND status='open'").get(key) as {value:string}|undefined;
+        if (current && hash(itemOf(current).subject) !== hash(result.subject)) return {found:false};
+        return {found:true,...result};
+      }
       if (type === 'run') {
         const run: RelayRun | undefined = loadRun(this.db, id);
         return run ? { found: true, derived: deriveRun(this.db, run), resolution: runResolution(run) } : { found: false };

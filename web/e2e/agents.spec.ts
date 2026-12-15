@@ -16,7 +16,7 @@ async function post(request: APIRequestContext, path: string, data: object) {
 }
 async function unlock(page: Page, path = '/') {
   await page.goto(path); await page.getByLabel('Host access token').fill(TOKEN); await page.getByRole('button', { name: 'Open console' }).click();
-  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { pressed: true })).toHaveCount(1);
+  await expect(page.getByRole('navigation', { name: 'Sections', exact:true }).getByRole('button', { pressed: true })).toHaveCount(1);
 }
 /** Every request the page sends except reads and the one acknowledgement under test. Navigation must add none. */
 function effects(page: Page) {
@@ -686,4 +686,91 @@ test('Background Log distinguishes accepted requests, known refusals and uncerta
   await expect(log.getByRole('button', { name: 'Approve and run' })).toHaveCount(0);
   await openAgents(page, 'Background assistant', 'Activity'); await openAgents(page, 'Background assistant', 'Log');
   await expect(log).toContainText('Task completion is unverified'); expect(posts).toEqual([]);
+});
+
+for (const state of ['open','resolved','pruned'] as const) test('a locked notice link opens the exact '+state+' issue outside the feed without writes',async({page})=>{
+  const item=fixtureItem({title:'Linked issue',...(state==='resolved'?{status:'resolved',resolution:'Inspection finished.'}:{})});
+  const writes:string[]=[];
+  page.on('request',r=>{if (r.method()!=='GET' && r.url().includes('/attention')) writes.push(r.method());});
+  await page.route('**/api/v1/attention?id='+item.id,r=>r.fulfill(state==='pruned'
+    ? {status:404,json:{error:{code:'ATTENTION_UNKNOWN',message:'Pruned'}}} : {json:item}));
+  await unlock(page,'/?attention='+item.id);
+  const list=page.getByRole('region',{name:'Attention',exact:true});
+  if(state==='pruned') await expect(list).toContainText('linked attention item is unavailable');
+  else {
+    await expect(page.locator('#attention-item-'+item.id)).toBeFocused();
+    await expect(list).toContainText(state==='resolved'?'Inspection finished.':'Linked issue');
+  }
+  expect(new URL(page.url()).searchParams.has('attention')).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+test('phone settings explicitly save before a single test send and clear the write-only input',async({page,baseURL})=>{
+  const settings={revision:0,server:'',topic:'',consoleOrigin:baseURL,hasToken:false,details:false,enabled:false,used:0,limit:20,recent:[]};
+  const writes:string[]=[];
+  await page.route('**/api/v1/notices',async route=>{
+    if(route.request().method()==='PATCH') {
+      const input=route.request().postDataJSON();
+      expect(input).toMatchObject({expectedRevision:0,credential:'replace',details:false,server:'https://notice.test'});
+      Object.assign(settings,{server:input.server,topic:input.topic,hasToken:true,revision:1});
+      writes.push('save');
+    }
+    await route.fulfill({json:settings});
+  });
+  await page.route('**/api/v1/notices/test',async route=>{
+    expect(route.request().postDataJSON().expectedRevision).toBe(1);writes.push('test');
+    await route.fulfill({json:{status:'uncertain',code:'receipt'}});
+  });
+  await unlock(page);
+  await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Settings'}).click();
+  await page.getByRole('button',{name:'Host configuration'}).click();
+  const card=page.getByRole('region',{name:'Phone notices'});
+  await card.getByLabel('HTTPS server').fill('https://notice.test');
+  await card.getByLabel('Topic').fill('fixture');
+  await card.getByRole('combobox',{name:/Publishing token/}).selectOption('replace');
+  const secret=crypto.randomUUID();
+  await card.getByLabel('New publishing token').fill(secret);
+  await card.getByRole('button',{name:'Save phone notices'}).click();
+  await expect(card.getByLabel('New publishing token')).toHaveCount(0);
+  expect(writes).toEqual(['save']);
+  await card.getByRole('button',{name:'Send test notice'}).click();
+  await expect(card).toContainText('Test notice uncertain');
+  expect(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]))).not.toContain(secret);
+  expect(writes).toEqual(['save','test']);
+});
+
+test('qualification requires consent and records progress, inspection and explicit revocation',async({page})=>{
+  const requestId=crypto.randomUUID();
+  const preview={requestId,digest:'fixture',launcher:'/fixture/claude',realpath:'/fixture/claude',version:'9.8.7',sha256:'0'.repeat(64),disclosure:'Use fixture allowance.'};
+  let status='',reads=0;
+  const record=()=>({preview,status,message:'Recorded '+status,steps:[{kind:'native',status:'passed'}]});
+  const approved={...record(),preview:{...preview,requestId:crypto.randomUUID()},status:'qualified'};
+  let revoked=false;
+  const calls:string[]=[];
+  await page.route('**/api/v1/cli-installations/claude/qualifications**',async route=>{
+    const request=route.request();
+    if(request.method()==='GET') {
+      if (status==='running' && reads++>0) status='interrupted';
+      return route.fulfill({json:{latest:status?record():null,profiles:[],approvals:revoked?[]:[approved]}});
+    }
+    if(request.url().endsWith('/preview')) { calls.push('preview');return route.fulfill({json:preview}); }
+    const body=request.postDataJSON();
+    calls.push(body.action ?? 'confirm');
+    if(body.action==='inspect') status='failed';
+    else if(body.action==='revoke') revoked=true;
+    else { expect(body).toEqual({requestId,digest:'fixture',confirm:true});status='running'; }
+    return route.fulfill({json:record()});
+  });
+  await unlock(page); await openAgents(page,'CLI installations');
+  await page.getByRole('tab',{name:/Claude Code/}).click();
+  const panel=page.getByRole('region',{name:'Local Background support'});
+  await panel.getByRole('button',{name:'Qualify this release for Background'}).click();
+  await expect(panel.getByRole('button',{name:'Run both checks'})).toBeDisabled();
+  await panel.getByRole('checkbox').check(); await panel.getByRole('button',{name:'Run both checks'}).click();
+  await expect(panel).toContainText('Recorded running');
+  await panel.getByRole('button',{name:'Inspect probe processes'}).click();
+  await expect(panel).toContainText('Recorded failed');
+  await panel.getByRole('button',{name:'Revoke for future jobs'}).click();
+  await expect(panel.getByText('Revoke for future jobs')).toHaveCount(0);
+  expect(calls).toEqual(['preview','confirm','inspect','revoke']);
 });

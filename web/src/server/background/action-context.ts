@@ -1,3 +1,4 @@
+import { AppError } from '../../core/errors.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BackgroundAuthorization } from '../../contracts/background-actions.ts';
 
@@ -17,3 +18,8 @@ export function withBackgroundAuthorization<T>(value: BackgroundAuthorization, w
   });
 }
 export const decisionActor = () => backgroundAuthorization()?.decision === 'policy' ? 'Background under the owner’s saved permission' : 'Human';
+
+export function requireOwner(inputEnabled = true): void {
+  if (backgroundAuthorization()) throw new AppError('OWNER_REQUIRED', 'Only the owner can perform this operation.', 403);
+  if (!inputEnabled) throw new AppError('INPUT_DISABLED', 'Host input is disabled.', 403);
+}

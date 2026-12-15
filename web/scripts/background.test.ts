@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/server/store.ts';
@@ -356,4 +356,37 @@ test('an issue resolved during provider validation cannot claim work', async () 
   const version = f.host.version;
   f.host.version = async e => { f.item.status = 'resolved'; f.write(); return version(e); };
   assert.equal(await f.claim(), null); assert.equal(f.service.view().attempts.length, 1);
+});
+
+test('only supported Attention subjects reach the scheduler, including Helper starts',async()=>{
+  const f=fixture(), original={...f.item};
+  await f.enable();
+  for (const kind of ['setup','upgrade','future','launch']) {
+    Object.assign(f.item,{kind}); f.write(); await f.advance();
+    assert.equal(f.service.view().pending,0); assert.equal(f.service.activity().diagnosis,null);
+    assert.equal(f.launches(),0);
+  }
+  Object.assign(f.item,{kind:'launch',subject:{type:'helper',instanceId:'h'}}); f.write();
+  assert.equal(f.service.view().pending,1);
+  Object.assign(f.item,original); f.write(); await f.service.tick(); await f.advance();
+  assert.ok(await f.claim());
+});
+test('revoking a local release while preparing the descriptor defeats the durable claim',async()=>{
+  const f=fixture(), version='9.8.7 (Claude Code)';
+  const file=join(f.services.directory,'..','fixture-claude');
+  writeFileSync(file,'fixture',{mode:0o700});
+  const {fingerprint}=await import('../src/server/background/qualification-identity.ts');
+  f.host.executable=async()=>file; f.host.version=async()=>version;
+  await assert.rejects(f.enable(),{code:'ADAPTER_VERSION'});
+  const preview={...await fingerprint(file),version};
+  f.store.db.prepare("INSERT INTO background_qualifications VALUES('test','qualified',?)").run(JSON.stringify({preview}));
+  await f.enable(); await f.service.tick(); await f.advance();
+  const make=f.host.jobDescriptor;
+  f.host.jobDescriptor=async(...args)=>{
+    const path=await make(...args);
+    f.store.db.exec("UPDATE background_qualifications SET status='revoked'");
+    return path;
+  };
+  await assert.rejects(f.claim(),{code:'ADAPTER_VERSION'});
+  assert.equal(f.service.view().attempts.length,0);
 });

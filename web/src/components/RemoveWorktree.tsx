@@ -462,7 +462,7 @@ export function LifecycleResults({ project, tree, token, onChanged, viewEpoch }:
   }
   const pending = <T extends { status: string }>(ops: T[] | undefined) => (ops ?? []).filter((op) => ['applying', 'uncertain'].includes(op.status));
   const squashes = pending(project.integrations).filter((op) => tree ? op.input.worktree.root === tree.path : !project.worktrees.some((t) => t.path === op.input.worktree.root))
-    .map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
+    .map((op) => <div className="notice" data-operation="integration" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Squash integration {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {tilde(op.input.target.root)}</p>
       <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/integration/reconcile', { requestId: op.input.requestId })}>Inspect squash result</CommandButton>
       {op.status === 'uncertain' && clearing !== op.input.requestId && <button type="button" className="quiet" disabled={busy} onClick={() => setClearing(op.input.requestId)}>Clear hold…</button>}
@@ -479,20 +479,20 @@ export function LifecycleResults({ project, tree, token, onChanged, viewEpoch }:
       <FinishBranch key={op.requestId} project={project} token={token} disabled onChanged={onChanged}
         tree={{ id: op.preview.worktreeId, path: op.preview.worktree.root, identity: op.preview.worktree, branch: op.preview.branch,
           head: op.preview.git.head, main: false, error: null }} />)}
-    {pending(project.removals).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
+    {pending(project.removals).map((op) => <div className="notice" data-operation="removal" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree removal {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.worktree.root)}</p>
       <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/removal/reconcile', { requestId: op.input.requestId })}>Inspect removal result</CommandButton>
     </div>)}
     {squashes}
-    {pending(project.updates).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
+    {pending(project.updates).map((op) => <div className="notice" data-operation="update" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree {op.input.mode ?? 'update'} {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {refName(op.input.targetRef)} in {tilde(op.input.worktree.root)}</p>
       <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/update/reconcile', { requestId: op.input.requestId })}>Inspect {op.input.mode ?? 'update'} result</CommandButton>
     </div>)}
-    {pending(project.renames).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
+    {pending(project.renames).map((op) => <div className="notice" data-operation="rename" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Branch rename {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{op.input.branch} → {op.input.newBranch} in {tilde(op.input.worktree.root)}</p>
       <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/rename/reconcile', { requestId: op.input.requestId })}>Inspect rename result</CommandButton>
     </div>)}
-    {pending(project.discards).map((op) => <div className="notice" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
+    {pending(project.discards).map((op) => <div className="notice" data-operation="discard" id={`operation-${op.input.requestId}`} tabIndex={-1} key={op.input.requestId}>
       <strong>Worktree discard {op.status}</strong><p>{tilde(op.message)}</p><p className="mono">{tilde(op.input.worktree.root)}</p>
       <CommandButton type="button" disabled={busy || op.status === 'applying'} onClick={() => send('projects/worktrees/discard/reconcile', { requestId: op.input.requestId })}>Inspect discard result</CommandButton>
       {op.status === 'uncertain' && op.branchRemains && <CommandButton type="button" className="danger" disabled={busy} onClick={() => send('projects/worktrees/discard/finish', { requestId: op.input.requestId, confirm: true })}>Delete branch {op.input.branch} and finish discard</CommandButton>}

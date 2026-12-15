@@ -9,7 +9,7 @@ import { NativeGlobalHost, privateDirectory, privateFile, type NativeAppInstance
 import { GlobalAIError } from '../global-ai/reads.ts';
 import { backgroundProfileArgs } from '../global-ai/service.ts';
 import { resolveWorktree } from '../worktree.ts';
-import { VERIFIED_CLAUDE_VERSIONS } from '../../../scripts/background-native.mjs';
+import { jobEnvironment } from '../../../scripts/background-native.mjs';
 
 export class NativeBackgroundHost extends NativeGlobalHost {
   protected override readonly marker = '@altcli_background';
@@ -18,13 +18,17 @@ export class NativeBackgroundHost extends NativeGlobalHost {
   constructor(config: Config, repoRoot: string, defaults?: import('../cli-defaults.ts').CliDefaults) { super(config, repoRoot, defaults); this.script = join(repoRoot, 'web/scripts/background-runner.mjs'); }
   override args(profile: LaunchProfile): string[] { return backgroundProfileArgs(profile); }
   protected override command(instance: NativeAppInstance): string[] { return [process.execPath, this.script, join(instance.directory, 'connection.json')]; }
+  selectedPath(profile: LaunchProfile) { return this.defaults?.resolve(profile.executable,this.environment()).realpath; }
+  selection(name: string) {
+    if (!this.defaults) throw new GlobalAIError('CLI_MISSING','No host installation resolver.');
+    return this.defaults.resolve(name,this.environment());
+  }
   async version(executable: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      execFile(executable, ['--version'], { env: this.environment() as NodeJS.ProcessEnv, timeout: 5000, maxBuffer: 4096 }, (error, stdout) => {
-        // Each accepted CLI release needs a native probe; an upgrade alone does not establish flag compatibility.
+      execFile(executable, ['--version'], { env: jobEnvironment(this.environment()) as NodeJS.ProcessEnv, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4096, cwd:this.defaults ? this.config.dataDir : undefined }, (error, stdout) => {
         const version = stdout.trim();
-        const observed = !error && /^\d+\.\d+\.\d+ \(Claude Code\)$/.test(version) ? `Detected ${version}.` : 'Could not verify the Claude Code version.';
-        if (error || !VERIFIED_CLAUDE_VERSIONS.includes(version)) reject(new GlobalAIError('ADAPTER_VERSION', `${observed} Background supports ${VERIFIED_CLAUDE_VERSIONS.join(' or ')}. Other versions need a native capability probe.`));
+        if (error || !/^\d{1,8}\.\d{1,8}\.\d{1,8} \(Claude Code\)$/.test(version))
+          reject(new GlobalAIError('ADAPTER_VERSION','Could not verify the Claude Code version.'));
         else resolve(version);
       });
     });

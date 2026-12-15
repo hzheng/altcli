@@ -11,17 +11,22 @@ import type { AttentionService } from '../attention/service.ts';
 import { AppReads, fields, GlobalAIError, hash, text, toolsFor, type ReadPrincipal } from '../global-ai/reads.ts';
 import { toolEndpoint, uuid } from '../global-ai/service.ts';
 import type { NativeBackgroundHost } from './host.ts';
+import { builtin, changed, fingerprint, localApproval, unsupported, verifyFile } from './qualification-identity.ts';
+import { executableFile } from '../cli-defaults.ts';
 import { claudeJobArgs } from '../../../scripts/background-native.mjs';
 import { ACTION_TOOLS, BackgroundActions, type ActionServices } from './actions.ts';
 
+const eligible = (item: AttentionItem) => (item.kind === 'run' || item.kind === 'plan') ? item.subject.type === 'run' :
+  item.kind === 'launch' && (item.subject.type === 'launch' || item.subject.type === 'helper');
 const pendingIssues = `FROM attention_items a LEFT JOIN background_versions v ON v.item_id=a.id
-  WHERE a.status='open' AND json_extract(a.value,'$.kind') <> 'upgrade' AND json_extract(a.value,'$.stale')=0 AND (v.version IS NULL OR v.version<>json_extract(a.value,'$.sourceVersion'))`;
+  WHERE a.status='open' AND ((json_extract(a.value,'$.kind') IN ('run','plan') AND json_extract(a.value,'$.subject.type')='run')
+    OR (json_extract(a.value,'$.kind')='launch' AND json_extract(a.value,'$.subject.type') IN ('launch','helper'))) AND json_extract(a.value,'$.stale')=0 AND (v.version IS NULL OR v.version<>json_extract(a.value,'$.sourceVersion'))`;
 const HOLDING = ['claimed', 'running', 'uncertain'];
 const secret = () => randomBytes(32).toString('hex');
 const matches = (a: string, b: string) => /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export interface BackgroundServices {
   db: Database.Database; attention: AttentionService; reads: AppReads;
-  host: {source?: import('../global-ai/service.ts').GlobalHost['source']} & Pick<NativeBackgroundHost, 'executable' | 'version' | 'environmentHash' | 'args' | 'prepare' | 'launch' | 'inspect' | 'stop' | 'descriptor' | 'jobDescriptor' | 'receipt' | 'bridge'>;
+  host: {selectedPath?: NativeBackgroundHost['selectedPath']; source?: import('../global-ai/service.ts').GlobalHost['source']} & Pick<NativeBackgroundHost, 'executable' | 'version' | 'environmentHash' | 'args' | 'prepare' | 'launch' | 'inspect' | 'stop' | 'descriptor' | 'jobDescriptor' | 'receipt' | 'bridge'>;
   directory: string; profiles(): LaunchProfile[]; enabled(): boolean; launchGuard<T>(work: () => Promise<T>): Promise<T>;
   installationBusy?(target?: string): boolean;
   withCliAdmission?: import('../global-ai/service.ts').GlobalServices['withCliAdmission'];
@@ -80,7 +85,7 @@ export class BackgroundService {
   private current(attempt: BackgroundAttempt): boolean {
     const settings = this.settings(), item = this.services.attention.item(attempt.itemId);
     return settings.enabled && settings.revision === attempt.enablement && settings.instance?.id === attempt.instanceId && !!item
-      && item.status === 'open' && !item.stale && item.revision === attempt.itemRevision && item.sourceVersion === attempt.sourceVersion;
+      && eligible(item) && item.status === 'open' && !item.stale && item.revision === attempt.itemRevision && item.sourceVersion === attempt.sourceVersion;
   }
   private candidates() {
     this.services.attention.feed(); // Reconcile committed source markers before choosing or validating any version.
@@ -127,7 +132,10 @@ export class BackgroundService {
     if (!profile) throw new GlobalAIError('PROFILE_UNKNOWN', 'Choose an enabled Background profile.');
     const executable = await this.services.host.executable(profile), executableSource = this.services.host.source?.(profile);
     if (this.services.installationBusy?.(executable)) throw new GlobalAIError('CLI_UPGRADE_ACTIVE','Claude has an unresolved upgrade.');
-    const providerVersion = await this.services.host.version(executable);
+    const {version:providerVersion,check} = await this.release(profile,executable);
+    check();
+    this.checkEnabled();
+    this.checkProfile(profile,this.services.host.environmentHash(),executableSource);
     const id = randomUUID(), environment = this.services.host.environmentHash();
     const core = { id, profile: structuredClone(profile), executable, ...(executableSource ? {executableSource} : {}), args: this.services.host.args(profile), providerVersion,
       directory: join(this.services.directory, id), sessionName: `altcli-background-${id}`, expiresAt: new Date(this.now() + 120000).toISOString(), limits: LIMIT,
@@ -149,7 +157,9 @@ export class BackgroundService {
       if (settings.instance && settings.instance.status !== 'retired' || this.active()) throw new GlobalAIError('BACKGROUND_EXISTS', 'Inspect, Resume or stop the recorded Background instance first.');
       const held = this.previews.get(id);
       if (!held || held.preview.digest !== digest || Date.parse(held.preview.expiresAt) < this.now()) throw new GlobalAIError('PREVIEW_CHANGED', 'Preview again.');
-      const p = held.preview; await this.validateProfile(p.profile, p.executable, held.environment, p.providerVersion,p.executableSource);
+      const p = held.preview;
+      const release = await this.validateProfile(p.profile, p.executable, held.environment, p.providerVersion,p.executableSource);
+      release.check();
       if (this.services.installationBusy?.(p.executable)) throw new GlobalAIError('CLI_UPGRADE_ACTIVE','Claude has an unresolved upgrade.');
       const at = new Date(this.now()).toISOString();
       const instance: BackgroundInstance = { schema: 1, id, requestId, requestDigest: digest, role: 'background', profile: p.profile,
@@ -167,12 +177,39 @@ export class BackgroundService {
     if (hash(this.services.profiles().find(p => p.id === profile.id)) !== hash(profile) || this.services.host.environmentHash() !== environment)
       throw new GlobalAIError('PROFILE_CHANGED', 'Profile, executable or environment changed. Stop the old instance and preview the new configuration.');
   }
+  /** Fresh observation for admission only. Carry the exact approval across descriptor preparation and into the claim. */
+  private async release(profile: LaunchProfile, executable: string) {
+    const {host,db} = this.services;
+    const checkPath = () => {
+      const selected = host.selectedPath?.(profile);
+      if ((selected && selected !== executable) || this.services.installationBusy?.(executable)) throw changed();
+    };
+    checkPath();
+    const before = host.selectedPath && executableFile(executable).fileId;
+    const version = await host.version(executable);
+    const identity = builtin(version) ? null : {...await fingerprint(executable),version};
+    const id = identity && localApproval(db,identity);
+    const check = () => {
+      checkPath();
+      if (before) verifyFile(executable,before);
+      if (identity && (!id || localApproval(db,identity)!==id)) throw unsupported(version);
+    };
+    check();
+    return {version,check,async prepared() {
+      check();
+      if (identity && (await fingerprint(executable)).sha256 !== identity.sha256) throw changed();
+      check();
+    }};
+  }
   private async validateProfile(profile: LaunchProfile, executable: string, environment: string, version: string, source?: BackgroundPreview['executableSource']) {
     this.checkProfile(profile, environment, source);
-    if (await this.services.host.executable(profile) !== executable || await this.services.host.version(executable) !== version)
+    if (await this.services.host.executable(profile) !== executable) throw changed();
+    const release = await this.release(profile,executable);
+    if (release.version !== version)
       throw new GlobalAIError('PROFILE_CHANGED', 'Profile, executable or environment changed. Stop the old instance and preview the new configuration.');
     this.checkEnabled();
     this.checkProfile(profile, environment, source);
+    return release;
   }
   /** Shutdown is not serialized with admission. Never restore an older enablement or pause snapshot after an await. */
   private admissionCurrent(snapshot: BackgroundSettings): boolean {
@@ -230,12 +267,15 @@ export class BackgroundService {
         if (!settings.enabled) throw new GlobalAIError('BACKGROUND_DISABLED', 'Stop the disabled instance, then preview enablement again.');
         if (instance.status === 'uncertain') throw new GlobalAIError('BACKGROUND_UNCERTAIN', 'The prior launch is uncertain. Inspect and stop that reservation before enabling a new one.');
         if (this.active() || settings.needsInspection) throw new GlobalAIError('BACKGROUND_UNCERTAIN', 'Inspect and settle the prior invocation first.');
-        await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource);
+        const release = await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource);
         if (instance.phase !== 'reserved' && (await this.services.host.inspect(instance)).dead) throw new GlobalAIError('INSTANCE_EXITED', 'Stop this exited instance, then preview a new enablement.');
         this.checkEnabled(); this.checkProfile(instance.profile, instance.environment, instance.executableSource);
         const grant = { instanceId: instance.id, token: secret(), origin };
         if (instance.phase !== 'reserved') await this.services.host.descriptor(instance, { endpoint: `${origin}/api/v1/background/runner`, token: grant.token });
         this.checkEnabled(); this.checkProfile(instance.profile, instance.environment, instance.executableSource);
+        await release.prepared();
+        this.checkEnabled(); this.checkProfile(instance.profile,instance.environment,instance.executableSource);
+        release.check();
         this.runnerGrant = grant; settings.paused = false; settings.failures = 0; settings.startup = null; settings.message = 'Background resumed; only new eligible claims may run.';
       } else if (b.action === 'stop') {
         if (b.confirm !== true) throw new GlobalAIError('CONFIRM_REQUIRED', 'Confirm stopping this exact private Background session.', 400);
@@ -251,7 +291,7 @@ export class BackgroundService {
         this.checkEnabled(); const attempt = this.attempt(uuid(b.attemptId));
         const item = attempt && this.services.attention.item(attempt.itemId);
         if (!settings.enabled || settings.paused || settings.needsInspection || this.active() || !attempt || HOLDING.includes(attempt.status)
-          || !item || item.status !== 'open' || item.stale || item.revision !== attempt.itemRevision || item.sourceVersion !== attempt.sourceVersion
+          || !item || !eligible(item) || item.status !== 'open' || item.stale || item.revision !== attempt.itemRevision || item.sourceVersion !== attempt.sourceVersion
           || !this.rateAvailable()) throw new GlobalAIError('RETRY_UNAVAILABLE', 'Retry needs a current issue, enabled settled runner and available rate allowance.');
         this.services.db.prepare('DELETE FROM background_versions WHERE item_id=? AND version=?').run(attempt.itemId, attempt.sourceVersion);
         settings.message = 'Explicit retry queued within the existing bounds.';
@@ -290,11 +330,14 @@ export class BackgroundService {
         const launch = () => this.services.launchGuard(async () => {
           admitted = true;
           this.checkEnabled();
-          await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource);
+          const release = await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource);
           if (!this.admissionCurrent(settings)) return;
           await this.services.host.prepare(instance, { endpoint: `${this.runnerGrant!.origin}/api/v1/background/runner`, token: this.runnerGrant!.token });
           if (!this.admissionCurrent(settings)) return;
+          await release.prepared();
+          if (!this.admissionCurrent(settings)) return;
           this.checkProfile(instance.profile, instance.environment, instance.executableSource);
+          release.check();
           await this.services.host.launch(instance, change => {
             Object.assign(instance, change);
             this.saveSettings({ ...this.settings(), instance });
@@ -369,26 +412,36 @@ export class BackgroundService {
         throw error;
       }
       if (!this.claimable(item, settings)) return { job: null };
-      try { await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource); }
+      let release;
+      try { release = await this.validateProfile(instance.profile, instance.executable, instance.environment, instance.providerVersion,instance.executableSource); }
       catch (error) { this.startupIssue(settings, 'invalid', error); throw error; }
       if (!this.claimable(item, settings)) return { job: null };
       const id = randomUUID(), sessionId = randomUUID(), now = this.now();
       const attempt: BackgroundAttempt = { id, instanceId: instance.id, enablement: settings.revision, itemId: item.id, itemRevision: item.revision,
         sourceVersion: item.sourceVersion, status: 'claimed', admittedAt: new Date(now).toISOString(), deadline: new Date(now + LIMIT.deadlineMs).toISOString(),
         finishedAt: null, pid: null, sessionId, model: null, message: 'Claim recorded before delivery.', calls: 0, evidenceBytes: 0, evidence: [], assessment: null };
+      if (!eligible(item) || (item.subject.type !== 'run' && item.subject.type !== 'helper' && item.subject.type !== 'launch')) return {job:null};
       const principal: ReadPrincipal = { kind: 'job', scope: { itemId: item.id,
-        ...(item.subject.type === 'upgrade' ? {} : item.subject.type === 'run' ? { runId: item.subject.runId } : { launchId: item.subject.type === 'helper' ? item.subject.instanceId : item.subject.launchId }) } };
+        ...(item.subject.type === 'run' ? { runId: item.subject.runId } : { launchId: item.subject.type === 'helper' ? item.subject.instanceId : item.subject.launchId }) } };
       const grant = { attemptId: id, token: secret(), principal };
       const descriptor = await this.services.host.jobDescriptor(instance, id, { endpoint: `${this.runnerGrant!.origin}/api/v1/background/tools`, token: grant.token });
       if (!this.claimable(item, settings)) return { job: null };
-      try { this.checkProfile(instance.profile, instance.environment, instance.executableSource); }
+      try {
+        await release.prepared();
+        this.checkProfile(instance.profile, instance.environment, instance.executableSource);
+        release.check();
+      }
       catch (error) { this.startupIssue(settings, 'invalid', error); throw error; }
       // No await between this durable claim and delivery. Lost response remains claimed, never replayed on a later poll.
-      this.services.db.transaction(() => {
+      const committed = this.services.db.transaction(() => {
+        if (!this.claimable(item,settings)) return false;
+        release.check();
         this.saveAttempt(attempt);
         this.services.db.prepare('INSERT INTO background_versions(item_id,version) VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET version=excluded.version').run(item.id, item.sourceVersion);
         this.services.db.prepare('INSERT INTO background_admissions(id,at) VALUES(?,?)').run(id, attempt.admittedAt);
+        return true;
       }).immediate();
+      if (!committed) return { job: null };
       this.jobGrant = grant;
       this.actions.log('host', 'job-started', 'Claimed one bounded Background investigation.', { itemId: item.id, itemRevision: item.revision, sourceVersion: item.sourceVersion }, null, id);
       return { job: { id, executable: instance.executable, directory: join(instance.directory, id), sessionId, deadlineMs: LIMIT.deadlineMs,

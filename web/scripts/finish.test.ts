@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { AttentionService } from '../src/server/attention/service.ts';
 import { ProjectCatalog } from '../src/server/projects.ts';
 import { Store } from '../src/server/store.ts';
 import { InputAuthority } from '../src/server/input-authority.ts';
@@ -249,16 +250,21 @@ test('a session that changes between kills stops further mutation; restart makes
   assert.equal(partial.status, 'attention'); assert.deepEqual(host.killed, ['$3']);
   assert.deepEqual(partial.sessions.map((s) => [s.sessionId, s.status]), [['$3', 'closed'], ['$4', 'skipped']]);
   // A restart while a kill may have run: the step becomes uncertain and inspection settles it from absence alone.
-  store.saveTaskFinish({ ...partial, requestId: randomUUID(), status: 'applying', revision: 1, sessions: [{ ...partial.sessions[1]!, status: 'attempted', retained: [proc('800', 'codex')] }], preview: { ...partial.preview, projectId: 'other-project' } }, 0);
+  const restartId=randomUUID();
+  store.saveTaskFinish({ ...partial, requestId: restartId, input:{...partial.input,requestId:restartId}, status: 'applying', revision: 1, sessions: [{ ...partial.sessions[1]!, status: 'attempted', retained: [proc('800', 'codex')] }], preview: { ...partial.preview, requestId:restartId, projectId: 'other-project' } }, 0);
   finish = coordinator();
   const restarted = store.taskFinishes().find((op) => op.preview.projectId === 'other-project')!;
   assert.equal(restarted.status, 'uncertain'); assert.equal(finish.busy(), true);
+  const inbox=new AttentionService(store.db);
+  const issue=inbox.feed().items.find(item=>item.key==='setup:finish:'+restartId)!;
+  assert.deepEqual(issue.facets,['finish_uncertain']);
   host.absence = () => null;
   const unknown = await finish.reconcile({ requestId: restarted.requestId, revision: restarted.revision, action: 'inspect' });
   assert.equal(unknown.status, 'uncertain');
   host.absence = () => true; host.live.delete('800');
   const settled = await finish.reconcile({ requestId: unknown.requestId, revision: unknown.revision, action: 'inspect' });
   assert.equal(settled.status, 'done', settled.message); assert.deepEqual(host.killed, ['$3'], 'inspection never repeats a kill');
+  assert.equal(inbox.item(issue.id)!.status,'resolved');
 });
 test('a reused session name is never adopted: the recorded ID is gone, and the new same-named session is only occupancy', async () => {
   const { target, pane, path } = await fixture([]);

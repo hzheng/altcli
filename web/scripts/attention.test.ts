@@ -312,3 +312,50 @@ test('an assessment is validated strictly against its own attempt, never salvage
   assert.equal(validateAssessment(answer({ surface: 'plan_checkpoint' }), { ...binding, kind: 'plan' }).surface, 'plan_checkpoint');
   assert.equal(validateAssessment(answer({ surface: 'launch_card' }), { ...binding, kind: 'launch' }).surface, 'launch_card');
 });
+
+test('all setup sources mark their transaction and remain readable to Helper across corruption, repair, child steps and recurrence',async()=>{
+  const input={requestId:randomUUID(),projectId:'demo',worktreeId:'task',worktree:{root:'/demo/task'},branch:'task'};
+  const op={input,status:'uncertain',message:'Inspect the operation.',updatedAt:new Date().toISOString()};
+  const update=()=>store.saveWorktreeUpdate(op as import('../src/contracts/projects.ts').WorktreeUpdate);
+  assert.throws(()=>store.db.transaction(()=>{ update(); plane.attention.reconcile(); throw new Error('rollback'); })());
+  assert.equal(plane.attention.feed().open,0);
+  store.saveWorktreeCreation({...op,input:{...input,path:'/demo/new'}} as unknown as import('../src/contracts/projects.ts').WorktreeCreation);
+  store.saveWorktreeRemoval(op as import('../src/contracts/projects.ts').WorktreeRemoval);
+  store.saveWorktreeIntegration({...op,input:{...input,target:{root:'/demo/base'}}} as unknown as import('../src/contracts/projects.ts').WorktreeIntegration);
+  update(); update();
+  store.saveWorktreeRename(op as import('../src/contracts/projects.ts').WorktreeRename);
+  store.saveWorktreeDiscard(op as import('../src/contracts/projects.ts').WorktreeDiscard);
+  const id=randomUUID();
+  const finish={requestId:id,preview:{...input,requestId:id},input:{requestId:id},step:'sessions',status:'applying',revision:1,
+    message:'Finish',sessions:[],child:{kind:'removal',requestId:input.requestId}} as unknown as import('../src/contracts/projects.ts').TaskFinish;
+  store.saveTaskFinish(finish,0);
+  assert.equal(plane.attention.feed().open,6);
+  for (const status of ['attention','uncertain','git_uncertain','awaiting_git','git_applying','done'] as const) {
+    finish.status=status; finish.revision++;
+    store.saveTaskFinish(finish,finish.revision-1);
+    const alert=['attention','uncertain','git_uncertain'].includes(status);
+    const feed=plane.attention.feed();
+    assert.equal(feed.open,alert ? 7 : 6);
+    const item=feed.items.find(i=>i.key==='setup:finish:'+id);
+    if (alert) assert.equal(item?.facets[0],'finish_'+status);
+  }
+  const reads=plane.background.services.reads;
+  const list=await reads.call('list_attention',{});
+  assert.equal((list.data as {items:AttentionItem[]}).items.length,6);
+  const item=plane.attention.feed().items.find(i=>i.key==='setup:update:'+input.requestId)!;
+  const detail=await reads.call('get_attention_item',{itemId:item.id});
+  assert.equal((detail.data as {item:AttentionItem}).item.destination.surface,'project-operation');
+  assert.equal(plane.background.view().pending,0);
+  for(const bad of ['{',JSON.stringify({...op,input:{...input,requestId:'wrong'}}),JSON.stringify({...op,status:'finished'})]) {
+    store.db.prepare('UPDATE worktree_updates SET value=?').run(bad);
+    plane.attention.reconcile(true); assert.equal(plane.attention.item(item.id)!.stale,true);
+    assert.equal(plane.attention.feed().open,6);
+  }
+  store.db.exec('DELETE FROM worktree_updates');
+  plane.attention.reconcile(true); assert.equal(plane.attention.item(item.id)!.stale,true);
+  update(); plane.attention.reconcile(true); assert.equal(plane.attention.item(item.id)!.stale,false);
+  store.db.prepare('UPDATE worktree_updates SET value=?').run(JSON.stringify({...op,status:'updated'}));
+  plane.attention.reconcile(true); assert.equal(plane.attention.item(item.id)!.status,'resolved');
+  update(); await flush();
+  assert.ok(plane.attention.feed().items.some(i=>i.key===item.key && i.id!==item.id));
+});

@@ -6,7 +6,7 @@ Implemented locally on October 2, 2026, from the endorsed Plan of run `aec693b1`
 [ADR-0022 amendment](adr/ADR-0022-app-wide-ai-instances.md#october-2-amendment-attention-first-background-assistant):
 
 - a central **Agents** tab with three kinds of agents, each with its own profiles;
-- **attention**: deterministic, durable records of runs, Plan checkpoints and launches that need you, with no model involved;
+- **attention**: deterministic, durable records of runs, Plan checkpoints, launches, CLI upgrades and setup operations that need you, with no model involved;
 - shared read contracts for Helper and Background jobs: output schemas, explicit principals and new attention and launch reads;
 - a strict assessment validator, one recorded private tmux runner, explicit enablement and bounded Claude investigation jobs;
 - owner-confirmed or explicitly delegated app actions and host commands, with a durable **Log** (schema 24).
@@ -44,9 +44,15 @@ The host derives attention from its own records: never from terminal output, cap
 | Run | An owned run is paused with a typed cause: uncertain delivery, an interrupted turn, a completion gate, terminal input to review, a backend restart, or another recorded pause | Your own Pause, and routine waits such as a manual Next turn |
 | Plan | An owned Plan waits at its checkpoint for approval, a disagreement decision, branch consent or manual continuation | An agreed Plan whose authorized automatic transition the controller performs |
 | Launch | A workspace launch, cleanup or Helper start is uncertain, or recovery of a managed agent needs inspection, awaits provider confirmation or reports a conversation mismatch | Routine launch status without an uncertainty or recovery issue stays on the launch card |
+| Setup | Creation, integration, update, rebase, reset, rename, removal or discard is uncertain. Finish needs attention or has an uncertain session or Git step. | Applying, Git applying and ordinary waits for Git confirmation |
+| Upgrade | An installation upgrade is uncertain | Normal progress and verified settlement |
 
-Each underlying issue (`run:<id>`, `launch:<id>`, `helper:<id>`) has at most one open item. A material change revises the item in place
-instead of sending another notice. When the issue ends, the item resolves with a disposition read from the current record, which never
+**Open in Projects** navigates to the exact operation. A squash holding two checkouts has
+one item. Finish and a child removal or discard have independent records. The project keeps
+a recovery control after worktree removal. Helper can read all items. Background investigates
+only runs, plans and launches, including Helper starts.
+
+Each underlying issue has at most one open item. A material change revises the item in place. When the issue ends, the item resolves with a disposition read from the current record, which never
 claims task success or that an agent stopped. A later recurrence opens a new item. An unreadable record keeps its item open and marks it
 stale; absence never resolves it.
 
@@ -63,6 +69,7 @@ reservation. A newer revision is unseen again. Recently resolved items stay list
 
 | Interface | Content |
 | --- | --- |
+| `GET /api/v1/attention?id=<uuid>` | One open item or retained resolution. Use separately from paging. |
 | `GET /api/v1/state` | `attention`: open and unseen counts, the newest 20 open items, 10 recent resolutions and whether more exist |
 | `GET /api/v1/attention?status=open\|resolved&cursor=` | Every item, newest first, 50 per page |
 
@@ -168,7 +175,7 @@ session and refuses extra panes or unresolved attempts. A changed profile requir
 Closing or locking a browser leaves enabled work running. Host shutdown/restart revokes capabilities, keeps unfinished work uncertain, and
 requires Inspect and Resume. It never creates a replacement session automatically.
 
-The adapter accepts the verified Claude Code releases **2.1.288** and **2.1.289**. Preview reports the detected and supported versions
+Built-in support covers Claude Code **2.1.288** and **2.1.289**. The owner may also [qualify an exact local executable](SETUP.md#cli-installations). Preview reports the detected and supported versions
 when a CLI update is not yet supported; other versions require a native capability probe before enablement.
 It disables built-in tools, inherited settings and hooks, skills, automatic memory,
 connectors and the bundled instruction/authoring plugins; only the scoped MCP server and structured-output tool are accepted at initialization.
@@ -181,7 +188,25 @@ A result becomes usable only after native exit and an empty invocation process g
 `GET /api/v1/background` returns settings, current explanations and recent attempts. Owner-authorized POST controls share that route;
 `/background/runner` and `/background/tools` accept their distinct loopback capabilities only.
 
-External notifications, setup-operation attention and Codex Background support remain separate increments. An assessment grants no authority; the action contract below separately controls effects.
+Codex Background support and notices for pending actions remain deferred. An assessment grants no authority.
+
+## Phone delivery
+
+[Configure one optional destination](SETUP.md#phone-notices). The host records an item and
+its notice together. Pending checks, ordinary pauses, seen flags and explanation changes stay
+quiet. A decision change can notify again. Returning from a temporary check to the same decision
+does not. The sender rechecks the destination and current incident before claiming work.
+A closed or superseded issue loses its queued notice. An unreadable source keeps it waiting.
+Changing a destination never redirects queued work. A send already in progress may still arrive.
+
+The host counts tests and summaries toward 20 attempts per rolling hour. A later summary
+counts only remaining issues. The individual request is limited to 4 KiB, the response to
+64 KiB and the deadline to 10 seconds. A 2xx response needs a message ID. Pre-send failures
+and 4xx responses are failures. Redirects, server errors, malformed receipts and possible sends
+without confirmation stay uncertain. A claim still unsettled after 20 seconds becomes uncertain
+on the next sweep. No attempted send is replayed. Settings lists the latest 20 outcomes from a history of 200 within seven days.
+A test retains its minimal request receipt for duplicate detection after it leaves that history.
+Opening a link shows the current issue or retained resolution and leaves acknowledgement to you.
 
 ## Confirmed actions, standing permissions and Log
 

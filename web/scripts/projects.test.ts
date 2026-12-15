@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { AttentionService } from '../src/server/attention/service.ts';
 import { ProjectCatalog } from '../src/server/projects.ts';
 import { Store, STORE_SCHEMA } from '../src/server/store.ts';
 import { loadConfig, type Config } from '../src/server/config.ts';
@@ -196,10 +197,14 @@ test('restart retains uncertain ownership; explicit inspection resolves exact su
   const request = await input(); catalog.remember(root);
   store.saveWorktreeCreation({ input: request, status: 'applying', updatedAt: new Date().toISOString(), message: 'interrupted' });
   catalog = new ProjectCatalog(store, config); assert.equal(store.worktreeCreations()[0]!.status, 'uncertain');
+  const inbox=new AttentionService(store.db);
+  const issue=inbox.feed().items[0]!;
+  assert.equal(issue.key,'setup:creation:'+request.requestId);
   assert.throws(() => catalog.assertWorktreeReady(request.path), /worktree creation/); catalog.assertWorktreeReady(root);
   await assert.rejects(catalog.create({ ...request, requestId: randomUUID() }), /owns this project/);
   assert.equal((await catalog.reconcile(request.requestId)).status, 'failed');
   catalog.assertWorktreeReady(request.path);
+  assert.equal(inbox.item(issue.id)!.status,'resolved');
   const second = { ...request, requestId: randomUUID() };
   store.saveWorktreeCreation({ input: second, status: 'uncertain', updatedAt: new Date().toISOString(), message: 'lost response' });
   mkdirSync(join(directory, 'tasks', 'repo', 'feature'), { recursive: true }); git(root, 'worktree', 'add', '-b', second.branch, second.path, second.sourceHead);

@@ -236,3 +236,12 @@ to the running executable and has verified exact-ID resume arguments. Once the f
 selection and saved transcript are verified, the existing startup recovery policy may
 reopen that conversation in a newly launched session after verified absence. Other
 external panes remain available for live management.
+
+## December 15 amendment on Claude Code qualification
+
+A confirmed two-minute preview can reserve one resolved Claude installation for two fixed
+synthetic probes. Recheck selection, path, file identity, version and streamed SHA-256.
+Exclude conflicting upgrades in both directions. Preserve private start receipts for the
+wrapper, detached provider and action fixture until all groups settle. Uncertainty survives
+restart. Owner inspection can release a failed attempt only after verified settlement.
+[CLI installations](../SETUP.md#cli-installations) describes the owner controls.

@@ -1,3 +1,4 @@
+import { noteSetup, noting } from './attention/sources.ts';
 import Database from "better-sqlite3";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import { migrateAgents } from './agent-records.ts';
 import { planRegistry, REGISTRY_SCHEMA, STORE_SCHEMA, settlementBlockers, upgradeBlocked } from './upgrade.ts';
 export { STORE_SCHEMA } from './upgrade.ts';
 export class Store {
+  attentionSignal: (() => void) | null = null;
   readonly db: Database.Database;
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -75,6 +77,16 @@ export class Store {
         CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS attachment_refs (attachment_id TEXT NOT NULL, kind TEXT NOT NULL, ref_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (attachment_id, kind, ref_id));
         CREATE TABLE IF NOT EXISTS managed_workspaces (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS notice_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS notice_item_state (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, current TEXT, last TEXT, trigger INTEGER);
+        CREATE TABLE IF NOT EXISTS notice_outbox (
+          id TEXT PRIMARY KEY, kind TEXT NOT NULL, destination TEXT NOT NULL, revision INTEGER NOT NULL,
+          item TEXT, trigger INTEGER, signature TEXT, status TEXT NOT NULL, at INTEGER NOT NULL,
+          claim TEXT, claimed INTEGER, code TEXT NOT NULL DEFAULT '', messageId TEXT, UNIQUE(item,trigger)
+        );
+        CREATE INDEX IF NOT EXISTS notice_pending ON notice_outbox(status,at);
+        CREATE TABLE IF NOT EXISTS background_qualifications (id TEXT PRIMARY KEY, status TEXT NOT NULL, value TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS active_qualification ON background_qualifications((1)) WHERE status IN ('running','interrupted');
         CREATE TABLE IF NOT EXISTS attention_sources (source TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, version INTEGER NOT NULL, pending INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS attention_items (id TEXT PRIMARY KEY, key TEXT NOT NULL, status TEXT NOT NULL, fingerprint TEXT NOT NULL, updated_at TEXT NOT NULL, value TEXT NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS attention_open_key ON attention_items(key) WHERE status = 'open';
@@ -191,20 +203,29 @@ export class Store {
     return (this.db.prepare('SELECT value FROM worktree_creations ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeCreation(operation: WorktreeCreation): void {
-    this.db.prepare('INSERT INTO worktree_creations(id,project_id,status,value) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,value=excluded.value')
-      .run(operation.input.requestId, operation.input.projectId, operation.status, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_creations(id,project_id,status,value) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,value=excluded.value')
+        .run(operation.input.requestId, operation.input.projectId, operation.status, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'creation',operation),this.attentionSignal);
+    }).immediate();
   }
   worktreeRemovals(): WorktreeRemoval[] {
     return (this.db.prepare('SELECT value FROM worktree_removals ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeRemoval(operation: WorktreeRemoval): void {
-    this.db.prepare('INSERT INTO worktree_removals(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_removals(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'removal',operation),this.attentionSignal);
+    }).immediate();
   }
   worktreeIntegrations(): WorktreeIntegration[] {
     return (this.db.prepare('SELECT value FROM worktree_integrations ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeIntegration(operation: WorktreeIntegration): void {
-    this.db.prepare('INSERT INTO worktree_integrations(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_integrations(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'integration',operation),this.attentionSignal);
+    }).immediate();
   }
   /** Keep results for deduplication and history, but never reuse a removed worktree's batch boundary. */
   retireWorktreeIntegrations(projectId: string, worktreeId: string): void {
@@ -218,19 +239,28 @@ export class Store {
     return (this.db.prepare('SELECT value FROM worktree_discards ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeDiscard(operation: WorktreeDiscard): void {
-    this.db.prepare('INSERT INTO worktree_discards(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_discards(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'discard',operation),this.attentionSignal);
+    }).immediate();
   }
   worktreeUpdates(): WorktreeUpdate[] {
     return (this.db.prepare('SELECT value FROM worktree_updates ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeUpdate(operation: WorktreeUpdate): void {
-    this.db.prepare('INSERT INTO worktree_updates(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_updates(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'update',operation),this.attentionSignal);
+    }).immediate();
   }
   worktreeRenames(): WorktreeRename[] {
     return (this.db.prepare('SELECT value FROM worktree_renames ORDER BY rowid').all() as { value: string }[]).map((row) => JSON.parse(row.value));
   }
   saveWorktreeRename(operation: WorktreeRename): void {
-    this.db.prepare('INSERT INTO worktree_renames(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO worktree_renames(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.input.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'rename',operation),this.attentionSignal);
+    }).immediate();
   }
   /** An unsettled update or branch rename owns its checkout: runs must not start there, checked in the same transaction as their owner. */
   worktreeChangeHeld(root: string): boolean {
@@ -246,9 +276,12 @@ export class Store {
   }
   /** Compare-and-set: the stored revision must still be `expected` (0 for a new record), so a step is never claimed twice. */
   saveTaskFinish(operation: TaskFinish, expected: number): void {
-    const row = this.db.prepare('SELECT value FROM task_finishes WHERE id=?').get(operation.requestId) as { value: string } | undefined;
-    if ((row ? (JSON.parse(row.value) as TaskFinish).revision : 0) !== expected) throw new AppError('FINISH_CHANGED', 'This Finish branch operation changed meanwhile. Refresh and inspect it.', 409);
-    this.db.prepare('INSERT INTO task_finishes(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.requestId, JSON.stringify(operation));
+    this.db.transaction(() => {
+      const row = this.db.prepare('SELECT value FROM task_finishes WHERE id=?').get(operation.requestId) as { value: string } | undefined;
+      if ((row ? (JSON.parse(row.value) as TaskFinish).revision : 0) !== expected) throw new AppError('FINISH_CHANGED', 'This Finish branch operation changed meanwhile. Refresh and inspect it.', 409);
+      this.db.prepare('INSERT INTO task_finishes(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(operation.requestId, JSON.stringify(operation));
+      noting(() => noteSetup(this.db,'finish',operation),this.attentionSignal);
+    }).immediate();
   }
   sessions(): SessionRegistration[] {
     // Registration order; an upsert keeps its row, so re-registering a worker does not move it.

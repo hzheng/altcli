@@ -4,7 +4,7 @@ import type { AttentionKind } from '../../contracts/attention.ts';
  * a URL, command or target. */
 export type AssessmentSurface = 'control_access' | 'plan_checkpoint' | 'launch_card' | 'none';
 export const surfacesFor = (kind: AttentionKind): AssessmentSurface[] =>
-  kind === 'run' ? ['control_access', 'none'] : kind === 'plan' ? ['plan_checkpoint', 'control_access', 'none'] : ['launch_card', 'none'];
+  kind === 'run' ? ['control_access', 'none'] : kind === 'plan' ? ['plan_checkpoint', 'control_access', 'none'] : kind === 'launch' ? ['launch_card', 'none'] : ['none'];
 /** The host's binding of one attempt: the item revision it was asked about, and the evidence IDs actually served to it, each
  * minted by the host for that attempt and mapped to the exact source and revision returned. */
 export interface AssessmentBinding {

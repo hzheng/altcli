@@ -6,6 +6,7 @@ import type { CliInstallation, CliName, CliUpgrade, CliUse, UpgradePreview } fro
 import type { AgentRecovery } from '../contracts/launches';
 import type { Project } from '../contracts/projects';
 import { CommandButton } from './CommandActivity';
+import { ClaudeQualification } from './ClaudeQualification';
 import { Relaunch } from './Relaunch';
 import type { Override } from './Holds';
 
@@ -130,7 +131,8 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
         </dl>
         {row.problem && <p role="status" className="cli-problem">{row.problem}</p>}
         {cli==='codex' && <p className="fine">Automatic recovery requires the original executable and matching profile arguments, including <code>--no-daemon</code>.</p>}
-        {row.qualified.background && <p className="fine">Background supports {row.qualified.background.join(' or ')}.</p>}
+        {row.qualified.background && <p className="fine">Background supports {row.qualified.background.join(' or ')} with built-in checks.</p>}
+        {cli==='claude' && cli===selected && <ClaudeQualification key={row.default.revision} token={token} enabled={enabled && !applying}/>}
         {edit?.cli===cli ? <div className="cli-edit"><label>Default launcher path<input value={edit.path} onChange={e=>setEdit({...edit,path:e.target.value})}/></label>
           <div className="row-tools"><button type="button" className="primary" disabled={!enabled||busy||!edit.path} onClick={()=>save(cli,edit.path,edit.revision)}>Save path</button>
           <button type="button" onClick={()=>setEdit(null)}>Cancel</button></div></div> :

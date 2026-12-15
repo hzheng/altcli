@@ -1,3 +1,5 @@
+import type { SetupOperation } from '../../contracts/attention.ts';
+import type { TaskFinish, WorktreeCreation, WorktreeIntegration, WorktreeUpdate, WorktreeRename, WorktreeRemoval, WorktreeDiscard } from '../../contracts/projects.ts';
 import { createHash } from 'node:crypto';
 import type { AttentionDestination, AttentionKind, AttentionSubject, PlanNeed, RunBlocker } from '../../contracts/attention.ts';
 import type { GlobalAIInstance } from '../../contracts/global-ai.ts';
@@ -12,6 +14,7 @@ export interface Derived {
   title: string; detail: string; destination: AttentionDestination;
   /** Digest of the fields that define the condition. Observation times and updatedAt-only saves never change it. */
   fingerprint: string;
+  recovery?: 'confirm' | 'pending' | 'inspect';
 }
 export const runKey = (id: string): string => `run:${id}`;
 export const launchKey = (id: string): string => `launch:${id}`;
@@ -52,7 +55,7 @@ export function runAttention(run: RelayRun, execution: Execution | undefined, ch
     const { state, detail, next, result, writers } = run.recovery;
     const facets: RunBlocker[] = [state === 'confirm' ? 'input_review' : 'completion_gate'];
     const title = state === 'confirm' ? 'Confirm the next step' : state === 'pending' ? 'Handoff pending' : 'Inspect the handoff';
-    return { key: runKey(run.id), kind: 'run', facets, subject, title: `${title} · ${PHASES[phaseOf(run)]}`,
+    return { key: runKey(run.id), kind: 'run', facets, subject, recovery: state, title: `${title} · ${PHASES[phaseOf(run)]}`,
       detail: flatten([result, detail, next, ...writers].join(' ')), destination,
       fingerprint: digest([subject, state, detail, next, result, writers.map(w => w.replace(/ · \d+ writes$/, ''))]) };
   }
@@ -124,3 +127,51 @@ export function runResolution(run: RelayRun): string {
 export const launchResolution = (item: LaunchInstance): string =>
   item.closed ? 'The launch was closed.' : `Inspection recorded this launch as ${item.status}.`;
 export const helperResolution = (instance: GlobalAIInstance): string => `The Helper start is now recorded as ${instance.status}.`;
+
+/** Only compiler-owned titles enter the outgoing message. Session labels and source text never do. */
+export function noticeSignature(issue: Derived): string | null {
+  const facet = issue.facets[0]!;
+  if (issue.recovery === 'pending') return null;
+  let title: string | undefined;
+  switch (issue.kind) {
+    case 'run': title = issue.recovery === 'confirm' ? 'Confirm the next step' : issue.recovery === 'inspect'
+      ? 'Inspect the handoff' : BLOCKERS[facet as RunBlocker]; break;
+    case 'plan': title = NEEDS[facet as PlanNeed]; break;
+    case 'launch': title = issue.subject.type === 'helper' ? 'Inspect Helper start' :
+      facet === 'agent_recovery' ? 'Inspect agent recovery' : facet === 'cleanup_uncertain' ? 'Inspect cleanup' : 'Inspect agent launch'; break;
+    case 'setup': title = issue.title; break;
+    case 'upgrade': title = 'Inspect the CLI upgrade'; break;
+  }
+  return title ? JSON.stringify([issue.subject.type, issue.recovery ?? facet, title]) : null;
+}
+
+const dispositions = { creation:'ready', integration:'integrated', update:'updated', rename:'renamed', removal:'removed', discard:'discarded' };
+export type SetupRecord = TaskFinish | WorktreeCreation | WorktreeIntegration | WorktreeUpdate | WorktreeRename | WorktreeRemoval | WorktreeDiscard;
+export const setupKey = (kind: SetupOperation,id: string) => `setup:${kind}:${id}`;
+export function setupAttention(operation: SetupOperation, requestId: string, op: SetupRecord) {
+  const finish = 'preview' in op ? op : undefined;
+  const input = 'preview' in op ? op.preview : op.input;
+  const {projectId,branch} = input;
+  const repository = 'path' in input ? input.path : input.worktree.root;
+  const worktreeId = 'worktreeId' in input ? input.worktreeId : null;
+  const statuses = operation === 'finish' ? ['applying','uncertain','attention','awaiting_git','git_applying','git_uncertain','done','failed']
+    : ['applying','uncertain','failed',dispositions[operation]];
+  if (!requestId || input.requestId !== requestId || (operation === 'finish') !== !!finish ||
+      (operation === 'creation') !== ('path' in input) || !statuses.includes(op.status) || typeof op.message !== 'string' ||
+      ![projectId,branch,repository,...(operation==='creation' ? [] : [worktreeId])].every(x=>typeof x==='string' && x) ||
+      (finish && (finish.requestId !== requestId || finish.input.requestId !== requestId || !['sessions','git'].includes(finish.step) ||
+        !Array.isArray(finish.sessions) || !Number.isSafeInteger(finish.revision)))) throw new Error('Unverified setup record.');
+  const resolution = `Recorded ${operation} state is ${op.status.replaceAll('_',' ')}.`;
+  const target = {operation,requestId,projectId,worktreeId};
+  const subject: AttentionSubject = {...target,type:'setup',repository,branch};
+  if (!['attention','uncertain','git_uncertain'].includes(op.status)) return {derived:null,resolution,subject};
+  const label = operation === 'update' && 'mode' in input && (input.mode === 'rebase' || input.mode === 'reset') ? input.mode : operation;
+  const title = operation === 'finish' ? (op.status === 'attention' ? 'Review Finish branch' :
+    op.status === 'git_uncertain' ? 'Inspect Finish branch Git step' : 'Inspect Finish branch sessions') : `Inspect worktree ${label}`;
+  const detail = flatten(op.message), facets = [operation+'_'+op.status];
+  const steps = finish && [finish.step,finish.child,finish.sessions.map(s=>[s.launchId,s.status,s.evidence])];
+  const derived: Derived = { key:setupKey(operation,requestId),kind:'setup',facets,subject,title,detail,
+    destination:{surface:'project-operation',...target},
+    fingerprint:digest([subject,facets,title,detail,'branchRemains' in op && op.branchRemains,steps]) };
+  return {derived,resolution,subject};
+}

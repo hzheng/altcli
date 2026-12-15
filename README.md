@@ -150,6 +150,10 @@ AltCLI checks each owned run. A verified, unsent handoff can proceed with the br
 closed. A possible delivery stays held. If typing needs your decision, open **Review
 handoff** in Console or return through **Attention**. [Pause and recovery](docs/SETUP.md#pause-and-recovery)
 
+To receive phone links while the browser is closed, configure [Phone notices](docs/SETUP.md#phone-notices)
+under **Settings → Host configuration**. Delivery is off by default and works with Background disabled.
+**Agents → CLI installations → Claude Code** also lets the owner qualify a local release for Background.
+
 **Automatic agent recovery** is on by default. After a restart, AltCLI can reopen a
 confirmed missing, recovery-ready agent under its last verified tmux name using its
 saved conversation ID. An unresolved provider confirmation keeps the checkout reserved.

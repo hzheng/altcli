@@ -141,3 +141,10 @@ The [runtime guide](../BACKGROUND-ASSISTANT.md#confirmed-actions-standing-permis
 owner HTTP and synthetic native writes, revoked/stale grants, duplicate consent, process survival, restart and delegated Plan identity.
 An installed Claude Code 2.1.288 probe proposed a synthetic write which executed only after the fixture owner's explicit confirmation,
 with SQLite audit records. Physical-device and production-data acceptance remain separate.
+
+## December 15 amendment on owner controls
+
+Helper may read setup and upgrade issues. No action grant or saved policy authorizes
+notification settings, synthetic test sends or executable qualification decisions.
+Project navigation and phone links confer no action authority. Approval inside the isolated
+qualification fixture is limited to its exact temporary write. It cannot authorize host jobs.

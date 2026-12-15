@@ -43,7 +43,7 @@ const str: Schema = { type: 'string' }, maybe: Schema = { type: ['string', 'null
 const record: Schema = { type: 'object' }, maybeRecord: Schema = { type: ['object', 'null'] };
 const list = (items: Schema, maxItems?: number): Schema => ({ type: 'array', items, ...(maxItems ? { maxItems } : {}) });
 const PHASES = ['implementation', 'plan', 'stage-relay', 'instruction', 'discuss'];
-const ITEM = object({ id: str, key: str, kind: { enum: ['run', 'plan', 'launch', 'upgrade'] }, facets: list(str), subject: record, title: str, detail: str,
+const ITEM = object({ id: str, key: str, kind: { enum: ['run', 'plan', 'launch', 'upgrade', 'setup'] }, facets: list(str), subject: record, title: str, detail: str,
   destination: record, revision: int, sourceVersion: int, status: { enum: ['open', 'resolved'] }, openedAt: str, updatedAt: str, resolvedAt: maybe,
   resolution: maybe, seenRevision: { type: ['integer', 'null'] }, stale: bool });
 const DATA: Record<string, Schema> = {
@@ -81,8 +81,8 @@ export const APP_TOOLS: AppTool[] = [
   tool('read_doc', 'Read a bounded range from a built-in document ID, not an arbitrary filesystem path.', input({
     document: string, startLine: { type: 'integer', minimum: 1, maximum: 100000 }, maxLines: { type: 'integer', minimum: 1, maximum: 120 },
   }, ['document'])),
-  tool('list_attention', 'Read the current attention items for every project on this host: deterministic records of runs, plans and launches that need the owner. Evidence, not approval.', input({})),
-  tool('get_attention_item', 'Read one attention item: its current revision, typed facets and the existing surface that handles it. Opening that surface is not approval.', input({ itemId: string }, ['itemId'])),
+  tool('list_attention', 'Read the current attention items for every project on this host: deterministic records of runs, plans, launches, upgrades and setup operations that need the owner. Evidence, not approval.', input({})),
+  tool('get_attention_item', 'Read one attention item, including setup and upgrade issues: its current revision, typed facets and the existing surface that handles it. Opening that surface is not approval.', input({ itemId: string }, ['itemId'])),
   tool('get_launch', 'Read one recorded workspace launch or Helper start: status, phase and message. Inspection and reconciliation remain explicit owner actions.', input({ launchId: string }, ['launchId'])),
 ];
 /** Host-wide enumeration is Helper's; a Background job reads only its admitted issue and the installed documents. */

@@ -4,7 +4,7 @@
 (D58–D61) are implemented locally. **A quiet agent can block a handoff after restart.**
 Surviving workers can still report their own turns. [Installed-provider checks](docs/TESTING.md#quiet-writers-after-restart)
 found no way to verify a quiet agent's activity during an outage. Owner attestation
-remains an open decision. Phone notices can proceed in parallel.
+remains an open decision. Optional phone notices use the existing evidence rules.
 
 | Priority | Next work | Success for the owner |
 | --- | --- | --- |
@@ -14,8 +14,8 @@ remains an open decision. Phone notices can proceed in parallel.
 | 4 | [I2 · Recorded membership and registration](#i2--use-recorded-membership-everywhere) | Register a repository in Projects. Only its recorded workspaces and agents can join a run. |
 | Later | [W1–W2](#proposed-app-wide-assistance-and-completion-work) and [I3–I7](#i3-through-i7) | See Background's status and actions on the issue. Create, launch and finish a task without enrolling unrelated sessions. |
 
-W4 can use existing Attention items for confirmations, inspections and Plan decisions
-with Background disabled. W3 adds missing setup issues. When I2 changes who may join
+W4 uses Attention items for confirmations, inspections and Plan decisions
+with Background disabled. W3 adds setup issues. When I2 changes who may join
 a run, repeat the recovery checks and preserve access for existing owners.
 
 W0–W4 can proceed independently of workspace membership. See [Workflows](docs/WORKFLOWS.md)
@@ -111,8 +111,9 @@ and results separately from the simulated terminal tests.
 Keep the owner's standing permissions and exact one-use grants for [Background](docs/BACKGROUND-ASSISTANT.md).
 Attention, recovery and notices must work even when no model is available.
 
-The five increments below carry forward the December 12 choices. As of December 14, land W4 first,
-then W3 and W0. W1 and W2 follow once Background is in use.
+W4, W3 and W0 are implemented locally in that order. The checks below describe their scope.
+Real destination, installed-provider and physical-device acceptance remain open.
+W1 and W2 are future work.
 Update [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md),
 [ADR-0023](docs/adr/ADR-0023-app-tools-and-delegated-authority.md) and the relevant guides with
 each behavior. The numeric limits explicitly marked proposed still need validation.
@@ -120,8 +121,8 @@ each behavior. The numeric limits explicitly marked proposed still need validati
 ### W0 · Qualify a Claude Code release locally
 
 The built-in list in `web/scripts/background-native.mjs` covers Claude Code 2.1.288 and
-2.1.289. Both probe scripts currently invoke `claude` by name and reject unlisted versions.
-Offer **Qualify this release for Background** in CLI installations and from the version
+2.1.289. Manual probes still require a listed version. A confirmed local probe pins the absolute executable.
+Use **Qualify this release for Background** in CLI installations and from the version
 diagnostic. Keep the built-in list and let an owner qualify an exact executable on
 this host. Qualification applies to Background jobs only, independent of restart evidence.
 
@@ -210,7 +211,8 @@ it from API responses, logs, outbox records and the knowledge base.
   pre-send errors or a 4xx rejection, and uncertainty for 5xx, timeout or disconnect after a
   possible send. Treat an interrupted claim as uncertain on restart. **No automatic retries**,
   including known failures. Show recent outcomes in Settings.
-  A proposed cap of 20 notices per hour coalesces overflow into one later summary.
+  A rolling cap of 20 attempts per hour coalesces overflow into a later summary.
+  Field tuning remains open.
 - Use a local fake receiver to test one request per key, recurrence, a changed destination,
   non-ASCII text, rate limiting, redaction, rejection, timeout, disconnect, server error and
   restart. With AI disabled, test pending → resolved (zero notices), pending → inspection

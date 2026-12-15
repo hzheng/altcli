@@ -148,3 +148,15 @@ Runtime decisions implemented in the follow-up:
 Store schema 22 added attention and Background profiles; schema 23 adds durable Background settings and job accounting. The change only adds data, so it needs no settlement; it keeps a
 private backup, and older versions refuse the store. Standalone setup-operation attention and delegated handling under an owner policy
 remain later increments, with no authority granted here.
+
+## December 15 amendment on Attention delivery and local releases
+
+One setup incident follows each operation and request ID. A missing record retains its stale
+incident. Attention and the optional [phone sender](../BACKGROUND-ASSISTANT.md#phone-delivery)
+operate independently of model availability. The host commits notice intent with each new
+actionable reason, claims before sending and never replays a possible send.
+
+Background selects only runs, plans and launch issues. Built-in versions retain support.
+An unlisted Claude executable requires both owner-confirmed probes and a fresh match to
+unrevoked approval at admission. A probe supplies no evidence for workspace recovery.
+The additive schema-28 tables require one backend and exclude mixed-version scheduling.

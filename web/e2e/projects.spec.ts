@@ -1581,3 +1581,53 @@ test('a read-only host allows this browser to change its color theme', async ({ 
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   expect(writes).toEqual([]);
 });
+
+for (const removed of [false,true]) test('a setup notice opens only the matching Finish control, removed='+removed,async({page,request,baseURL})=>{
+  const inventory=await (await request.get('/api/v1/workspaces',{headers})).json() as WorkspaceDiscovery;
+  const project=inventory.projects!.find(p=>p.name==='project')!, target=tree('/demo/task','feature/held');
+  if (!removed) project.worktrees.push(target);
+  const requestId=crypto.randomUUID(), source={requestId,projectId:project.id,worktreeId:target.id};
+  const preview:FinishPreview={...source,digest:'d'.repeat(64),worktree:target.identity!,branch:'feature/held',sessions:[],others:[],run:null,blockers:[],active:false,
+    git:{branch:'feature/held',head:target.head!,targetRef:'refs/heads/main',targetHead:'b'.repeat(40),ahead:1,behind:0,dirty:false,changeCount:0,integration:'integrated',integratedBy:'squash',integratedCommit:'b'.repeat(40),note:null}};
+  const finish:TaskFinish={requestId,preview,input:{requestId,digest:preview.digest,outcome:'remove',stopActive:false,confirm:true},status:'git_uncertain',step:'git',revision:3,
+    message:'Fixture hold',sessions:[],child:null,updatedAt:new Date().toISOString()};
+  project.finishes=[finish];
+  const writes:string[]=[];
+  page.on('request',r=>{if(r.method()!=='GET' && /\/(projects|attention)/.test(r.url())) writes.push(r.method());});
+  const {mkdtempSync,realpathSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {Store}=await import('../src/server/store');
+  const {AttentionService}=await import('../src/server/attention/service');
+  const {NoticeService}=await import('../src/server/notices');
+  const {loadConfig}=await import('../src/server/config');
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'notice-ui-')));
+  const config=loadConfig({ALTCLI_DATA_DIR:root,ALTCLI_TOKEN:token,ALTCLI_ADAPTER:'mock',ALTCLI_ALLOWED_ORIGINS:baseURL});
+  const links:string[]=[];
+  try {
+    for (let pass=0;pass<2;pass++) {
+      const store=new Store(config.dataDir), inbox=new AttentionService(store.db);
+      const service=new NoticeService(inbox,config,Date.now,async(_,body)=>{
+        links.push(JSON.parse(body).click);return {status:'sent',messageId:'fixture',code:'accepted'};
+      });
+      if (!pass) {
+        service.save({expectedRevision:0,server:'https://notice.test',topic:'fixture',enabled:true,details:false,consoleOrigin:baseURL,credential:'clear'});
+        store.saveTaskFinish(finish,0);
+      }
+      inbox.reconcile(true);await service.drain();
+      const feed=inbox.feed();
+      expect(store.taskFinishes()[0]!.status).toBe('git_uncertain');
+      if (pass) await page.route('**/api/v1/state',async route=>{
+        const response=await route.fetch();return route.fulfill({response,json:{...await response.json(),attention:feed}});
+      });
+      store.close();
+    }
+    expect(links).toHaveLength(1);
+    await page.route('**/api/v1/workspaces',r=>r.fulfill({json:inventory}));
+    await page.goto(links[0]!);
+    await page.getByLabel('Host access token').fill(token);await page.getByRole('button',{name:'Open console'}).click();
+    await page.getByRole('button',{name:'Open in Projects',exact:true}).click();
+    await expect(page.locator('#operation-'+requestId)).toBeFocused();
+    expect(writes).toEqual([]);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
