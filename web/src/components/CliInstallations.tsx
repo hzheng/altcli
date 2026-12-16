@@ -6,7 +6,7 @@ import type { CliInstallation, CliName, CliUpgrade, CliUse, UpgradePreview } fro
 import type { AgentRecovery } from '../contracts/launches';
 import type { Project } from '../contracts/projects';
 import { CommandButton } from './CommandActivity';
-import { ClaudeQualification } from './ClaudeQualification';
+import { BackgroundQualification } from './BackgroundQualification';
 import { Relaunch } from './Relaunch';
 import type { Override } from './Holds';
 
@@ -102,7 +102,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
   const affected = p?.sessions.filter(visible) ?? [];
   const select = (cli:CliName) => { onSelect(cli); document.getElementById(`${id}-${cli}-tab`)?.focus(); };
   return <section className="panel" aria-label="CLI installations"><div className="section-heading"><h2>CLI installations</h2>
-    <button type="button" disabled={busy} onClick={()=>act(async()=>{setEdit(null);setInspection(null);})}>Recheck</button></div>
+    <CommandButton type="button" disabled={busy} onClick={()=>act(async()=>{setEdit(null);setInspection(null);})}>Recheck</CommandButton></div>
     {error && !upgrading && <p role="alert">{error}</p>}
     {!!rows.length && <div className="cli-tabs" role="tablist" aria-label="CLI tools">
       {rows.map((row,i) => { const mark = attention(row), current = row.cli===selected;
@@ -132,14 +132,14 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
         {row.problem && <p role="status" className="cli-problem">{row.problem}</p>}
         {cli==='codex' && <p className="fine">Automatic recovery requires the original executable and matching profile arguments, including <code>--no-daemon</code>.</p>}
         {row.qualified.background && <p className="fine">Background supports {row.qualified.background.join(' or ')} with built-in checks.</p>}
-        {cli==='claude' && cli===selected && <ClaudeQualification key={row.default.revision} token={token} enabled={enabled && !applying}/>}
+        {(cli==='claude' || cli==='codex') && cli===selected && <BackgroundQualification cli={cli} key={row.default.revision} token={token} enabled={enabled && !applying}/>}
         {edit?.cli===cli ? <div className="cli-edit"><label>Default launcher path<input value={edit.path} onChange={e=>setEdit({...edit,path:e.target.value})}/></label>
-          <div className="row-tools"><button type="button" className="primary" disabled={!enabled||busy||!edit.path} onClick={()=>save(cli,edit.path,edit.revision)}>Save path</button>
+          <div className="row-tools"><CommandButton type="button" className="primary" disabled={!enabled||busy||!edit.path} onClick={()=>save(cli,edit.path,edit.revision)}>Save path</CommandButton>
           <button type="button" onClick={()=>setEdit(null)}>Cancel</button></div></div> :
           <div className="row-tools cli-actions">
             <button type="button" disabled={!enabled||busy} onClick={()=>setEdit({cli,path:row.default.path??row.launcher??'',revision:row.default.revision})}>Edit path</button>
-            {row.default.path && <button type="button" disabled={!enabled||busy} onClick={()=>save(cli,null,row.default.revision)}>Use PATH</button>}
-            {(row.upgrade.available || applying) && <CommandButton type="button" disabled={!enabled||busy||applying}
+            {row.default.path && <CommandButton type="button" disabled={!enabled||busy} onClick={()=>save(cli,null,row.default.revision)}>Use PATH</CommandButton>}
+            {(row.upgrade.available || applying) && <CommandButton type="button" disabled={!enabled||busy||applying} aria-busy={applying || undefined}
               activityLabel={`Preview ${cliNames[cli]} upgrade`} onClick={()=>begin(cli)}>Upgrade…</CommandButton>}
           </div>}
         {op && <details key={op.preview.requestId} className={`cli-upgrade ${op.status}`}>
@@ -152,9 +152,9 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
           <dl className="cli-paths"><dt>{unchanged?'Installed':'Before'}</dt><dd><code>{op.preview.target}</code> · {op.preview.version}</dd>
             {!unchanged && op.after && <><dt>After</dt><dd><code>{op.after.target}</code> · {op.after.version??'unknown version'}</dd></>}</dl>
           {op.outputTail && <div><h4 className="cli-section-title">Updater output</h4><pre>{op.outputTail}</pre></div>}
-          {op.status==='uncertain' && <div className="row-tools"><button type="button" disabled={busy} onClick={()=>act(async()=>setInspection(await api<Inspection>(token,path+'/'+op.preview.requestId)))}>Inspect upgrade</button></div>}
+          {op.status==='uncertain' && <div className="row-tools"><CommandButton type="button" disabled={busy} onClick={()=>act(async()=>setInspection(await api<Inspection>(token,path+'/'+op.preview.requestId)))}>Inspect upgrade</CommandButton></div>}
           {op.status==='uncertain' && inspecting && <div><p>Updater group · {inspecting.groupAlive===null?'unknown':inspecting.groupAlive?'present':'gone'} · Launcher · {inspecting.target??'unavailable'}</p>
-            <button type="button" disabled={!enabled||busy||!!inspecting.groupAlive} onClick={()=>act(async()=>{await api(token,path+'/'+op.preview.requestId,{body:{digest:inspecting.digest,confirm:true}});setInspection(null);})}>I verified settlement · release upgrade hold</button></div>}</details>}
+            <CommandButton type="button" disabled={!enabled||busy||!!inspecting.groupAlive} onClick={()=>act(async()=>{await api(token,path+'/'+op.preview.requestId,{body:{digest:inspecting.digest,confirm:true}});setInspection(null);})}>I verified settlement · release upgrade hold</CommandButton></div>}</details>}
         {!applying && !row.upgrade.available && <p className="fine">{row.upgrade.reason}</p>}
         {!!sessions.length && <div className="cli-drift"><h3 className="cli-section-title">Sessions <span className="cli-count">{sessions.length}</span></h3>
           <Sessions uses={sessions} projects={projects} actions={{token,enabled:enabled&&!busy&&!applying&&op?.status!=='uncertain',overrideFor,reload,open}}/></div>}
@@ -165,7 +165,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
       onCancel={e=>{if(confirming)e.preventDefault();else dismiss();}}>
       {upgrading && <>
         <h2>Upgrade {cliNames[upgrading]}</h2>
-        {busy && !p && <p role="status">Checking the installation…</p>}
+        {busy && !p && <p role="status"><span className="command-spinner" aria-hidden="true" /> Checking the installation…</p>}
         {error && <p role="alert" className="cli-problem">{error}</p>}
         {p && <>
           <dl className="cli-facts"><dt>Installation</dt><dd>{layouts[p.layout]}</dd><dt>Current version</dt><dd><span className="badge">{p.version}</span></dd>
@@ -173,7 +173,7 @@ export function CliInstallations({rows, recoveries, projects, selected, onSelect
           <div><h3 className="cli-section-title">Command</h3><pre className="cli-command">{JSON.stringify(p.argv)}</pre></div>
           <ul className="cli-notes"><li>Running sessions keep their original executable.</li>
             {p.layout==='homebrew-cask' && <li>Homebrew may remove the previous version directory.{p.cli==='codex' && ' If Codex loses its recorded component, delivery requires a relaunch.'}</li>}
-            {p.cli==='claude' && <li>If the executable or qualified version changes, stop Background and preview it again before its next job.</li>}
+            {(p.cli==='claude' || p.cli==='codex') && <li>If the executable or qualified version changes, stop Background and preview it again before its next job.</li>}
             {p.cli==='codex' && <li>Review the profile and resume command in Relaunch after upgrading.</li>}</ul>
           <div><h3 className="cli-section-title">Affected sessions known to AltCLI <span className="cli-count">{affected.length}</span></h3>
             {affected.length ? <Sessions uses={affected} projects={projects}/> : <p className="fine">None</p>}</div>

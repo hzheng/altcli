@@ -157,6 +157,16 @@ operate independently of model availability. The host commits notice intent with
 actionable reason, claims before sending and never replays a possible send.
 
 Background selects only runs, plans and launch issues. Built-in versions retain support.
-An unlisted Claude executable requires both owner-confirmed probes and a fresh match to
+Every Codex executable and each unlisted Claude Code release require both owner-confirmed probes and a fresh match to
 unrevoked approval at admission. A probe supplies no evidence for workspace recovery.
 The additive schema-28 tables require one backend and exclude mixed-version scheduling.
+
+The owner can set a host-wide investigation wait in whole seconds from one second to one day.
+Older settings default to 20 seconds. Apply the wait to the original observation time of
+each pending source version. A changed source starts a new wait. Keep a separate revision
+so edits invalidate enablement previews without disturbing active jobs, evidence or grants.
+
+Codex uses a fresh ephemeral exec process per job. A single thread and completed turn must
+include a successful scoped MCP call and one structured answer. Reject unexpected tools,
+ambiguous streams and unsettled process groups. Host evidence and action checks apply
+unchanged. Installed-provider acceptance requires separate verification.

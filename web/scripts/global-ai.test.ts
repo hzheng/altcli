@@ -428,10 +428,15 @@ test('MCP tools/list carries every output schema with the structured reply it de
   assert.deepEqual(JSON.parse(called.result.content[0]!.text), called.result.structuredContent);
   assert.equal(violation(APP_TOOLS[0]!.outputSchema as Schema, called.result.structuredContent), null);
 });
-test('a Background assistant profile records only a direct Claude Code model and effort', () => {
+test('Background profiles allow only direct Claude Code and Codex models and efforts', () => {
   const background = { ...claude, purpose: 'background' as const };
   assert.deepEqual(backgroundProfileArgs(background), ['--model', 'sonnet', '--effort', 'max']);
-  assert.throws(() => backgroundProfileArgs({ ...profile, purpose: 'background' }), { code: 'PROFILE_UNSUPPORTED' });
+  const codex = { ...profile, purpose: 'background' as const, args: ['-m', 'test-model', '-c', 'model_reasoning_effort=high'] };
+  assert.deepEqual(backgroundProfileArgs(codex), codex.args);
+  for (const args of [['--no-daemon'], ['--no-alt-screen'], ['-c', 'features.shell_tool=true'], ['--sandbox', 'workspace-write'], ['resume'], ['--model', '--help']])
+    assert.throws(() => backgroundProfileArgs({ ...codex, args }), { code: 'PROFILE_ARGUMENT' });
+  assert.throws(() => backgroundProfileArgs({ ...codex, executable: '/bin/sh' }), { code: 'PROFILE_ARGUMENT' });
+  assert.throws(() => backgroundProfileArgs({ ...codex, adapterHint: 'manual' }), { code: 'PROFILE_UNSUPPORTED' });
   assert.throws(() => backgroundProfileArgs({ ...background, args: ['--model', 'sonnet', '--dangerously-skip-permissions'] }), { code: 'PROFILE_ARGUMENT' });
   assert.throws(() => backgroundProfileArgs({ ...background, executable: '/bin/zsh' }), { code: 'PROFILE_ARGUMENT' });
 });

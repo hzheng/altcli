@@ -46,6 +46,20 @@ test('Background owner HTTP preserves asynchronous refusals and previews only ve
     });
     const profile = { id: randomUUID(), label: 'Fixture', executable, args: [], adapterHint: 'claude' as const, revision: 1, enabled: true, purpose: 'background' as const };
     service.services.profiles = () => [profile]; service.services.enabled = () => true;
+    await t.test('only owners can save a bounded whole-second wait with a current revision', async () => {
+      const body = { action: 'wait', expectedRevision: 0, settleMs: 1000 };
+      assert.equal((await request(body, false)).status, 401);
+      await withBackgroundAuthorization({decision:'policy'} as BackgroundAuthorization,async()=>{
+        assert.equal((await request(body)).status, 403);
+      });
+      for (const settleMs of [null, 0, -1000, 1500, '60000', 86401000])
+        assert.equal((await request({ ...body, settleMs })).status, 400);
+      assert.equal((await request({ ...body, confirm: true })).status, 400);
+      const saved = await request(body); assert.equal(saved.status, 200);
+      assert.equal((await saved.json()).limits.settleMs, 1000);
+      assert.equal((await request(body)).status, 409);
+      assert.equal(service.settings().enabled, false);
+    });
     await binary('0.0.0 (Claude Code)');
     await t.test('version refusal reaches the owner with its actionable code and message', async () => {
       const response = await request({ action: 'preview', profileId: profile.id });
@@ -59,6 +73,15 @@ test('Background owner HTTP preserves asynchronous refusals and previews only ve
       assert.equal(response.status, 200); const preview = await response.json();
       assert.equal(preview.providerVersion, version); assert.equal(preview.executable, executable);
       assert.equal(service.settings().enabled, false); assert.equal(service.settings().instance, null);
+    });
+    await t.test('Codex qualifications are owner-only and the CLI route excludes other programs', async () => {
+      const list = (cli: string) => qualifications(new Request(`${origin}/api/v1/cli-installations/${cli}/qualifications`,
+        {headers:{Authorization:'Bearer '+token,Origin:origin}}), { params: Promise.resolve({cli}) });
+      assert.equal((await list('codex')).status, 200);
+      assert.equal((await list('agy')).status, 404);
+      await withBackgroundAuthorization({decision:'policy'} as BackgroundAuthorization,async()=>assert.equal((await list('codex')).status, 403));
+      await binary('codex-cli 0.177.4');
+      assert.equal((await request({ action: 'preview', profileId: profile.id })).status, 409);
     });
     await t.test('missing executable is reported without a generic controller error', async () => {
       await rm(executable);

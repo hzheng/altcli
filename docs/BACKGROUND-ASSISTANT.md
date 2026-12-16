@@ -8,14 +8,14 @@ Implemented locally on October 2, 2026, from the endorsed Plan of run `aec693b1`
 - a central **Agents** tab with three kinds of agents, each with its own profiles;
 - **attention**: deterministic, durable records of runs, Plan checkpoints, launches, CLI upgrades and setup operations that need you, with no model involved;
 - shared read contracts for Helper and Background jobs: output schemas, explicit principals and new attention and launch reads;
-- a strict assessment validator, one recorded private tmux runner, explicit enablement and bounded Claude investigation jobs;
+- a strict assessment validator, one recorded private tmux runner, explicit enablement and bounded Claude Code or Codex investigation jobs;
 - owner-confirmed or explicitly delegated app actions and host commands, with a durable **Log** (schema 24).
 
 The runtime is implemented locally. Background is disabled by default; saving profiles and browsing never starts it. The installed
 Claude Code 2.1.288 probe, and on October 3, 2026 the 2.1.289 probe, passed using synthetic issue evidence, scoped MCP reads, validated
 structured output and verified process-group exit. The same real-tmux pipeline also passed with the installed provider; its restart and cancellation cases use a fixture provider. Neither is physical-device or production-data acceptance.
 
-Background profiles inherit the Claude launcher unless a profile supplies a direct override. After a path or release change, stop and preview the profile again. New releases still require qualification. [CLI installations](SETUP.md#cli-installations)
+Background profiles inherit the selected CLI's launcher unless a profile supplies a direct override. After a path or release change, stop and preview the profile again. New releases still require qualification. [CLI installations](SETUP.md#cli-installations)
 
 ## The Agents tab
 
@@ -31,8 +31,8 @@ Settings → Console preferences links to each kind's profiles. Viewing a list o
 launches stay in Projects and instructions stay in Console. Each kind keeps its section in page memory, which Lock clears.
 
 Profiles have a purpose: `agent`, `helper` or `background`. Each list shows only its own purpose, and only an agent profile can launch a
-worktree agent. A Background assistant profile is a direct `claude` executable with only `--model` and `--effort`. Codex is not yet a
-verified Background adapter, and the host refuses any other argument rather than dropping it. Saving a Background profile launches,
+worktree agent. Background profiles accept direct `claude` with `--model` and `--effort`, or direct `codex` with `-m` or `--model`
+and `-c` or `--config` for `model_reasoning_effort`. The host supplies all job restrictions and rejects other flags. Saving a Background profile launches,
 enables and sends nothing.
 
 ## Attention
@@ -100,7 +100,7 @@ plan text, objection text or the publication summary and checks. `get_capabiliti
 
 ## Assessment validation
 
-Both qualification checks and regular Background jobs tell Claude the assessment limits. The host checks each answer independently of the CLI schema.
+Both qualification checks and regular Background jobs tell the selected CLI the assessment limits. The host checks each answer independently of the CLI schema.
 
 - Exact fields, with the item ID and revision echoed exactly
 - Plain text without disallowed control or bidirectional-override characters
@@ -134,11 +134,18 @@ attention raises an item for each.
 
 ## Enablement, jobs and controls
 
-Create a named Claude profile in **Agents → Background assistant → Profiles**, then use **Settings → Preview enablement**. The preview
+Create a named Codex or Claude Code profile in **Agents → Background assistant → Profiles**. For Codex or an unlisted
+Claude release, [qualify the installation](SETUP.md#cli-installations) first. Then use **Settings → Preview enablement**. The preview
 binds the exact profile revision, resolved executable, environment and provider version. Confirm the scoped data disclosure and shared
 provider allowance. The first eligible issue starts one recorded private tmux session, separate from Helper, on the configured endpoint.
 It stays outside Git and has no browser terminal or workspace-input exemption. **Activity** shows recent jobs; current explanations appear
 beneath the corresponding **Attention** item with likely cause, next steps, uncertainty and citations.
+
+Under **Agents → Background assistant → Settings**, choose **Wait before investigating** and **Save wait**.
+Choose 20 seconds (the default), 1 minute, 5 minutes, 15 minutes or Custom (1–86,400 whole seconds).
+The host counts time already spent waiting on the same issue version. A material change restarts the wait.
+Resolving the issue before admission skips the job. An edit applies to pending and new investigations, preserves
+active jobs and requires a new enablement preview. Phone notices (ntfy) do not wait for investigation.
 
 Startup reports `settings.startup: { state, code, since } | null`. Existing records without this field read as `null`;
 this does not reclassify an uncertain instance. The global manual-input guard is unchanged.
@@ -156,14 +163,14 @@ An unverifiable runner needs inspection; a configuration failure after verified 
 Its message says that no job was admitted and the recorded runner is unchanged, because preparation did not run again.
 Shutdown or a revoked enablement cannot publish a new claim or restore an older active settings snapshot.
 
-The host, not the browser, admits work. A trusted runner receives one persisted claim and starts a fresh Claude invocation. A lost delivery
+The host, not the browser, admits work. A trusted runner receives one persisted claim and starts a fresh provider invocation. A lost delivery
 is never replayed. The runner's private transport capability is separate from the model's issue-scoped MCP capability; neither is the owner
 token. Prompts use stdin, tools use private descriptors, and results use bounded structured stdout. The host independently checks the result
 and served evidence. An answer applies only to the same item ID, material revision, semantic source version and enablement.
 
 | Limit | Value |
 | --- | --- |
-| Active work / settle | One job; same semantic version for 20 seconds |
+| Active work / settle | One job after the configured wait on the same semantic version (default 20 seconds) |
 | Admission | 10 starts per rolling hour; at least 30 seconds apart; one automatic attempt per version |
 | Deadline / tools | 120 seconds; 12 scoped tool calls |
 | Evidence / result / native output | 64 KiB / 8 KiB / 1 MiB |
@@ -177,9 +184,18 @@ session and refuses extra panes or unresolved attempts. A changed profile requir
 Closing or locking a browser leaves enabled work running. Host shutdown/restart revokes capabilities, keeps unfinished work uncertain, and
 requires Inspect and Resume. It never creates a replacement session automatically.
 
+Each Codex installation requires local qualification. The adapter runs [Codex exec](https://developers.openai.com/codex/noninteractive/)
+with a private schema, ephemeral thread, read-only sandbox and the scoped MCP bridge. It skips user `config.toml`,
+disables hooks, plugins, shell, web search and subagents and uses the host's Codex login. Global `AGENTS.md`
+instructions may still reach the provider. The runner checks the single turn's events, scoped tool calls and structured
+answer. Codex messages marked as commentary or partial answers never count as the assessment.
+A final answer, or a message without a phase on older streams, must contain structured JSON.
+An unexpected tool or incomplete turn fails the job. Codex may leave the model unreported.
+The host independently validates the assessment and requires native process settlement for both providers.
+
 Built-in support covers Claude Code **2.1.288** and **2.1.289**. The owner may also [qualify an exact local executable](SETUP.md#cli-installations). Preview reports the detected and supported versions
 when a CLI update is not yet supported; other versions require a native capability probe before enablement.
-It disables built-in tools, inherited settings and hooks, skills, automatic memory,
+The Claude adapter disables built-in tools, inherited settings and hooks, skills, automatic memory,
 connectors and known built-in plugins. Only the scoped MCP server and structured-output tool are accepted at initialization.
 It removes owner and tmux correlation variables from the child environment. Unexpected tools, plugins or hook events fail the invocation.
 This is a cooperative same-user CLI boundary, not an OS sandbox. Managed policy can prevent it from operating; it does not bypass that policy.
@@ -190,7 +206,7 @@ A result becomes usable only after native exit and an empty invocation process g
 `GET /api/v1/background` returns settings, current explanations and recent attempts. Owner-authorized POST controls share that route;
 `/background/runner` and `/background/tools` accept their distinct loopback capabilities only.
 
-Codex Background support and notices for pending actions remain deferred. An assessment grants no authority.
+Notices for pending actions remain deferred. An assessment grants no authority.
 
 ## Phone delivery
 
@@ -214,7 +230,7 @@ Opening a link shows the current issue or retained resolution and leaves acknowl
 
 The owner’s October 2 clarification accepts effects in addition to diagnosis
 ([ADR-0023 amendment](adr/ADR-0023-app-tools-and-delegated-authority.md#october-2-amendment-confirmed-background-actions)).
-Background may request app operations or host commands, including file edits. Native Claude tools remain disabled: every request uses
+Background may request app operations or host commands, including file edits. Both providers use the same action controls and every request uses
 `request_action` and is written to SQLite before execution. `get_action_permissions` describes the contract; `get_actions` reads outcomes
 for the admitted issue. The installed OpenAPI contract is available through bounded documentation reads.
 

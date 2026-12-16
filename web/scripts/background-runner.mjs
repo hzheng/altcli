@@ -5,7 +5,7 @@ import { open, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hostRead, connectionFile } from './global-ai-mcp.mjs';
-import { invokeClaude } from './background-native.mjs';
+import { invokeJob } from './background-native.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function receipt(directory, value) {
@@ -34,7 +34,7 @@ export async function run(path) {
       try { if (!(await hostRead(path, { method: 'control', attemptId: job.id })).continue) abort.abort(); }
       catch { abort.abort(); } finally { heartbeatBusy = false; }
     }, 1000);
-    const result = await invokeClaude({ ...job, signal: abort.signal, onStarted: pid => {
+    const result = await invokeJob({ ...job, signal: abort.signal, onStarted: pid => {
       // Persist identity before the started RPC; restart inspection can still locate this exact invocation after a lost receipt.
       started = receipt(job.directory, { attemptId: job.id, pid, sessionId: job.sessionId, phase: 'running' })
         .then(() => hostRead(path, { method: 'started', attemptId: job.id, pid })).catch(() => abort.abort());

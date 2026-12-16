@@ -1,15 +1,11 @@
 import { endpoint, jsonBody } from '../../../../../../server/http.ts';
 import { controller } from '../../../../../../server/runtime.ts';
-import { AppError } from '../../../../../../core/errors.ts';
+import { qualificationCli } from '../../../../../../server/background/qualifications.ts';
 export const runtime = 'nodejs';
 type Context = { params: Promise<{cli:string}> };
-function service(cli:string) {
-  if (cli!=='claude') throw new AppError('CLI_NAME','Only Claude Code supports local qualification.',404);
-  return controller().qualifications;
-}
 export async function GET(request: Request, context: Context) {
-  return endpoint(request, async () => service((await context.params).cli).list());
+  return endpoint(request, async () => controller().qualifications.list(qualificationCli((await context.params).cli)));
 }
 export async function POST(request: Request, context: Context) {
-  return endpoint(request, async () => service((await context.params).cli).confirm(await jsonBody(request)));
+  return endpoint(request, async () => controller().qualifications.confirm(await jsonBody(request),qualificationCli((await context.params).cli)));
 }

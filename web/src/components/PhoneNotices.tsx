@@ -62,6 +62,6 @@ export function PhoneNotices({token,origins,enabled}:{token:string;origins:strin
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
     {saved && <><p>{saved.used} of {saved.limit} attempts in the last hour</p>
       <ol>{saved.recent.map(r=><li className="fine" key={r.id}>{new Date(r.at).toLocaleString()} · {r.kind} · {r.status} ({r.code}) {r.messageId}</li>)}</ol></>}
-    <button type="button" className="quiet" disabled={busy} onClick={()=>act('refresh')}>Reload saved notices</button>
+    <CommandButton type="button" className="quiet" disabled={busy} onClick={()=>act('refresh')}>Reload saved notices</CommandButton>
   </section>;
 }

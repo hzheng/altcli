@@ -1,7 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { providerForVersion } from './background-native.mjs';
 import type { ProbeKind } from '../src/contracts/qualifications.ts';
+import { AssessmentError } from '../src/server/attention/assessment.ts';
+
+/** The wrapper owns stdout. Never send assertion details, stacks, provider text or evidence to the host. */
+export function reportProbeFailure(error: unknown, diagnostics: object, calls: number) {
+  const validation = error instanceof AssessmentError
+    ? { validation: error.code, field: error.message.match(/^(summary|likelyCause|nextSteps|uncertainties|evidence)\b/)?.[1] }
+    : {};
+  process.exitCode = 1;
+  console.log(JSON.stringify({ failure: { ...diagnostics, ...validation, calls } }));
+}
 
 export interface Group { pid: number; started: string }
 export const marker = (id: string, step: ProbeKind) => '--altcli-qualification='+id+':'+step;
@@ -67,16 +78,16 @@ export function childGroups(root:string, tag:string): Group[] {
 /** No provider work before the controller durably records the wrapper and acknowledges its generation over stdin. */
 export async function probeInput(step: ProbeKind) {
   const tag = process.argv[2];
-  const manual = {executable:'claude',version:null as string|null,intent:(_role:Role)=>{},started:(_role:Role,_pid:number)=>{}};
+  const manual = {provider:'claude',executable:'claude',version:null as string|null,intent:(_role:Role)=>{},started:(_role:Role,_pid:number)=>{}};
   if (!tag) return manual;
   if (!/^--altcli-qualification=[a-f0-9-]{36}:(native|action)$/.test(tag) || !tag.endsWith(':'+step)) throw new Error('Unexpected probe input.');
   let data='';
   for await (const part of process.stdin) {data+=part; if (data.length>8192) throw new Error('Invalid acknowledgement.');}
   const input = JSON.parse(data);
   if (input.tag!==tag || input.pid!==process.pid || input.started!==generation(process.pid).started ||
-      !input.executable?.startsWith('/') || !/^\d+\.\d+\.\d+ \(Claude Code\)$/.test(input.version)) throw new Error('Invalid acknowledgement.');
+      !input.executable?.startsWith('/') || typeof input.version!=='string' || providerForVersion(input.version)!==input.provider) throw new Error('Invalid acknowledgement.');
   const root = process.cwd();
-  return {executable:String(input.executable),version:String(input.version),
+  return {provider:providerForVersion(input.version),executable:String(input.executable),version:String(input.version),
     intent:(role:Role)=>record(root,role+'.intent',{tag}),
     started:(role:Role,pid:number)=>record(root,role+'.started',{tag,group:generation(pid)})};
 }

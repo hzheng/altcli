@@ -16,37 +16,49 @@ import { BackgroundService, type BackgroundServices } from '../src/server/backgr
 import { NativeBackgroundHost } from '../src/server/background/host.ts';
 import type { AttentionItem } from '../src/contracts/attention.ts';
 import type { LaunchProfile } from '../src/contracts/launches.ts';
+import { fingerprint } from '../src/server/background/qualification-identity.ts';
 import { VERIFIED_CLAUDE_VERSIONS } from './background-native.mjs';
 
 let tmux = true; try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); } catch { tmux = false; }
 async function eventually(check: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 300; i++) { if (await check()) return; await delay(100); } assert.fail('Native Background condition did not settle.');
 }
-test(process.env.ALTCLI_BACKGROUND_REAL === '1' ? 'installed Claude in a recorded private tmux runner: scoped synthetic evidence and validated assessment'
-  : 'real private tmux runner: exact claim, scoped evidence, completion, restart cancellation and explicit recovery (fixture provider)', { skip: !tmux }, async () => {
+for (const cli of ['claude', 'codex'] as const) test(process.env.ALTCLI_BACKGROUND_REAL === '1' ? 'installed Claude in a recorded private tmux runner: scoped synthetic evidence and validated assessment'
+  : `real private tmux runner: exact claim, scoped evidence, completion, restart cancellation and explicit recovery (fixture ${cli})`, { skip: !tmux || (cli === 'codex' && process.env.ALTCLI_BACKGROUND_REAL === '1') }, async () => {
   const realProvider = process.env.ALTCLI_BACKGROUND_REAL === '1';
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'altcli-background-tmux-'))), store = new Store(directory);
   const config = loadConfig({ ALTCLI_ADAPTER: 'tmux', ALTCLI_TOKEN: 'a'.repeat(64), ALTCLI_DATA_DIR: directory,
     ALTCLI_ENABLE_INPUT: 'true', ALTCLI_ENABLE_TERMINAL: 'true', ALTCLI_ENABLE_AGENT_LAUNCH: 'true', ALTCLI_TMUX_SOCKET: join(directory, 'tmux.sock') });
-  const run = terminalRunner(config), binary = join(directory, 'claude');
+  const run = terminalRunner(config), binary = join(directory, cli);
+  const version = cli === 'codex' ? 'codex-cli 0.177.4' : VERIFIED_CLAUDE_VERSIONS[0]!;
   await writeFile(binary, `#!${process.execPath}
 const {readFileSync}=require('node:fs');
-if(process.argv.includes('--version')){console.log(${JSON.stringify(VERIFIED_CLAUDE_VERSIONS[0])});process.exit(0)}
+if(process.argv.includes('--version')){console.log(${JSON.stringify(version)});process.exit(0)}
 const args=process.argv.slice(2), sid=args[args.indexOf('--session-id')+1];
-const mcp=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.altcli_job;
-const d=JSON.parse(readFileSync(mcp.args[1],'utf8'));
+const codex=args.includes('exec');
+const mcpArgs=codex ? JSON.parse(args.find(x=>x.startsWith('mcp_servers.altcli_job.args=')).split('=')[1])
+ : JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers.altcli_job.args;
+const d=JSON.parse(readFileSync(mcpArgs[1],'utf8'));
 let prompt='';process.stdin.on('data',c=>prompt+=c);process.stdin.on('end',async()=>{
  const binding=JSON.parse(prompt.slice(prompt.indexOf('Item binding: ')+14));
  const response=await fetch(d.endpoint,{method:'POST',headers:{Authorization:'Bearer '+d.token,Origin:new URL(d.endpoint).origin,'Content-Type':'application/json'},body:JSON.stringify({method:'call',name:'get_attention_item',arguments:{itemId:binding.itemId}})});
  const reply=await response.json(); if(!response.ok)process.exit(2);
  const send=x=>process.stdout.write(JSON.stringify(x)+'\\n');
- send({type:'system',subtype:'init',session_id:sid,tools:['StructuredOutput','mcp__altcli_job__get_attention_item'],mcp_servers:[{name:'altcli_job',status:'connected'}],plugins:[],model:'fixture'});
+ if(codex) {
+   send({type:'thread.started',thread_id:require('node:crypto').randomUUID()}); send({type:'turn.started'});
+   const item={type:'mcp_tool_call',id:'item_1',server:'altcli_job',tool:'get_attention_item'};
+   send({type:'item.started',item}); send({type:'item.completed',item:{...item,status:'completed'}});
+ } else send({type:'system',subtype:'init',session_id:sid,tools:['StructuredOutput','mcp__altcli_job__get_attention_item'],mcp_servers:[{name:'altcli_job',status:'connected'}],plugins:[],model:'fixture'});
  if(reply.data.item.detail==='hold'){setInterval(()=>{},1000);return;}
- send({type:'result',subtype:'success',is_error:false,session_id:sid,structured_output:{itemId:binding.itemId,itemRevision:binding.itemRevision,summary:'Inspect delivery.',likelyCause:'A receipt is missing.',nextSteps:['Inspect the original delivery.'],uncertainties:['Execution is unknown.'],evidence:[{id:reply.evidenceId,note:'Recorded uncertainty.'}],surface:'control_access'}});
+ const result={itemId:binding.itemId,itemRevision:binding.itemRevision,summary:'Inspect delivery.',likelyCause:'A receipt is missing.',nextSteps:['Inspect the original delivery.'],uncertainties:['Execution is unknown.'],evidence:[{id:reply.evidenceId,note:'Recorded uncertainty.'}],surface:'control_access'};
+ if (codex) {
+   send({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(result)}});
+   send({type:'turn.completed'});
+ } else send({type:'result',subtype:'success',is_error:false,session_id:sid,structured_output:result});
 });
 `, { mode: 0o700 });
   const attention = new AttentionService(store.db), host = new NativeBackgroundHost(config, resolve(process.cwd(), '..'));
-  const profile: LaunchProfile = { id: 'fixture', label: 'Background fixture', revision: 1, executable: realProvider ? 'claude' : binary, adapterHint: 'claude',
+  const profile: LaunchProfile = { id: 'fixture', label: 'Background fixture', revision: 1, executable: realProvider ? 'claude' : binary, adapterHint: cli,
     args: realProvider ? ['--model', 'haiku', '--effort', 'low'] : [], enabled: true, purpose: 'background' };
   let clock = Date.now();
   const item: AttentionItem = { id: randomUUID(), key: 'run:fixture', kind: 'run', facets: ['delivery_uncertain'],
@@ -73,7 +85,13 @@ let prompt='';process.stdin.on('data',c=>prompt+=c);process.stdin.on('end',async
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address(); assert.ok(address && typeof address !== 'string'); const origin = `http://127.0.0.1:${address.port}`;
+    if (cli === 'codex') {
+      await assert.rejects(service.preview({ profileId: profile.id }, origin), { code: 'ADAPTER_VERSION' });
+      const preview = { cli, ...await fingerprint(binary), version };
+      store.db.prepare("INSERT INTO background_qualifications VALUES('fixture','qualified',?)").run(JSON.stringify({preview}));
+    }
     const preview = await service.preview({ profileId: profile.id }, origin);
+    assert.match(preview.disclosure, cli === 'codex' ? /Codex/ : /Claude/);
     await service.enable({ id: preview.id, digest: preview.digest, requestId: randomUUID(), confirm: true });
     await service.tick(); clock += 20000; await service.tick();
     assert.equal(service.settings().instance!.status, 'started', service.settings().message);

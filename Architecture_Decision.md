@@ -119,13 +119,13 @@ records the broader proposed architecture from the next-step source. The Global 
 read increment is implemented; [GLOBAL-AI](docs/GLOBAL-AI.md) describes its current
 behavior and outstanding provider/device acceptance. Since October 2 (D56), deterministic
 attention, the Agents tab, role profiles and shared read contracts are also implemented
-([guide](docs/BACKGROUND-ASSISTANT.md)). Background jobs and current AI explanations are implemented locally. Owner-configured phone notices and setup items share the Attention reconciliation transaction. Local Claude Code qualification is specific to Background. See the December 15 amendments to ADR-0021 through ADR-0023. D57 adds confirmed/delegated Background effects and a database Log (schema 24). Source-attributed acceptance
+([guide](docs/BACKGROUND-ASSISTANT.md)). Background jobs and current AI explanations are implemented locally. Owner-configured phone notices and setup items share the Attention reconciliation transaction. Local Codex and Claude Code qualification applies only to Background. The Background wait is configurable independently of phone delivery. See the December 15 amendments to ADR-0021 through ADR-0023. D57 adds confirmed/delegated Background effects and a database Log (schema 24). Source-attributed acceptance
 is preserved in [provenance](docs/SOURCES.md#september-30-next-step-design-source);
 neither these records nor A1 grant delegated authority.
 
 | Record | Responsibility and implementation status |
 | --- | --- |
-| [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md) | Separate Global AI and Background assistant instances, lifecycle, bounded jobs and notifications. Implemented: the Global AI A1 read increment ([guide](docs/GLOBAL-AI.md)) and, per its October 2 amendment, deterministic attention and the Agents tab ([guide](docs/BACKGROUND-ASSISTANT.md)). Implemented locally: the opt-in Background runtime and verified Claude adapter |
+| [ADR-0022](docs/adr/ADR-0022-app-wide-ai-instances.md) | Separate Global AI and Background assistant instances, lifecycle, bounded jobs and notifications. Implemented: the Global AI A1 read increment ([guide](docs/GLOBAL-AI.md)) and, per its October 2 amendment, deterministic attention and the Agents tab ([guide](docs/BACKGROUND-ASSISTANT.md)). Implemented locally: the opt-in Background runtime with Claude Code and locally qualified Codex adapters |
 | [ADR-0023](docs/adr/ADR-0023-app-tools-and-delegated-authority.md) | Shared app tools, authenticated principals and explicit delegated authority. Implemented: read-only tools with output schemas, read principals and the assessment validator. Background has scoped jobs, owner-confirmed or explicitly delegated effects and a durable action Log (D57) |
 
 Optional app-wide assistance is distinct from a mandatory third reviewer,

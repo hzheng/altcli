@@ -79,6 +79,39 @@ test('off by default; reads, preview and enablement launch nothing; one settled 
   const job = await f.claim(); assert.ok(job); assert.equal(f.service.activity().diagnosis, 'active'); assert.equal(f.service.view().attempts[0]!.status, 'claimed');
   assert.deepEqual(await f.claim(), null); assert.equal(f.launches(), 1);
 });
+test('wait edits bind previews, preserve the candidate clock and never revoke a running job or explanation', async () => {
+  const f = fixture(), origin = 'http://127.0.0.1:8787';
+  const change = (settleMs: number, expectedRevision: number) => f.service.saveWait({ settleMs, expectedRevision });
+  assert.equal(f.service.view().limits.settleMs, 20000);
+  const preview = await f.service.preview({ profileId: f.profile.id }, origin);
+  await change(60000, 0);
+  await assert.rejects(change(900000, 0), { code: 'WAIT_CHANGED' });
+  await assert.rejects(f.service.enable({ id: preview.id, digest: preview.digest, requestId: randomUUID(), confirm: true }), { code: 'PREVIEW_CHANGED' });
+  assert.equal(f.restart().settings().enabled, false);
+  assert.equal((await f.service.preview({ profileId: f.profile.id }, origin)).limits.settleMs, 60000);
+  await f.enable(); await f.service.tick(); await f.advance(59999);
+  assert.equal(f.launches(), 0);
+  await f.advance(1); assert.equal(f.launches(), 1);
+  const revision = f.service.settings().revision;
+  await change(900000, 1);
+  assert.equal(await f.claim(), null);
+  await change(62000, 2); await f.advance(2000);
+  const job = await f.claim(); assert.ok(job);
+  await change(300000, 3); await f.complete(job); await change(86400000, 4);
+  assert.equal(f.service.view().explanations.length, 1);
+  assert.equal(f.service.settings().revision, revision);
+  assert.equal(f.restart().view().limits.settleMs, 86400000);
+});
+test('material changes restart the custom wait and resolution skips the provider entirely', async () => {
+  const f = fixture(); await f.service.saveWait({ settleMs: 7000, expectedRevision: 0 });
+  await f.enable(); let probes = 0;
+  const version = f.host.version;
+  f.host.version = async e => { probes++; return version(e); };
+  await f.service.tick(); await f.advance(6000);
+  f.item.sourceVersion++; f.write(); await f.service.tick(); await f.advance(6999);
+  f.item.status = 'resolved'; f.write(); await f.advance(60000);
+  assert.equal(probes, 0); assert.equal(f.launches(), 0); assert.equal(f.service.view().pending, 0);
+});
 test('valid evidence produces a current explanation; repeated polls cannot reassess an unchanged version', async () => {
   const f = fixture(), job = await f.start(); await f.complete(job);
   assert.match(job.prompt, /summary to 300 characters and likelyCause to 600 characters/);
@@ -345,9 +378,10 @@ test('every saved native launch phase after reservation retains uncertainty and 
     for (let i = 0; i < 3; i++) await f.service.tick();
     await assert.rejects(f.control('resume', { confirm: true }), { code: 'BACKGROUND_UNCERTAIN' });
     assert.equal(launches, 1);
-    const { startup: _startup, ...legacy } = state;
+    const { startup: _startup, settleMs: _wait, settleRevision: _revision, ...legacy } = state;
     f.store.db.prepare('UPDATE background_state SET value=? WHERE id=1').run(JSON.stringify(legacy));
     assert.equal(f.service.settings().startup, null); f.restart();
+    assert.equal(f.service.settings().settleMs, 20000); assert.equal(f.service.settings().settleRevision, 0);
     assert.equal(f.service.settings().instance!.status, 'uncertain');
   }
 });

@@ -1,5 +1,13 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkspaceDiscovery } from '../src/contracts/workflow';
+/** Keep the next response pending while checking feedback, then resume the usual fixture or server. */
+export async function whilePending(page: Page, url: string, check: () => Promise<void>) {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url, async route => { await gate; await route.fallback(); }, { times: 1 });
+  try { await check(); } finally { release(); }
+}
+
 /** Opens a disclosure by its summary text unless it is already open; a remembered open state must not be toggled closed. */
 export async function expand(scope: Page | Locator, summary: string | RegExp) {
   const toggle = scope.locator('summary').filter({ hasText: summary }).first();

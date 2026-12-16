@@ -66,7 +66,7 @@ export class GlobalControlPlane extends ControlPlane {
       directory: join(realpathSync(this.config.dataDir), 'background'), profiles: () => this.launches.profiles(),
       enabled: () => this.config.mode === 'tmux' && this.config.inputEnabled && this.config.terminalEnabled === true && this.config.launchEnabled === true,
       launchGuard: work => this.authority.automated(work),
-      installationBusy: target => this.cliInstallations.busy('claude',target),
+      installationBusy: (provider,target) => this.cliInstallations.busy(provider,target),
       withCliAdmission: (profile,target,work) => this.cliInstallations.admit(profile.adapterHint,target,work),
       actions: { ownerToken: this.config.token, execute: (action, signal, started, admitted, grant) => action.operation.kind === 'app'
         ? executeApp(action, signal, admitted, grant, this.config.token, this.config.allowedOrigins)

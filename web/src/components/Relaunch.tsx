@@ -3,13 +3,15 @@ import { useEffect, useRef, useState } from 'react';
 import { api, HttpError } from '../client/api';
 import { useTildify } from '../client/home';
 import type { AgentRecovery, LaunchBatch, LaunchPreview, RelaunchOptions } from '../contracts/launches';
-import { CommandButton } from './CommandActivity';
+import { CommandButton, useCommandField } from './CommandActivity';
 import { Acknowledgement, overrideKey, useLatest, useMounted, type Override } from './Holds';
 
 export function Relaunch({token,projectId,launchId,label,disabled,override,onChanged}:{
   token:string; projectId:string; launchId:string; label:string; disabled:boolean; override:Override|null; onChanged:()=>Promise<void>;
 }) {
   const dialog=useRef<HTMLDialogElement>(null),tilde=useTildify(),mounted=useMounted();
+  const closeButton=useRef<HTMLButtonElement>(null);
+  const conversation=useCommandField('Checking saved conversation'), profile=useCommandField('Checking launch profile');
   const [options,setOptions]=useState<RelaunchOptions|null>(null),[selection,setSelection]=useState('');
   const [profileId,setProfileId]=useState('');
   const [preview,setPreview]=useState<LaunchPreview|null>(null),[progress,setProgress]=useState('');
@@ -109,14 +111,16 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
     void inspect();
     return ()=>{abort.abort();clearTimeout(timer);};
   },[waiting,token,label,selection]);
-  async function dismiss(){
+  function dismiss(){
     setWaiting('');
-    if(result)try{await onChanged();}catch{setError('Could not refresh this session. Recheck its status.');setResult('');setOptions(null);return;}
-    dialog.current?.close();
+    if(!result){dialog.current?.close();return;}
+    return onChanged().then(()=>dialog.current?.close()).catch(()=>{
+      setError('Could not refresh this session. Recheck its status.');setResult('');setOptions(null);
+    });
   }
   return <>
     <CommandButton type="button" disabled={disabled||busy} onClick={begin} activityLabel={`Check ${label} for relaunch`}>Relaunch…</CommandButton>
-    <dialog className="cli-upgrade-dialog" ref={dialog} aria-label={`Relaunch ${label}`} onCancel={event=>{event.preventDefault();if(!busy)void dismiss();}}>
+    <dialog className="cli-upgrade-dialog" ref={dialog} aria-label={`Relaunch ${label}`} onCancel={event=>{event.preventDefault();closeButton.current?.click();}}>
       <h2>Relaunch {label}</h2>
       {review && <>
         <p className="notice">{review.manualNotice}</p>
@@ -128,11 +132,13 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
       {accepted && !review && !result && <p className="fine">Manual input review recorded.</p>}
       {!review && !result && options && (options.conversations.length ? <>
         {!options.current && <p>AltCLI couldn’t verify the current conversation. Choose a saved conversation to resume.</p>}
-        <label>Saved conversation<select value={selection} disabled={busy} onChange={e=>void choose(options,e.target.value,profileId)}>
+        <label>Saved conversation{conversation.pending && <span className="command-spinner" aria-hidden="true"/>}
+          <select value={selection} disabled={busy} aria-busy={conversation.pending || undefined} onChange={e=>void conversation.run(choose(options,e.target.value,profileId))}>
           <option value="">Choose a conversation</option>
           {options.conversations.map(c=><option key={c.id} value={c.id}>{c.id===options.current?'Current · ':''}{new Date(c.at).toLocaleString()} · {c.id}</option>)}
         </select></label>
-        {options.profileChoices && <label>Launch profile<select value={profileId} disabled={busy} onChange={e=>void choose(options,selection,e.target.value)}>
+        {options.profileChoices && <label>Launch profile{profile.pending && <span className="command-spinner" aria-hidden="true"/>}
+          <select value={profileId} disabled={busy} aria-busy={profile.pending || undefined} onChange={e=>void profile.run(choose(options,selection,e.target.value))}>
           <option value="">Choose a matching Codex profile</option>
           {options.profileChoices.profiles.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
         </select></label>}
@@ -148,7 +154,7 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
         <p>{tilde(item.worktree.root)}</p>
         <pre className="cli-command">{JSON.stringify([item.executable,...item.resume!.args])}</pre>
         {preview?.blockers.map(reason=><p key={reason} role="alert">{reason}</p>)}</>}
-      {busy && <p role="status"><span className="command-spinner" aria-hidden="true"/> {progress}</p>}
+      {busy && <p role="status">{!conversation.pending && !profile.pending && <span className="command-spinner" aria-hidden="true"/>} {progress}</p>}
       {error && <p role="alert">{tilde(error)}</p>}
       {unknown && !review && !result && <Acknowledgement label="Relaunch without idle evidence" checked={risk} disabled={disabled||busy} onChange={setRisk} lines={[]}>
         I checked the terminal and {label} is idle. If it is still working, relaunching interrupts its turn.
@@ -161,7 +167,7 @@ export function Relaunch({token,projectId,launchId,label,disabled,override,onCha
         {unknown && !review && !result && !busy &&
           <CommandButton type="button" disabled={disabled||!risk} onClick={continueUnverified}>Continue without idle evidence</CommandButton>}
         {item?.relaunch && <CommandButton type="button" className="primary" disabled={busy||disabled||!!preview?.blockers.length} onClick={confirm}>Confirm relaunch</CommandButton>}
-        <button type="button" disabled={busy} onClick={dismiss}>{result?'Close':'Cancel'}</button>
+        <CommandButton ref={closeButton} type="button" disabled={busy} activityLabel={`Refresh ${label} after relaunch`} onClick={dismiss}>{result?'Close':'Cancel'}</CommandButton>
       </div>
     </dialog>
   </>;

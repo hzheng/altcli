@@ -152,7 +152,7 @@ handoff** in Console or return through **Attention**. [Pause and recovery](docs/
 
 To receive phone links while the browser is closed, configure [Phone notices](docs/SETUP.md#phone-notices)
 under **Settings → Host configuration**. Delivery is off by default and works with Background disabled.
-**Agents → CLI installations → Claude Code** also lets the owner qualify a local release for Background.
+**Agents → CLI installations** lets the owner qualify a local Codex or Claude Code release for Background.
 
 **Automatic agent recovery** is on by default. After a restart, AltCLI can reopen a
 confirmed missing, recovery-ready agent under its last verified tmux name using its
@@ -164,7 +164,7 @@ preview a fresh recreation. A replacement agent cannot inherit a running assignm
 
 Under **Agents**, **Helper** is an interactive Codex or Claude Code session with
 read-only AltCLI tools. **Background assistant** can investigate Attention items with
-Claude when enabled. App actions and host commands need your confirmation or a saved
+Codex or Claude Code when enabled. Set **Wait before investigating** in Background Settings to give yourself time to resolve issues. Phone notices still go out immediately. App actions and host commands need your confirmation or a saved
 permission. Review requests and outcomes in **Log**. [Helper guide](docs/GLOBAL-AI.md) · [Background assistant guide](docs/BACKGROUND-ASSISTANT.md)
 
 ## Finish a task

@@ -615,8 +615,8 @@ profile and confirm its launch to ask about this host’s runs, workspaces,
 Attention items and built-in documentation. Its AltCLI tools are read-only.
 [Helper guide](GLOBAL-AI.md)
 
-**Background assistant** is off by default. Enable a supported Claude profile
-to investigate eligible Attention items. Each job receives scoped evidence.
+**Background assistant** is off by default. Enable a qualified Codex or Claude Code profile
+to investigate eligible Attention items. **Settings → Wait before investigating** defaults to 20 seconds and leaves phone notices independent. Each job receives scoped evidence.
 The assistant can propose an app action or host command. In **Log**, inspect the
 request and approve or deny it. The owner can also save separate permissions
 for future app actions, host commands, and readiness or risk decisions. Host

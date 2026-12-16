@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { WorkflowState, HookEvent, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { chooseAfter, openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, chooseLayout, expandAgents, expandWorktree, editSettings, expand, expandActivity, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences } from './ui';
+import { chooseAfter, openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, chooseLayout, expandAgents, expandWorktree, editSettings, expand, expandActivity, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences, whilePending } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 test.describe.configure({ mode: 'serial' });
@@ -733,7 +733,13 @@ test('unregistered agents are immediately usable; inline name saves on Enter and
   await expect(detail.getByLabel('Include demo')).toBeChecked();
   const original = (await state(request)).sessions.find((session) => session.identity.paneId === '%3')!;
   const name = detail.getByLabel('Name for Codex %3'); await expect(name).toHaveValue('demo');
-  await name.fill('Other Codex'); await name.press('Enter');
+  await name.fill('Other Codex');
+  await whilePending(page, '**/api/v1/sessions/*', async () => {
+    await name.press('Enter');
+    await expect(name).toHaveAttribute('aria-busy', 'true');
+    await expect(detail.locator('small .command-spinner')).toBeVisible();
+  });
+  await expect(name).not.toHaveAttribute('aria-busy', 'true');
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Renamed "demo" to "Other Codex"');
   await name.fill('Cancelled'); await name.press('Escape'); await expect(name).toHaveValue('Other Codex');
   expect((await state(request)).sessions.find((session) => session.id === original.id)!.label).toBe('Other Codex');
@@ -1186,7 +1192,13 @@ test('checkboxes save solo, pair and larger groups without silently truncating s
   await expect(detail.getByRole('checkbox')).toHaveCount(3);
   await expect(detail.getByLabel('Include Codex', { exact: true })).toBeChecked();
   await expect(detail.getByLabel('Include Claude Code', { exact: true })).toBeChecked();
-  await detail.getByLabel('Include Third', { exact: true }).check();
+  const third = detail.getByLabel('Include Third', { exact: true });
+  await whilePending(page, '**/api/v1/groups/*', async () => {
+    await third.check();
+    await expect(third).toHaveAttribute('aria-busy', 'true');
+    await expect(detail.getByLabel('Include Codex', { exact: true })).not.toHaveAttribute('aria-busy', 'true');
+  });
+  await expect(third).not.toHaveAttribute('aria-busy', 'true');
   await expect.poll(() => saved.length).toBe(1); expect(saved[0]!.members).toEqual(['codex', 'claude', 'third']);
   await expect(detail).toContainText('Group · 3 agents');
   await openTab(page, 'Console');

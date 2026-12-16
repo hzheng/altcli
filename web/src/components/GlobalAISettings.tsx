@@ -33,8 +33,8 @@ const COPY: Record<Purpose, { name: string; region: string; first: string; intro
   helper: { name: 'Helper', region: 'Helper profiles', first: GLOBAL_AI_PROFILE_LABEL, clis: ['codex', 'claude'],
     intro: 'Each Helper profile names a CLI, Codex or Claude Code, with a model and reasoning effort. Chat starts a conversation with the one you choose, and Session can restart with another. Saving never launches anything: Chat previews the exact command and asks you to confirm.',
     deleted: 'A running Helper conversation keeps going.', saved: label => `Saved “${label}”. Choose it in Chat to start a conversation; nothing was launched.` },
-  background: { name: 'Background', region: 'Background assistant profiles', first: 'Background', clis: ['claude'],
-    intro: 'A Background assistant profile names Claude Code with a model and reasoning effort, for investigation and authorized actions. Codex is not yet a verified Background adapter. Choose this profile in Background Settings, preview its data sharing and limits, then explicitly enable it. Saving a profile launches and enables nothing.',
+  background: { name: 'Background', region: 'Background assistant profiles', first: 'Background', clis: ['claude', 'codex'],
+    intro: 'Choose Claude Code or Codex and set the model and reasoning effort for investigations. Codex and unlisted Claude releases need local qualification in CLI installations. Choose this profile in Background Settings, preview its data sharing and limits, then explicitly enable it. Saving a profile launches and enables nothing.',
     deleted: 'The recorded Background instance keeps its bound profile; stop it before choosing another.', saved: label => `Saved “${label}”. Preview and enable it in Background Settings; nothing was launched or enabled.` },
 };
 
@@ -67,7 +67,7 @@ export function GlobalAISettings({ token, config, enabled, onSaved, installation
   const executable = override ?? cli;
   const inherited = installations.find(i=>i.cli===cli)?.default.path ?? cli;
   const args = cli === 'claude' ? [...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])]
-    : [...new Set(['--no-daemon', ...flags]), ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : [])];
+    : [...(purpose === 'helper' ? new Set(['--no-daemon', ...flags]) : []), ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort=${effort}`] : [])];
   const invalid = !!model && !GLOBAL_AI_MODEL.test(model);
   const missing = !config || purpose !== 'helper' ? [] : [config.mode !== 'tmux' && 'ALTCLI_ADAPTER=tmux', !config.inputEnabled && 'ALTCLI_ENABLE_INPUT',
     !config.terminalEnabled && 'ALTCLI_ENABLE_TERMINAL', !config.launchEnabled && 'ALTCLI_ENABLE_AGENT_LAUNCH'].filter(Boolean);
@@ -109,7 +109,7 @@ export function GlobalAISettings({ token, config, enabled, onSaved, installation
         <label>CLI<select value={cli} onChange={e => show(selected, e.target.value as Cli, label)}>
           {copy.clis.map(c => <option key={c} value={c}>{CLIS[c].name}</option>)}</select></label>
         {purpose === 'helper' ? <p className="fine">{enforcement}</p>
-          : <p className="fine">Background jobs use scoped AltCLI tools and structured output. The adapter disables built-in tools and inherited customizations, and checks each invocation.</p>}
+          : <p className="fine">Background jobs use scoped AltCLI tools and structured output. AltCLI restricts native tools and checks each invocation.</p>}
         <label>Model<input value={model} maxLength={128} placeholder={purpose === 'background' ? `${cliName} default` : `${cliName}'s configured default`} onChange={e => setModel(e.target.value)} /></label>
         {invalid && <p className="warning-text" role="alert">A model name uses only letters, digits and . _ : / - and starts with a letter or digit.</p>}
         <label>Reasoning effort<select value={effort} onChange={e => setEffort(e.target.value)}>

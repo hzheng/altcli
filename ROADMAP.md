@@ -120,6 +120,8 @@ each behavior. The numeric limits explicitly marked proposed still need validati
 
 ### W0 · Qualify a Claude Code release locally
 
+Local qualification now also covers Codex. Each Codex installation needs both owner-confirmed
+probes. The owner can set the investigation wait independently of phone notices.
 The built-in list in `web/scripts/background-native.mjs` covers Claude Code 2.1.288 and
 2.1.289. Manual probes still require a listed version. A confirmed local probe pins the absolute executable.
 Use **Qualify this release for Background** in CLI installations and from the version

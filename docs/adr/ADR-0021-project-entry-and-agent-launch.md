@@ -253,11 +253,11 @@ external panes remain available for live management.
 
 ## December 15 amendment on Claude Code qualification
 
-A confirmed two-minute preview can reserve one resolved Claude installation for two fixed
+A confirmed two-minute preview can reserve one resolved Claude Code or Codex installation for two fixed
 synthetic probes. Preview, confirmation and both probes use no worktree, so only server-wide
 manual input holds apply. Qualification leaves all input records and the Background runner's
 launch guard intact. Recheck selection, path, file identity, version and streamed SHA-256.
-Exclude conflicting upgrades in both directions. Preserve private start receipts for the
+Bind profiles, consent and results to the selected provider. Older records belong to Claude Code. Exclude conflicting upgrades in both directions. Preserve private start receipts for the
 wrapper, detached provider and action fixture until all groups settle. Uncertainty survives
 restart. Owner inspection can release a failed attempt only after verified settlement.
 [CLI installations](../SETUP.md#cli-installations) describes the owner controls.

@@ -263,7 +263,7 @@ Also implemented ([BACKGROUND-ASSISTANT](BACKGROUND-ASSISTANT.md)):
 - read principals that the transport sets and model input cannot widen;
 - output schemas the host enforces on every read reply;
 - a strict assessment validator;
-- one explicitly enabled Background tmux instance with bounded Claude jobs and separate runner/job capabilities;
+- one explicitly enabled Background tmux instance with bounded Codex or Claude Code jobs and separate runner/job capabilities;
 - proposed app requests and host commands, admitted only after exact interactive confirmation or saved category permissions;
 - a SQLite audit of jobs, tool calls, proposals, authorization, execution receipts and inspection decisions, available in **Background → Log**.
 
@@ -300,7 +300,10 @@ about an existing agent’s readiness. Incomplete process evidence keeps the hol
 authentication or billing is permitted by this design.
 
 An app-tool allowlist, infrastructure role or separate tmux socket is not an OS sandbox. Background's native Claude tools, hooks and
-plugins are disabled. An authorized host command nevertheless has the host user's filesystem and network access, including outside its
+plugins are disabled. Codex uses read-only, ephemeral exec with user configuration, hooks, plugins,
+shell and web search disabled. Global Codex instructions may still be included. Both the qualification and
+enablement previews disclose this. Only the job's scoped MCP capability can reach its AltCLI tools.
+An authorized host command nevertheless has the host user's filesystem and network access, including outside its
 working directory and to AltCLI's files. The log records requested operations and bounded results, not every child system call; it is
 not tamper-proof against an authorized same-user program. Host command permission defaults to **Ask every time**. Settings and exact
 command confirmations disclose this access before authorization. Do not exempt whole process-name classes from

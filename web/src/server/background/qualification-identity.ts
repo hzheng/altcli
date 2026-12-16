@@ -3,12 +3,12 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
-import { VERIFIED_CLAUDE_VERSIONS } from '../../../scripts/background-native.mjs';
+import { providerForVersion, VERIFIED_CLAUDE_VERSIONS } from '../../../scripts/background-native.mjs';
 import type { QualificationIdentity } from '../../contracts/qualifications.ts';
 import { executableFile } from '../cli-defaults.ts';
 import { GlobalAIError } from '../global-ai/reads.ts';
 
-export const changed = () => new GlobalAIError('PROFILE_CHANGED','The Claude executable or selection changed. Preview again.');
+export const changed = () => new GlobalAIError('PROFILE_CHANGED','The Background executable or selection changed. Preview again.');
 export function verifyFile(path: string, fileId: QualificationIdentity['fileId']) {
   const file = executableFile(path);
   if (file.realpath !== path || !isDeepStrictEqual(file.fileId,fileId)) throw changed();
@@ -34,5 +34,7 @@ export function localApproval(db: Database.Database, identity: Approval): string
 }
 export const builtin = (version:string) => VERIFIED_CLAUDE_VERSIONS.includes(version);
 export function unsupported(version: string) {
+  if (providerForVersion(version) === 'codex') return new GlobalAIError('ADAPTER_VERSION',
+    `Detected ${version}. Codex requires local qualification. Run both checks in CLI installations → Codex.`);
   return new GlobalAIError('ADAPTER_VERSION',`Detected ${version}. Background supports ${VERIFIED_CLAUDE_VERSIONS.join(' or ')}. Other versions need a native capability probe. Qualify this release in CLI installations.`);
 }

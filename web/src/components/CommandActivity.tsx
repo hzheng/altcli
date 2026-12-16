@@ -9,6 +9,17 @@ export const CommandActivityContext = createContext<{ track: Track; reportWorkSt
 export const useTrackCommand = () => useContext(CommandActivityContext).track;
 export const useReportWorkStarted = () => useContext(CommandActivityContext).reportWorkStarted;
 
+/** Track just the field that triggered a request, even when its siblings are also disabled. */
+export function useCommandField(label: string) {
+  const track = useTrackCommand();
+  const [pending, setPending] = useState(false);
+  function run(work: Promise<unknown>) {
+    setPending(true);
+    return track(label, work).finally(() => setPending(false));
+  }
+  return { pending, run };
+}
+
 /** A request belongs to the unlocked console even if the control that started it unmounts. */
 export function useCommandList() {
   const [pending, setPending] = useState<{ label: string }[]>([]);

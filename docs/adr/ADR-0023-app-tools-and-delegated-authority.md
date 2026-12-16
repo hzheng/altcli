@@ -145,6 +145,6 @@ with SQLite audit records. Physical-device and production-data acceptance remain
 ## December 15 amendment on owner controls
 
 Helper may read setup and upgrade issues. No action grant or saved policy authorizes
-notification settings, synthetic test sends or executable qualification decisions.
+notification settings, the investigation wait, synthetic test sends or executable qualification decisions for either provider.
 Project navigation and phone links confer no action authority. Approval inside the isolated
 qualification fixture is limited to its exact temporary write. It cannot authorize host jobs.

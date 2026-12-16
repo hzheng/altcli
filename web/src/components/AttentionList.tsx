@@ -124,7 +124,7 @@ export function AttentionList({ linkedIssue, token, feed, stale, onOpen, onChang
     </li>)}</ul>}
     {wanted && !full && <p className="fine" role="status">{reading ? `Reading all ${feed.open} open items…` : 'Showing the newest open items.'}</p>}
     {feed.truncated && (expanded
-      ? <button type="button" className="quiet" onClick={() => setExpanded(false)}>Show only the newest {feed.items.length}</button>
+      ? <button type="button" className="quiet" aria-busy={(reading && !full) || undefined} onClick={() => setExpanded(false)}>Show only the newest {feed.items.length}</button>
       : <button type="button" className="quiet" disabled={busy} onClick={() => setExpanded(true)}>Show all {feed.open} open items</button>)}
     {!!feed.recent.length && <details className="attention-recent"><summary>Recently resolved ({feed.recent.length})</summary>
       <ul>{feed.recent.map(item => <li key={item.id}><strong>{item.title}</strong> · {subjectOf(item)}<p className="fine">{item.resolution} · {item.resolvedAt && timeOf(item.resolvedAt)}</p></li>)}</ul>

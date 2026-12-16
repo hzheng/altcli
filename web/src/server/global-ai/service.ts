@@ -12,11 +12,15 @@ import { observationBusy } from '../observation.ts';
 export function helperProfileArgs(profile: LaunchProfile): string[] {
   return profile.adapterHint === 'claude' ? claudeProfileArgs(profile) : codexProfileArgs(profile);
 }
-/** A Background assistant profile records only a direct Claude Code program, model and effort, verified for unattended structured
- * jobs. The host composes every restriction itself, so other arguments are refused, never dropped.
- * Codex is not a Background adapter until it passes the same probe. Saving a profile launches nothing. */
+/** Only the provider, model and effort are configurable. The host owns the non-interactive invocation. */
 export function backgroundProfileArgs(profile: LaunchProfile): string[] {
-  if (profile.adapterHint !== 'claude') throw new GlobalAIError('PROFILE_UNSUPPORTED', 'Background assistant profiles use Claude Code for now. Codex is not yet a verified Background adapter.');
+  if (profile.adapterHint === 'codex') {
+    if (!profile.args.some(arg => arg === '--no-daemon' || arg === '--no-alt-screen')) {
+      try { return codexProfileArgs(profile); } catch { /* Report the Background restrictions below. */ }
+    }
+    throw new GlobalAIError('PROFILE_ARGUMENT', 'Use a direct codex executable with only a model and model_reasoning_effort for Background.');
+  }
+  if (profile.adapterHint !== 'claude') throw new GlobalAIError('PROFILE_UNSUPPORTED', 'Choose Claude Code or Codex for Background.');
   try { return claudeProfileArgs(profile); }
   catch { throw new GlobalAIError('PROFILE_ARGUMENT', 'A Background assistant profile is a direct claude executable with only --model and --effort; AltCLI adds the read-only job arguments itself.'); }
 }

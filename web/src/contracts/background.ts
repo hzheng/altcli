@@ -25,7 +25,10 @@ export const BACKGROUND_LIMITS: BackgroundLimits = {
   active: 1, settleMs: 20000, startsPerHour: 10, spacingMs: 30000, deadlineMs: 120000,
   toolCalls: 12, evidenceBytes: 65536, assessmentBytes: 8192, stdoutBytes: 1048576, pending: 100, failures: 3, history: 200,
 };
+export const MAX_SETTLE_SECONDS = 86400;
+export type BackgroundProvider = 'codex' | 'claude';
 export interface BackgroundSettings {
+  settleMs: number; settleRevision: number;
   revision: number; enabled: boolean; paused: boolean; needsInspection: boolean; failures: number;
   startup: { state: 'deferred' | 'invalid'; code: string; since: string } | null;
   instance: BackgroundInstance | null; message: string;
@@ -43,6 +46,7 @@ export interface BackgroundReceipt {
   status: 'succeeded' | 'failed' | 'canceled'; category: string; assessment: unknown;
 }
 export interface BackgroundJob {
+  provider: BackgroundProvider;
   id: string; executable: string; directory: string; sessionId: string; deadlineMs: number; args: string[]; prompt: string;
 }
 export type BackgroundRunnerInput = { method: 'poll' } | { method: 'control'; attemptId: string }

@@ -1591,10 +1591,10 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <h2>Host configuration</h2>
         {config && <>
           <p className="muted">{config.inputEnabled ? 'Recovery and Stage relay changes save immediately for everyone using this host.' : 'Host input is disabled. These preferences are read-only.'}</p>
-          <label className="readiness"><input type="checkbox" checked={savingPreference?.setting === 'autoRecovery' ? savingPreference.enabled : state?.autoRecovery ?? config.autoRecovery} disabled={!!savingPreference || !state || !config.inputEnabled}
+          <label className="readiness"><input type="checkbox" aria-busy={savingPreference?.setting === 'autoRecovery' || undefined} checked={savingPreference?.setting === 'autoRecovery' ? savingPreference.enabled : state?.autoRecovery ?? config.autoRecovery} disabled={!!savingPreference || !state || !config.inputEnabled}
             onChange={e => void commands.track('Saving host preference', saveHostPreference({ setting: 'autoRecovery', enabled: e.target.checked }))} />Automatic agent recovery</label>
           <p className="fine">Reopen missing AltCLI agents under their last tmux names using the last saved conversation. A switch just before shutdown may have gone unrecorded.</p>
-          <label className="readiness"><input type="checkbox" checked={savingPreference?.setting === 'legacyEnabled' ? savingPreference.enabled : state?.legacyEnabled ?? config.legacyEnabled} disabled={!!savingPreference || !state || !config.inputEnabled}
+          <label className="readiness"><input type="checkbox" aria-busy={savingPreference?.setting === 'legacyEnabled' || undefined} checked={savingPreference?.setting === 'legacyEnabled' ? savingPreference.enabled : state?.legacyEnabled ?? config.legacyEnabled} disabled={!!savingPreference || !state || !config.inputEnabled}
             onChange={e => void commands.track('Saving host preference', saveHostPreference({ setting: 'legacyEnabled', enabled: e.target.checked }))} />Stage relay availability</label>
           <p className="fine">Allow new Stage relay runs on eligible branches. Active runs keep their original policy.</p>
           {savingPreference && <p role="status">Saving preference…</p>}
@@ -1676,7 +1676,7 @@ export function Console({ initialTab, initialKind }: { initialTab?: Tab; initial
         <nav className="section-tabs settings-tabs" aria-label="Background assistant sections">
           {BACKGROUND_SECTIONS.map(([id, name]) => <button type="button" key={id} className={backgroundSection === id ? 'selected' : ''} aria-pressed={backgroundSection === id} onClick={() => setBackgroundSection(id)}>{name}</button>)}</nav>
         {tab === 'agents' && agentKind === 'background' && backgroundSection !== 'profiles'
-          && <BackgroundAssistant onInstallations={()=>openInstallations('claude')} linkedIssue={linkedIssue} token={token} section={backgroundSection} feed={state.attention} stale={stale} onOpen={openDestination} onChanged={refresh} />}
+          && <BackgroundAssistant onInstallations={openInstallations} linkedIssue={linkedIssue} token={token} section={backgroundSection} feed={state.attention} stale={stale} onOpen={openDestination} onChanged={refresh} />}
         {backgroundSection === 'profiles' && <GlobalAISettings installations={installations} onInstallations={openInstallations} purpose="background" token={token} config={config} enabled={config?.launchEnabled === true && state.inputEnabled === true}
           onSaved={() => {}} />}
       </div>

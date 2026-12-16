@@ -45,7 +45,7 @@ export function LaunchCleanup({restoreAvailable,deadSessionName,recreateEnabled,
       <dialog ref={dialog} className="dead-session-dialog" aria-label={title}
         onCancel={e=>{if(busy)e.preventDefault();else dismiss();}}>
         <h2>{title}</h2>
-        {busy&&!preview&&!lost&&<p role="status">Checking the tmux session…</p>}
+        {busy&&!preview&&!lost&&<p role="status"><span className="command-spinner" aria-hidden="true" /> Checking the tmux session…</p>}
         {confirmation}
         {!preview&&<button type="button" disabled={busy} onClick={dismiss}>Close</button>}
       </dialog>

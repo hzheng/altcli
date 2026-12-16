@@ -1,5 +1,5 @@
 'use client';
-import { CommandButton } from './CommandActivity';
+import { CommandButton, useCommandField } from './CommandActivity';
 import { useState } from 'react';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
@@ -19,6 +19,7 @@ export function DirectoryAgents(props: Props) {
 function DirectoryRoster({ agents, manualSessions, token, enabled, disabled, terminalEnabled, clientInstanceId, onChanged }: Props) {
   const tilde = useTildify();
   const [preview, setPreview] = useState<PaneAdoptionPreview | null>(null);
+  const profile = useCommandField('Checking launch profile');
   const [release, setRelease] = useState<string | null>(null);
   const [view, setView] = useState<{ id: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,9 +48,11 @@ function DirectoryRoster({ agents, manualSessions, token, enabled, disabled, ter
   </>;
   const locked = busy || disabled;
   const previewAgent = (a: DirectoryAgent | PaneAdoptionPreview, profileId?: string) => act(async () => {
-    setPreview(null);
+    if (!profileId) setPreview(null);
     const scope = a.projectId && a.worktreeId ? { projectId: a.projectId, worktreeId: a.worktreeId, profileId } : { directory: 'directory' in a ? a.directory : a.checkout };
-    setPreview(await api<PaneAdoptionPreview>(token, 'pane-adoptions/preview', { body: { ...scope, identity: a.identity, cliPid: a.cliPid } }));
+    try {
+      setPreview(await api<PaneAdoptionPreview>(token, 'pane-adoptions/preview', { body: { ...scope, identity: a.identity, cliPid: a.cliPid } }));
+    } catch (error) { setPreview(null); throw error; }
   });
   return <>
     {!!external.length && <section aria-label="External agents"><h3>External agents</h3>
@@ -60,8 +63,9 @@ function DirectoryRoster({ agents, manualSessions, token, enabled, disabled, ter
       {pending && <div className="confirm"><h3>Add {pending.sessionName} to AltCLI?</h3>
         <p>{pending.provider === 'codex' ? 'Codex' : 'Claude'} · {pending.identity.paneId} · PID {pending.cliPid} · <span className="mono">{tilde(pending.checkout)}</span></p>
         {pending.conversationId && <p>Conversation <code>{pending.conversationId}</code></p>}
-        {pending.profileChoices && <label>Launch profile<select disabled={locked} value={pending.recoveryProfile?.id ?? ''}
-          onChange={e => void previewAgent(pending, e.target.value)}>
+        {pending.profileChoices && <label>Launch profile{profile.pending && <span className="command-spinner" aria-hidden="true" />}
+          <select disabled={locked} value={pending.recoveryProfile?.id ?? ''} aria-busy={profile.pending || undefined}
+          onChange={e => void profile.run(previewAgent(pending, e.target.value))}>
           <option value="" disabled>Choose a matching Codex profile</option>
           {pending.profileChoices.profiles.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select></label>}

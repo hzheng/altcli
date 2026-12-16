@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
+import type { BackgroundProvider } from '../../contracts/background.ts';
 import type { LaunchProfile } from '../../contracts/launches.ts';
 import type { Qualification, QualificationIdentity, QualificationList, QualificationPreview, QualificationStep } from '../../contracts/qualifications.ts';
 import { AppError } from '../../core/errors.ts';
@@ -25,7 +26,16 @@ type Attempt = Qualification & { probe: Probe|null };
 const visible = ({probe:_,...record}: Attempt): Qualification => structuredClone(record);
 const stale = () => new AppError('QUALIFICATION_CHANGED','The executable, profile or confirmation changed. Preview again.',409);
 const now = () => new Date().toISOString();
-const disclosure = 'Run two local Claude Code checks with your configured login and allowance. The first reads synthetic evidence. The second proposes one temporary file write and tests fixture approval twice. No workspace inputs, Background enablement or restart approval.';
+export function qualificationCli(cli: string): BackgroundProvider {
+  if (cli !== 'claude' && cli !== 'codex') throw new AppError('CLI_NAME','Choose Claude Code or Codex for local qualification.',404);
+  return cli;
+}
+function disclosure(cli: BackgroundProvider) {
+  const provider = cli === 'codex' ? 'Codex' : 'Claude Code';
+  const context = cli === 'codex' ? ' Codex skips user config.toml but can include global AGENTS.md instructions.' : '';
+  return `Run two local ${provider} checks with your configured login and allowance.${context} The first reads synthetic evidence. The second proposes one temporary file write and tests fixture approval twice. No workspace inputs, Background enablement or restart approval.`;
+}
+const providerFilter = "coalesce(json_extract(value,'$.preview.cli'),'claude')=?";
 export class Qualifications {
   private readonly services: Services;
   private readonly root: string;
@@ -46,13 +56,13 @@ export class Qualifications {
     requireOwner(config.inputEnabled && !!config.launchEnabled);
     if (this.closing || config.mode!=='tmux') throw new AppError('QUALIFICATION_DISABLED','Local qualification requires a running native host.',409);
   }
-  private profiles() { return this.services.profiles().filter(p=>p.enabled && p.purpose==='background' && p.adapterHint==='claude'); }
+  private profiles(cli: BackgroundProvider) { return this.services.profiles().filter(p=>p.enabled && p.purpose==='background' && p.adapterHint===cli); }
   private query(clause: string,...args: string[]): Attempt | undefined {
     const row = this.db.prepare('SELECT value FROM background_qualifications '+clause+' ORDER BY rowid DESC LIMIT 1').pluck().get(...args);
     return typeof row==='string' ? JSON.parse(row) : undefined;
   }
-  private read(id: string) {
-    const op=this.query('WHERE id=?',requestId(id));
+  private read(id: string, cli: BackgroundProvider) {
+    const op=this.query('WHERE id=? AND '+providerFilter,requestId(id),cli);
     if (!op) throw new AppError('QUALIFICATION_UNKNOWN','Unknown qualification attempt.',404);
     return op;
   }
@@ -60,40 +70,40 @@ export class Qualifications {
     if (!this.db.prepare('UPDATE background_qualifications SET status=?,value=? WHERE id=? AND status=?')
       .run(op.status,JSON.stringify(op),op.preview.requestId,expected).changes) throw stale();
   }
-  get(id:string) { requireOwner(); return visible(this.read(id)); }
-  list(): QualificationList {
+  get(id:string,cli:BackgroundProvider='claude') { requireOwner(); return visible(this.read(id,cli)); }
+  list(cli:BackgroundProvider='claude'): QualificationList {
     requireOwner();
-    const latest = this.query('');
-    const rows = this.db.prepare("SELECT value FROM background_qualifications WHERE status='qualified' ORDER BY rowid DESC").pluck().all() as string[];
-    return {latest:latest ? visible(latest) : null,approvals:rows.map(row=>visible(JSON.parse(row))),profiles:this.profiles().map(({id,label})=>({id,label}))};
+    const latest = this.query('WHERE '+providerFilter,cli);
+    const rows = this.db.prepare(`SELECT value FROM background_qualifications WHERE status='qualified' AND ${providerFilter} ORDER BY rowid DESC`).pluck().all(cli) as string[];
+    return {latest:latest ? visible(latest) : null,approvals:rows.map(row=>visible(JSON.parse(row))),profiles:this.profiles(cli).map(({id,label})=>({id,label}))};
   }
-  private select(profileId: string|null) {
-    const profile = profileId===null ? null : this.profiles().find(p=>p.id===profileId);
-    if (profileId!==null && !profile) throw new AppError('PROFILE_UNKNOWN','Select a current Claude Background profile.');
+  private select(profileId: string|null, cli: BackgroundProvider) {
+    const profile = profileId===null ? null : this.profiles(cli).find(p=>p.id===profileId);
+    if (profileId!==null && !profile) throw new AppError('PROFILE_UNKNOWN','Select a current Background profile for this CLI.');
     if (profile) this.services.host.args(profile);
-    const {launcher,realpath,source}=this.services.host.selection(profile?.executable ?? 'claude');
-    return {profileId,profileRevision:profile?.revision ?? null,defaultRevision:source?.revision ?? null,launcher,realpath};
+    const {launcher,realpath,source}=this.services.host.selection(profile?.executable ?? cli);
+    return {cli,profileId,profileRevision:profile?.revision ?? null,defaultRevision:source?.revision ?? null,launcher,realpath};
   }
   private check(p: QualificationIdentity) {
-    const current=this.select(p.profileId);
+    const current=this.select(p.profileId,p.cli ?? 'claude');
     if (Object.keys(current).some(k=>current[k as keyof typeof current]!==p[k as keyof typeof current])) throw stale();
     verifyFile(p.realpath,p.fileId);
   }
-  private async identity(profileId:string|null, reserved=false) {
-    const selection=this.select(profileId);
+  private async identity(profileId:string|null, cli:BackgroundProvider, reserved=false) {
+    const selection=this.select(profileId,cli);
     if (!reserved) this.services.installations.assertQualificationAvailable(selection.realpath);
     const file = await fingerprint(selection.realpath);
-    const version = await this.services.host.version(selection.realpath);
+    const version = await this.services.host.version(selection.realpath,cli);
     const identity = {...selection,...file,version};
     this.check(identity);
     return identity;
   }
   private async revalidate(p:QualificationPreview,reserved=false) {
-    const identity=await this.identity(p.profileId,reserved);
-    if (hash({...identity,requestId:p.requestId,expiresAt:p.expiresAt,disclosure})!==p.digest) throw stale();
+    const identity=await this.identity(p.profileId,p.cli ?? 'claude',reserved);
+    if (hash({...identity,requestId:p.requestId,expiresAt:p.expiresAt,disclosure:disclosure(identity.cli)})!==p.digest) throw stale();
     this.check(p);
   }
-  async preview(input: unknown) {
+  async preview(input: unknown,cli:BackgroundProvider='claude') {
     this.enabled();
     const b=terminalFields(input,['profileId']);
     if (b.profileId!==null && (typeof b.profileId!=='string' || !b.profileId)) throw new AppError('INVALID_INPUT','Choose the default or a profile.');
@@ -101,7 +111,7 @@ export class Qualifications {
     if (this.previews.size>=32) throw new AppError('PREVIEW_LIMIT','Let previous previews expire.',409);
     const profileId=b.profileId;
     let identity:QualificationIdentity;
-    try { identity=await this.services.launchGuard(()=>this.identity(profileId)); }
+    try { identity=await this.services.launchGuard(()=>this.identity(profileId,cli)); }
     catch (error) {
       if (error instanceof GlobalAIError) throw new AppError(error.code,error.message,error.status);
       if (error instanceof AppError) throw error;
@@ -110,24 +120,24 @@ export class Qualifications {
     this.services.installations.assertQualificationAvailable(identity.realpath);
     if (builtin(identity.version) || localApproval(this.db,identity))
       throw new AppError('ALREADY_SUPPORTED',builtin(identity.version) ? 'This release has built-in support.' : 'This executable already has local approval.',409);
-    const value={...identity,requestId:randomUUID(),expiresAt:new Date(Date.now()+120000).toISOString(),disclosure};
+    const value={...identity,requestId:randomUUID(),expiresAt:new Date(Date.now()+120000).toISOString(),disclosure:disclosure(cli)};
     const p={...value,digest:hash(value)};
     this.previews.set(p.requestId,p);
     return structuredClone(p);
   }
-  async confirm(input: unknown) {
+  async confirm(input: unknown,cli:BackgroundProvider='claude') {
     this.enabled();
     const b=terminalFields(input,['requestId','digest','confirm']), id=requestId(b.requestId);
     if (b.confirm!==true) throw stale();
     const existing = () => {
       const op=this.query('WHERE id=?',id);
-      if (op && op.preview.digest!==b.digest) throw stale();
+      if (op && ((op.preview.cli ?? 'claude')!==cli || op.preview.digest!==b.digest)) throw stale();
       return op;
     };
     const prior=existing();
     if (prior) return visible(prior);
     const p=this.previews.get(id);
-    if (!p || p.digest!==b.digest || Date.parse(p.expiresAt)<=Date.now()) throw stale();
+    if (!p || p.cli!==cli || p.digest!==b.digest || Date.parse(p.expiresAt)<=Date.now()) throw stale();
     await privateDirectory(this.root);
     if (await resolveWorktree(this.root)) throw new AppError('APP_DIRECTORY','Qualification must run outside Git.',409);
     try { await this.services.launchGuard(()=>this.revalidate(p)); }
@@ -181,10 +191,10 @@ export class Qualifications {
           probe.completed=!!result;
           return {result,probe};
         });
+        if (!result) throw new Error('Probe failed.');
         const issue=inspectGroups(probe);
         if (issue) return this.interrupt(op,issue);
         op.probe=null;
-        if (!result) throw stale();
         Object.assign(step,result,{status:'passed',endedAt:now()});
         this.save(op,'running');
       }
@@ -195,23 +205,28 @@ export class Qualifications {
         op.status='qualified'; op.endedAt=now(); op.message='Both checks passed. Local approval applies only to these bytes, path and version.';
         this.save(op,'running');
       }).immediate();
-    } catch {
+    } catch (error) {
       const issue=op.probe && inspectGroups(op.probe);
       if (issue) return this.interrupt(op,issue);
-      this.fail(op,'running');
+      this.fail(op,'running',error);
     }
     this.remove(op);
   }
-  private fail(op:Attempt,expected:'running'|'interrupted') {
+  private fail(op:Attempt,expected:'running'|'interrupted',error?:unknown) {
+    const failure=op.probe?.failure;
     const step=op.steps.at(-1);
-    if (step?.status==='running') { step.status='failed'; step.endedAt=now(); }
-    op.status='failed'; op.endedAt=now(); op.message='Qualification did not complete or the executable changed. No approval granted.';
+    if (step?.status==='running') { step.status='failed'; step.endedAt=now(); step.calls=failure?.calls ?? null; }
+    const changed=(error instanceof AppError && error.code==='QUALIFICATION_CHANGED') ||
+      (error instanceof GlobalAIError && error.code==='PROFILE_CHANGED');
+    const reason=failure?.message ?? (expected==='interrupted' ? 'The interrupted check was released after inspection.' :
+      changed ? 'The installation or profile changed. Preview it again.' : 'Qualification setup or verification failed.');
+    op.status='failed'; op.endedAt=now(); op.message=reason+' No approval granted.';
     op.probe=null; this.save(op,expected);
   }
-  decide(id:string,input:unknown) {
+  decide(id:string,input:unknown,cli:BackgroundProvider='claude') {
     this.enabled();
     const b=terminalFields(input,['action','confirm','digest']);
-    const op=this.read(id);
+    const op=this.read(id,cli);
     if (b.action==='inspect' && Object.keys(b).length===1 && op.status==='interrupted') {
       const issue=op.probe && inspectGroups(op.probe);
       if (issue) { op.message=issue; this.save(op,'interrupted'); }

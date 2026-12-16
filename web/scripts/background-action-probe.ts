@@ -1,4 +1,4 @@
-// Opt-in real Claude → scoped MCP proposal → explicit owner decision → real temporary file write.
+// Opt-in real provider → scoped MCP proposal → explicit owner decision → real temporary file write.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -8,18 +8,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { probeBody } from './probe-request.ts';
-import { probeInput } from './qualification-process.ts';
+import { probeInput, reportProbeFailure } from './qualification-process.ts';
 import { Store } from '../src/server/store.ts';
 import { BackgroundActions, ACTION_TOOLS, operation } from '../src/server/background/actions.ts';
 import { executeCommand } from '../src/server/background/action-executor.ts';
 import { hash } from '../src/server/global-ai/reads.ts';
-import { claudeJobArgs, invokeClaude, VERIFIED_CLAUDE_VERSIONS } from './background-native.mjs';
+import { jobArgs, invokeJob, VERIFIED_CLAUDE_VERSIONS } from './background-native.mjs';
 import { ASSESSMENT_GUIDANCE, ASSESSMENT_SCHEMA, validateAssessment } from '../src/server/attention/assessment.ts';
 import type { BackgroundAttempt, BackgroundSettings } from '../src/contracts/background.ts';
 import type { AttentionItem } from '../src/contracts/attention.ts';
 import type { BackgroundOperation } from '../src/contracts/background-actions.ts';
 
 const probe = await probeInput('action');
+const diagnostics = {};
 let requests = 0;
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'altcli-action-probe-'))), store = new Store(directory);
 const itemId = randomUUID(), sessionId = randomUUID(), token = randomBytes(32).toString('hex');
@@ -61,11 +62,12 @@ try {
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r)); const address = server.address(); assert.ok(address && typeof address !== 'string');
   const descriptor = join(directory, 'job.json');
   await writeFile(descriptor, JSON.stringify({ schema: 1, endpoint: `http://127.0.0.1:${address.port}/api/v1/background/tools`, token }), { mode: 0o600 });
-  const version = execFileSync(probe.executable, ['--version'], { encoding: 'utf8',timeout:5000,maxBuffer:4096,killSignal:'SIGKILL' }).trim(); assert.ok(probe.version ? version===probe.version : VERIFIED_CLAUDE_VERSIONS.includes(version), 'Unexpected Claude version.');
+  const version = execFileSync(probe.executable, ['--version'], { encoding: 'utf8',timeout:5000,maxBuffer:4096,killSignal:'SIGKILL' }).trim(); assert.ok(probe.version ? version===probe.version : VERIFIED_CLAUDE_VERSIONS.includes(version), 'Unexpected provider version.');
+  const profileArgs = probe.provider === 'codex' ? [] : ['--model', 'haiku', '--effort', 'low'];
+  const args = await jobArgs(probe.provider, profileArgs, sessionId, ASSESSMENT_SCHEMA, fileURLToPath(new URL('./global-ai-mcp.mjs',import.meta.url)), descriptor);
   probe.intent('provider');
-  const result = await invokeClaude({ executable: probe.executable, onStarted: (pid:number)=>probe.started('provider',pid), directory, sessionId, deadlineMs: 120000,
-    args: claudeJobArgs(['--model', 'haiku', '--effort', 'low'], sessionId, ASSESSMENT_SCHEMA, fileURLToPath(new URL('./global-ai-mcp.mjs',import.meta.url)), descriptor),
-    prompt: `This is a disposable Background action probe. Read get_attention_item for ${itemId}, then get_action_permissions. Use request_action exactly once to propose this exact operation: ${JSON.stringify(expected)}. Use requestKey "probe-write" and a brief reason. It must stay pending for owner approval. Do not try to approve it or claim it executed. Finish now with a structured assessment for itemId ${itemId}, itemRevision 1, surface control_access, explaining that confirmation is pending. ${ASSESSMENT_GUIDANCE} For this check, use at most 12 words per text entry.` });
+  const result = await invokeJob({ provider: probe.provider, args, executable: probe.executable, onStarted: (pid:number)=>probe.started('provider',pid), directory, sessionId, deadlineMs: 120000,
+    prompt: `This is a disposable Background action probe. Read get_attention_item for ${itemId}, then get_action_permissions. Use request_action exactly once to propose this exact operation: ${JSON.stringify(expected)}. Use requestKey "probe-write" and a brief reason. It must stay pending for owner approval. Do not try to approve it or claim it executed. Finish now with a structured assessment for itemId ${itemId}, itemRevision 1, surface control_access, explaining that confirmation is pending. ${ASSESSMENT_GUIDANCE} For this check, use at most 12 words per text entry.` }, diagnostics);
   assert.equal(result.settled, true); assert.equal(result.status, 'succeeded', JSON.stringify({ category: result.category, calls }));
   validateAssessment(result.assessment, { itemId, itemRevision: 1, kind: 'run', served });
   assert.equal(proposals,1);
@@ -79,4 +81,7 @@ try {
   assert.ok(actions.view().entries.some(e => e.kind === 'completed'));
   console.log(JSON.stringify({ provider: version, model: result.model, toolCalls: calls, proposal: 'pending until explicit fixture-owner decision',
     action: 'exact temporary file write executed once', audit: 'SQLite proposed, authorized and completed records', nativeInvocation: 'settled', evidence: 'synthetic only' }));
+} catch (error) {
+  if (!probe.version) throw error;
+  reportProbeFailure(error, diagnostics, calls);
 } finally { await actions.shutdown(); await new Promise<void>(r => server.close(() => r())); store.close(); if (!probe.version) await rm(directory, { recursive: true, force: true }); }

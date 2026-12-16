@@ -1,6 +1,8 @@
+import type { BackgroundProvider } from './background.ts';
 import type { ExecutableSource } from './cli-defaults.ts';
 
 export interface QualificationIdentity {
+  cli?: BackgroundProvider; // Records predating Codex support describe Claude Code.
   profileId: string | null; profileRevision: number | null; defaultRevision: number | null;
   launcher: string; realpath: string; fileId: ExecutableSource['fileId']; version: string; sha256: string;
 }

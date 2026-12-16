@@ -210,7 +210,7 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
   const track = useTrackCommand();
   const [resetting, setResetting] = useState(false);
   const [savingName, setSavingName] = useState<string | null>(null);
-  const [pendingMembers, setPendingMembers] = useState<string[] | null>(null);
+  const [pendingMembers, setPendingMembers] = useState<{ id: string; members: string[] } | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const root = tree.path; const cwd = workspace?.cwd ?? root;
   const locked = disabled || busy || lockedRepositories.includes(root);
@@ -219,7 +219,7 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
   // Reset covers the whole checkout, including agents named from another directory of it.
   const named = sessions.filter((s) => s.repository === root);
   const labelOf = (id: string) => sessions.find((s) => s.id === id)?.label ?? id;
-  const selected = pendingMembers ?? group?.members ?? [];
+  const selected = pendingMembers?.members ?? group?.members ?? [];
   const agentRows = (workspace?.agents ?? []).flatMap(agent => {
     const liveCodingCli = !agent.dead && !agent.external && (agent.kind === 'codex' || agent.kind === 'claude');
     const actions = agent.dead || liveCodingCli ? rowActions(agent) : null;
@@ -229,8 +229,8 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
     if (busy) return; setBusy(true); setError('');
     try { await onChanged(await work()); } catch (caught) { setError(caught instanceof Error ? caught.message : 'Request failed.'); } finally { setBusy(false); }
   }
-  const saveSelection = (members: string[]) => {
-    setPendingMembers(members);
+  const saveSelection = (id: string, members: string[]) => {
+    setPendingMembers({ id, members });
     return act(async () => {
       await api<Group>(token, `groups/${encodeURIComponent(group!.id)}`, { method: 'PATCH', body: { members, expectedRevision: group!.revision,
         registrations: Object.fromEntries(members.map((id) => [id, (sessions.find((session) => session.id === id) as ManagedSession).registrationId])) } });
@@ -255,11 +255,13 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
     {agentRows.length ? <><div className="table-scroll"><table><thead><tr><th>Agent</th><th>Name</th><th>Process</th><th>Pane</th><th>Eligibility</th></tr></thead>
       <tbody>{agentRows.map(({ agent: a, actions }) => {
         const session = a.session ?? sessions.find((candidate) => candidate.id === a.registeredAs) as ManagedSession | undefined;
+        const savingMember = !!session && pendingMembers?.id === session.id;
+        const renaming = savingName === session?.id;
         const agent = `${a.kind === 'codex' ? 'Codex' : a.kind === 'claude' ? 'Claude' : a.command} ${a.identity.paneId}`;
-        return <tr key={a.identity.paneId} id={a.session && `project-agent-${tree.id}-${a.session.id}`} tabIndex={a.session ? -1 : undefined}><td><label className="agent-choice"><input type="checkbox" aria-label={`Include ${a.label}`} checked={!!session && selected.includes(session.id)}
-          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void track('Saving workspace group', saveSelection(event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id)))} />{agent}</label>{pendingMembers && group && session && group.members.includes(session.id) !== pendingMembers.includes(session.id) && <small>Saving…</small>}
+        return <tr key={a.identity.paneId} id={a.session && `project-agent-${tree.id}-${a.session.id}`} tabIndex={a.session ? -1 : undefined}><td><label className="agent-choice"><input type="checkbox" aria-label={`Include ${a.label}`} aria-busy={savingMember || undefined} checked={!!session && selected.includes(session.id)}
+          disabled={locked || !a.eligible || !session || !group} onChange={(event) => void track('Saving workspace group', saveSelection(session!.id, event.target.checked ? [...selected, session!.id] : selected.filter((id) => id !== session!.id)))} />{agent}</label>{savingMember && <small>Saving…</small>}
           {a.session && consoleLink(tree, a.session)}</td>
-        <td>{session ? <AgentName key={`${session.id}:${session.registrationId}:${session.label}`} session={session} agent={agent} disabled={locked || !a.eligible} onSave={rename} /> : a.label}{savingName && savingName === session?.id && <small>Saving…</small>}</td>
+        <td>{session ? <AgentName key={`${session.id}:${session.registrationId}:${session.label}`} session={session} agent={agent} disabled={locked || !a.eligible} saving={renaming} onSave={rename} /> : a.label}{renaming && <small><span className="command-spinner" aria-hidden="true" /> Saving…</small>}</td>
         <td className="mono">{a.command}</td><td className="mono muted">{a.location} · {a.identity.paneId}</td>
         <td>{a.eligible ? <span className="badge">{a.kind}</span> : <span className="muted">{a.reason}</span>}{actions}</td>
         </tr>;
@@ -274,9 +276,9 @@ function WorkspaceDetail({ workspace, tree, rowActions, consoleLink, token, disa
       : <button type="button" className="quiet" disabled={locked || !named.length} aria-label={`Reset ${nameOf(cwd)}`} onClick={() => setResetting(true)}>Reset…</button>}
     </>;
 }
-function AgentName({ session, agent, disabled, onSave }: { session: ManagedSession; agent: string; disabled: boolean; onSave: (session: ManagedSession, label: string) => Promise<void> }) {
+function AgentName({ session, agent, disabled, saving, onSave }: { session: ManagedSession; agent: string; disabled: boolean; saving: boolean; onSave: (session: ManagedSession, label: string) => Promise<void> }) {
   const [name, setName] = useState(session.label); const cancel = useRef(false);
-  return <input className="agent-name" aria-label={`Name for ${agent}`} value={name} maxLength={40} disabled={disabled}
+  return <input className="agent-name" aria-label={`Name for ${agent}`} aria-busy={saving || undefined} value={name} maxLength={40} disabled={disabled}
     onChange={(event) => setName(event.target.value)} onBlur={() => { if (cancel.current) { cancel.current = false; return; } if (name.trim() !== session.label) void onSave(session, name); }}
     onKeyDown={(event) => { if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); if (event.key === 'Escape') { cancel.current = true; setName(session.label); } event.currentTarget.blur(); } }} />;
 }

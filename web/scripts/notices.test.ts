@@ -66,6 +66,14 @@ test('pending, inspection, confirmation, change of mind and recurrence follow tr
   assert.equal(db.prepare('SELECT total_changes()').pluck().get(),writes);
 });
 
+test('ntfy sends an actionable issue immediately even with a fifteen-minute Background wait', async () => {
+  const f = fixture();
+  f.db.prepare('INSERT INTO background_state VALUES(1,?)').run(JSON.stringify({ enabled:true, settleMs:900000 }));
+  f.service.save(f.settings); f.recovery('inspect'); await f.service.drain();
+  assert.equal(f.sent.length, 1);
+  assert.ok(f.sent[0]!.click.endsWith('/?attention='+f.attention.feed().items[0]!.id));
+});
+
 test('schema 28 adds tables without backfill. Repair missed state, hold unreadable rows, preserve ownership across two reopens',async()=>{
   const f=fixture();
   f.recovery('inspect');
@@ -117,7 +125,7 @@ test('settings bind private credentials, skip obsolete destinations, reject race
   const {buildKnowledgeBase}=await import('./build-kb.mjs');
   assert.ok(!JSON.stringify(await buildKnowledgeBase(realpathSync(join(import.meta.dirname,'../..')))).includes(token));
   assert.throws(()=>withBackgroundAuthorization({decision:'policy'} as BackgroundAuthorization,()=>f.service.view()),{code:'OWNER_REQUIRED'});
-  for (const path of ['/api/v1/notices','/api/v1/notices/test','/api/v1/cli-installations/claude/qualifications'])
+  for (const path of ['/api/v1/notices','/api/v1/notices/test','/api/v1/cli-installations/claude/qualifications','/api/v1/cli-installations/codex/qualifications'])
     assert.throws(()=>operation({kind:'app',method:'POST',path}),{code:'ACTION_PATH'});
   f.config.inputEnabled=false; assert.throws(()=>f.service.save(f.settings),{code:'INPUT_DISABLED'});
   await assert.rejects(f.service.test({requestId:randomUUID(),expectedRevision:2}),{code:'INPUT_DISABLED'});

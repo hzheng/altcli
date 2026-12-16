@@ -189,18 +189,22 @@ Open **Agents → CLI installations** to edit the default launcher for Codex, Cl
 
 Workspace, Helper and Background profiles that name the tool inherit its default. Choose **Override path** in a profile to use a particular installation. **Launched with** shows the executable used to start a session. **Current profile uses** appears when that profile now resolves to a different path. Restarting AltCLI leaves the CLI in tmux on its original executable. Select a project heading to collapse or expand its sessions. Re-preview after editing a default. Antigravity has a manual workspace profile and no workflow adapter.
 
-For an unlisted release choose **Claude Code → Qualify this release for Background**.
-Choose the default launcher or an enabled Claude Background profile. Check the path, version
+For Codex or an unlisted Claude Code release, open that CLI's tab and choose
+**Qualify this release for Background**. Choose its default launcher or an enabled Background profile. Check the path, version
 and hash, review both probes and confirm within two minutes. The configured login pays for
 two synthetic jobs. One reads scoped evidence. The other tests exactly one approved temporary
 write and duplicate approval. The host checks the executable again before each step and before
 recording support. A changed path, version or hash requires fresh qualification.
+If a check fails, **Latest check** shows the failed step and the available diagnostics.
+These can include the provider exit code or signal, a recognized error category, a rejected
+event type, the tool call count and the failed assessment check. AltCLI stores these details
+with the attempt and discards raw provider output. A retry requires a fresh confirmation.
 You can keep typing in workspace terminals during qualification. Earlier input tied to a
 known worktree can stay unresolved. A server-wide input hold still blocks the checks.
 Use **Revoke for future jobs** to withdraw local approval. Enabling Background is separate.
 
 A running or interrupted check holds the installation against upgrades and further checks.
-Claude sessions and launches remain available. **Inspect probe processes** observes
+Existing CLI sessions and launches remain available. **Inspect probe processes** observes
 the wrapper and detached groups. After verified exit the attempt becomes failed. Missing
 process evidence retains the hold. Inspection never grants approval or starts another check.
 

@@ -3,7 +3,7 @@ import type { AttentionFeed, AttentionItem } from '../src/contracts/attention';
 import { BACKGROUND_LIMITS, type BackgroundView } from '../src/contracts/background';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
 import type { CliInstallation, CliUpgrade } from '../src/contracts/cli-defaults';
-import { worktreeDetails, openAgents, resetPreferences } from './ui';
+import { worktreeDetails, openAgents, resetPreferences, whilePending } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 const MAIN = { branch: 'main', head: 'a'.repeat(40) };
@@ -45,11 +45,19 @@ test('edit a live default, confirm a simulated upgrade in its dialog and restore
   try {
     await card.getByRole('button',{name:'Edit path'}).click();
     await card.getByLabel('Default launcher path').fill('/test tools/agy');
-    await card.getByRole('button',{name:'Save path'}).click();
+    const save=card.getByRole('button',{name:'Save path'});
+    await whilePending(page,'**/api/v1/cli-installations/agy',async()=>{
+      await save.click();
+      await expect(save).toHaveAttribute('aria-busy','true');
+      await expect(page.getByRole('status',{name:'Command activity'})).toContainText('Save path');
+    });
     await expect(card).toContainText('Configured launcher');
     // The confirmation is a modal dialog: Escape dismisses it, and Confirm upgrade closes it.
     const dialog=page.getByRole('dialog',{name:'Upgrade Antigravity CLI'});
-    await card.getByRole('button',{name:'Upgrade…'}).click();
+    await whilePending(page,'**/api/v1/cli-installations/agy/upgrades/preview',async()=>{
+      await card.getByRole('button',{name:'Upgrade…'}).click();
+      await expect(dialog.getByRole('status').locator('.command-spinner')).toBeVisible();
+    });
     await expect(dialog).toContainText('antigravity-cli');
     await page.keyboard.press('Escape'); await expect(dialog).toBeHidden();
     await card.getByRole('button',{name:'Upgrade…'}).click();
@@ -121,6 +129,7 @@ test('upgrade progress and output stay by the button, with activity across secti
   await expect(feedback.getByRole('status')).toContainText('Upgrade in progress');
   await expect(feedback.locator('.command-spinner')).toBeVisible();
   await expect(upgrade).toBeDisabled();
+  await expect(upgrade).toHaveAttribute('aria-busy','true');
   await expect(card.getByText('Existing session')).toBeVisible();
   await page.getByRole('navigation',{name:'Sections'}).getByRole('button',{name:'Projects'}).click();
   await expect(activity).toContainText('Upgrading Antigravity CLI');
@@ -130,6 +139,7 @@ test('upgrade progress and output stay by the button, with activity across secti
   await expect(feedback).toContainText('Upgrade done');
   await expect(feedback.locator('.command-spinner')).toHaveCount(0);
   await expect(upgrade).toBeEnabled();
+  await expect(upgrade).not.toHaveAttribute('aria-busy','true');
   await feedback.getByText('Update status',{exact:true}).click();
   await expect(feedback.getByRole('term')).toHaveText(['Before','After']);
   await expect(feedback.getByRole('heading',{name:'Updater output'})).toBeVisible();
@@ -224,7 +234,13 @@ for(const scenario of ['linked profile','CLI default and parent shell exit','mat
       await expect(profiles).toHaveValue('');
       await expect(dialog.getByRole('button',{name:'Confirm relaunch'})).toHaveCount(0);
       expect(calls).toEqual([]);
-      await profiles.selectOption(profileId);
+      await whilePending(page,'**/api/v1/launches/preview',async()=>{
+        await profiles.selectOption(profileId);
+        await expect(profiles).toHaveAttribute('aria-busy','true');
+        await expect(select).not.toHaveAttribute('aria-busy','true');
+        await expect(dialog.locator('label .command-spinner')).toBeVisible();
+      });
+      await expect(profiles).not.toHaveAttribute('aria-busy','true');
       await expect(dialog).toContainText('links the CX profile');
       await expect(dialog.locator('pre')).toHaveText(JSON.stringify(['/new/codex',...args,'resume',id]));
     }else await expect(dialog).toContainText('installation default');
@@ -563,8 +579,8 @@ test('Agents holds three kinds with their own profiles; a Background profile sta
     await expect(page.getByRole('button', { name: 'Preview enablement', exact: true })).toBeDisabled();
     await page.getByRole('navigation', { name: 'Background assistant sections' }).getByRole('button', { name: 'Profiles', exact: true }).click();
     const profiles = page.getByRole('region', { name: 'Background assistant profiles' });
-    // Only the adapter that is the first to be verified is offered; Codex is named as not yet verified.
-    await expect(profiles.getByRole('combobox', { name: 'CLI', exact: true }).locator('option')).toHaveText(['Claude Code']);
+    const cli = profiles.getByRole('combobox', { name: 'CLI', exact: true });
+    await expect(cli.locator('option')).toHaveText(['Claude Code', 'Codex']);
     await expect(profiles.getByLabel('Name', { exact: true })).toHaveValue('Background');
     await profiles.getByLabel('Model', { exact: true }).fill('sonnet'); await profiles.getByLabel('Reasoning effort').selectOption('high');
     await expect(profiles.getByLabel('Background command preview')).toHaveText(JSON.stringify(['claude', '--model', 'sonnet', '--effort', 'high'], null, 2));
@@ -572,6 +588,16 @@ test('Agents holds three kinds with their own profiles; a Background profile sta
     await expect(profiles.getByRole('status')).toContainText('nothing was launched or enabled');
     const saved = (await list()).find((p) => p.purpose === 'background')!;
     expect([saved.label, saved.args]).toEqual(['Background', ['--model', 'sonnet', '--effort', 'high']]);
+    await profiles.getByRole('button', { name: 'New profile' }).click();
+    await profiles.getByLabel('Name', { exact: true }).fill('Codex analyst');
+    await cli.selectOption('codex');
+    await profiles.getByLabel('Model', { exact: true }).fill('test-model');
+    await profiles.getByLabel('Reasoning effort').selectOption('medium');
+    const args = ['-m', 'test-model', '-c', 'model_reasoning_effort=medium'];
+    await expect(profiles.getByLabel('Background command preview')).toHaveText(JSON.stringify(['codex', ...args], null, 2));
+    await profiles.getByRole('button', { name: 'Create Background profile', exact: true }).click();
+    await expect(profiles.getByRole('status')).toContainText('Saved “Codex analyst”');
+    expect((await list()).find(p => p.label === 'Codex analyst')).toMatchObject({purpose:'background',adapterHint:'codex',args});
     // Agent launch profiles and Helper list only their own purposes.
     await openAgents(page, 'Workspace agents', 'Profiles');
     await expect(page.getByRole('region', { name: 'Launch profiles' }).getByRole('group', { name: 'Saved profiles' }).getByRole('button', { name: 'Background', exact: true })).toHaveCount(0);
@@ -582,9 +608,36 @@ test('Agents holds three kinds with their own profiles; a Background profile sta
   }
 });
 
+test('Background wait presets and custom seconds save independently of enablement', async ({ page }) => {
+  const writes: number[] = [];
+  const settings = { enabled:false, settleMs:20000, settleRevision:0 };
+  await page.route('**/api/v1/background', async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({action:'wait',expectedRevision:settings.settleRevision,settleMs:body.settleMs});
+      writes.push(body.settleMs); settings.settleMs=body.settleMs; settings.settleRevision++;
+    }
+    await route.fulfill({ json: {settings, profiles:[], attempts:[], explanations:[], available:true, pending:0,
+      limits:{...BACKGROUND_LIMITS,settleMs:settings.settleMs}} });
+  });
+  await unlock(page); await openAgents(page,'Background assistant','Settings');
+  const panel=page.getByRole('region',{name:'Background assistant settings'});
+  const wait=panel.getByLabel('Wait before investigating'), save=panel.getByRole('button',{name:'Save wait'});
+  await expect(wait.locator('option')).toHaveText(['20 seconds','1 minute','5 minutes','15 minutes','Custom']);
+  await expect(wait).toHaveValue('20'); await expect(save).toBeDisabled();
+  await wait.selectOption('300'); await save.click(); await expect(panel).toContainText('unchanged for 5 minutes');
+  await wait.selectOption('custom');
+  const custom=panel.getByLabel('Custom wait in seconds');
+  await custom.fill('0'); await expect(save).toBeDisabled();
+  await custom.fill('90'); await save.click(); await expect(panel).toContainText('unchanged for 90 seconds');
+  await openAgents(page,'Background assistant','Activity'); await openAgents(page,'Background assistant','Settings');
+  await expect(custom).toHaveValue('90'); await expect(panel).toContainText('ntfy');
+  expect(writes).toEqual([300000,90000]);
+});
+
 test('Background enablement requires its exact preview and acknowledgement; viewing and switching tabs never enables it', async ({ page }) => {
   const profile = { id: 'background-fixture', revision: 1, purpose: 'background' as const, label: 'Incident analyst', executable: 'claude', args: ['--model', 'haiku'], adapterHint: 'claude' as const, enabled: true };
-  const view: BackgroundView = { settings: { revision: 0, enabled: false, paused: false, needsInspection: false, failures: 0, startup: null, instance: null, message: 'Background is disabled.' },
+  const view: BackgroundView = { settings: { revision: 0, settleMs: 20000, settleRevision: 0, enabled: false, paused: false, needsInspection: false, failures: 0, startup: null, instance: null, message: 'Background is disabled.' },
     profiles: [profile], attempts: [], explanations: [], available: true, limits: BACKGROUND_LIMITS, pending: 0 };
   const posts: string[] = [], id = crypto.randomUUID();
   await page.route('**/api/v1/background', async route => {
@@ -781,6 +834,26 @@ test('phone settings explicitly save before a single test send and clear the wri
   await expect(card).toContainText('Test notice uncertain');
   expect(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]))).not.toContain(secret);
   expect(writes).toEqual(['save','test']);
+  const reload=card.getByRole('button',{name:'Reload saved notices'});
+  await whilePending(page,'**/api/v1/notices',async()=>{
+    await reload.click();
+    await expect(reload).toHaveAttribute('aria-busy','true');
+    await expect(page.getByRole('status',{name:'Command activity'})).toContainText('Reload saved notices');
+  });
+  await expect(reload).not.toHaveAttribute('aria-busy','true');
+  expect(writes).toEqual(['save','test']);
+});
+
+test('a Codex version refusal opens qualification for the selected CLI',async({page})=>{
+  await page.route('**/api/v1/background',route=>route.request().method()==='GET'
+    ? route.fulfill({json:{settings:{enabled:false,settleRevision:0},profiles:[{id:'cx',label:'Analyst',adapterHint:'codex'}],
+      attempts:[],explanations:[],available:true,limits:BACKGROUND_LIMITS,pending:0}})
+    : route.fulfill({status:409,json:{error:{code:'ADAPTER_VERSION',message:'Codex needs local qualification.'}}}));
+  await unlock(page); await openAgents(page,'Background assistant','Settings');
+  await page.getByRole('button',{name:'Preview enablement'}).click();
+  await page.getByRole('button',{name:'Qualify this release for Background in CLI installations'}).click();
+  await expect(page.getByRole('tab',{name:/Codex/})).toHaveAttribute('aria-selected','true');
+  await expect(page.getByRole('region',{name:'Codex',exact:true}).getByRole('button',{name:'Qualify this release for Background'})).toBeVisible();
 });
 
 test('qualification requires consent and records progress, inspection and explicit revocation',async({page})=>{
@@ -808,10 +881,14 @@ test('qualification requires consent and records progress, inspection and explic
   await unlock(page); await openAgents(page,'CLI installations');
   await page.getByRole('tab',{name:/Claude Code/}).click();
   const panel=page.getByRole('region',{name:'Local Background support'});
-  await panel.getByRole('button',{name:'Qualify this release for Background'}).click();
+  const qualify=panel.getByRole('button',{name:'Qualify this release for Background'});
+  await qualify.click();
   await expect(panel.getByRole('button',{name:'Run both checks'})).toBeDisabled();
   await panel.getByRole('checkbox').check(); await panel.getByRole('button',{name:'Run both checks'}).click();
   await expect(panel).toContainText('Recorded running');
+  await expect(qualify).toHaveAttribute('aria-busy','true');
+  await expect(panel.getByRole('button',{name:'Inspect probe processes'})).toBeVisible();
+  await expect(qualify).not.toHaveAttribute('aria-busy','true');
   await panel.getByRole('button',{name:'Inspect probe processes'}).click();
   await expect(panel).toContainText('Recorded failed');
   await panel.getByRole('button',{name:'Revoke for future jobs'}).click();

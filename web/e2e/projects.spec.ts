@@ -2,7 +2,7 @@ import { expect, test, type Page, type APIRequestContext } from '@playwright/tes
 import type { WorkspaceDiscovery, WorkflowState } from '../src/contracts/workflow';
 import type { ManualSession } from '../src/contracts/terminals';
 import type { DirectoryListing, FinishPreview, ProjectWorktree, TaskFinish, WorktreeCreateInput, WorktreeCreation, WorktreeDiscard, WorktreeIntegration, WorktreePreview } from '../src/contracts/projects';
-import { chooseWorktree, openThemePicker, observationTransport, expandAgents, expandWorktree, selectAgent, showSurface } from './ui';
+import { chooseWorktree, openThemePicker, observationTransport, expandAgents, expandWorktree, selectAgent, showSurface, whilePending } from './ui';
 
 const token = 'a'.repeat(64); // test fixture only
 const headers = { Authorization: `Bearer ${token}` };
@@ -66,7 +66,13 @@ test('independent pending commands remain visible across sections and clear indi
     await expect(page.getByRole('form', { name: 'Create task worktree' })).toHaveAttribute('aria-busy', 'true');
     await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Host configuration', exact: true }).click();
-    await page.getByRole('checkbox', { name: 'Automatic agent recovery' }).click();
+    const recovery = page.getByRole('checkbox', { name: 'Automatic agent recovery' });
+    const relay = page.getByRole('checkbox', { name: 'Stage relay availability' });
+    await recovery.click();
+    await expect(recovery).toHaveAttribute('aria-busy', 'true');
+    await expect(relay).toBeDisabled();
+    await expect(relay).not.toHaveAttribute('aria-busy', 'true');
+    expect(await recovery.evaluate(input => getComputedStyle(input.closest('label')!, '::after').content)).toBe('""');
     await expect(activity).toContainText('Preview worktree');
     await expect(activity).toContainText('Saving host preference');
     finishPreview();
@@ -75,6 +81,8 @@ test('independent pending commands remain visible across sections and clear indi
     finishPreference();
     await expect(page.getByRole('alert').filter({ hasText: 'Preference refused' })).toBeVisible();
     await expect(activity).not.toContainText('Saving host preference');
+    await expect(recovery).not.toHaveAttribute('aria-busy', 'true');
+    await expect(relay).toBeEnabled();
   } finally { finishPreview(); finishPreference(); }
 });
 
@@ -1095,8 +1103,21 @@ test('editing a project path cancels an earlier inspection before it can add the
 test('adding a project browses host folders, shows the checkout it will add, and sends exactly that identity', async ({ page, request }) => {
   await fixture(page, request);
   const adds: unknown[] = []; page.on('request', (r) => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/projects') adds.push(r.postDataJSON()); });
-  await page.getByRole('button', { name: 'Browse…', exact: true }).click();
+  const browse = page.getByRole('button', { name: 'Browse…', exact: true });
   const picker = page.getByRole('region', { name: 'Choose a directory' });
+  const hidden = picker.getByLabel('Show hidden folders');
+  await whilePending(page, '**/api/v1/directories', async () => {
+    await browse.click();
+    await expect(browse).toHaveAttribute('aria-busy', 'true');
+    await expect(hidden).not.toHaveAttribute('aria-busy', 'true');
+  });
+  await expect(browse).not.toHaveAttribute('aria-busy', 'true');
+  await whilePending(page, '**/api/v1/directories', async () => {
+    await hidden.check();
+    await expect(hidden).toHaveAttribute('aria-busy', 'true');
+    await expect(browse).not.toHaveAttribute('aria-busy', 'true');
+  });
+  await expect(hidden).not.toHaveAttribute('aria-busy', 'true');
   await expect(picker.getByRole('list', { name: 'Folders' })).toContainText('project');
   await expect(picker.getByRole('button', { name: 'Select this directory' })).toBeDisabled();
   await picker.getByRole('button', { name: 'other Git candidate', exact: true }).click();

@@ -9,7 +9,7 @@ import { NativeGlobalHost, privateDirectory, privateFile, type NativeAppInstance
 import { GlobalAIError } from '../global-ai/reads.ts';
 import { backgroundProfileArgs } from '../global-ai/service.ts';
 import { resolveWorktree } from '../worktree.ts';
-import { jobEnvironment } from '../../../scripts/background-native.mjs';
+import { jobEnvironment, providerForVersion } from '../../../scripts/background-native.mjs';
 
 export class NativeBackgroundHost extends NativeGlobalHost {
   protected override readonly marker = '@altcli_background';
@@ -23,13 +23,14 @@ export class NativeBackgroundHost extends NativeGlobalHost {
     if (!this.defaults) throw new GlobalAIError('CLI_MISSING','No host installation resolver.');
     return this.defaults.resolve(name,this.environment());
   }
-  async version(executable: string): Promise<string> {
+  async version(executable: string, provider = 'claude'): Promise<string> {
     return new Promise((resolve, reject) => {
-      execFile(executable, ['--version'], { env: jobEnvironment(this.environment()) as NodeJS.ProcessEnv, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4096, cwd:this.defaults ? this.config.dataDir : undefined }, (error, stdout) => {
+      execFile(executable, ['--version'], { env: jobEnvironment(this.environment(), provider) as NodeJS.ProcessEnv, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4096, cwd:this.defaults ? this.config.dataDir : undefined }, (error, stdout) => {
         const version = stdout.trim();
-        if (error || !/^\d{1,8}\.\d{1,8}\.\d{1,8} \(Claude Code\)$/.test(version))
-          reject(new GlobalAIError('ADAPTER_VERSION','Could not verify the Claude Code version.'));
-        else resolve(version);
+        try {
+          if (!error && providerForVersion(version) === provider) return resolve(version);
+        } catch { /* Missing or unrecognized provider. */ }
+        reject(new GlobalAIError('ADAPTER_VERSION', `Could not verify the ${provider === 'codex' ? 'Codex' : 'Claude Code'} version.`));
       });
     });
   }

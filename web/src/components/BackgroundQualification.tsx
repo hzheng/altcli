@@ -1,11 +1,12 @@
 'use client';
 import { useEffect, useState } from 'react';
+import type { BackgroundProvider } from '../contracts/background';
 import type { Qualification, QualificationList, QualificationPreview } from '../contracts/qualifications';
 import { api } from '../client/api';
 import { CommandButton } from './CommandActivity';
 
-const path = 'cli-installations/claude/qualifications';
-export function ClaudeQualification({token,enabled}:{token:string;enabled:boolean}) {
+export function BackgroundQualification({token,enabled,cli}:{token:string;enabled:boolean;cli:BackgroundProvider}) {
+  const path = `cli-installations/${cli}/qualifications`;
   const [list,setList]=useState<QualificationList>(), [profile,setProfile]=useState('');
   const [preview,setPreview]=useState<QualificationPreview>(), [busy,setBusy]=useState(false), [error,setError]=useState('');
   const [confirm,setConfirm]=useState(false), [revision,setRevision]=useState(0);
@@ -23,7 +24,7 @@ export function ClaudeQualification({token,enabled}:{token:string;enabled:boolea
     }
     void read();
     return ()=>{ abort.abort(); clearTimeout(timer); };
-  },[token,revision]);
+  },[token,path,revision]);
   async function send(action:'preview'|'confirm'|'inspect'|'revoke',op?:Qualification) {
     if (busy) return;
     setBusy(true); setError('');
@@ -34,7 +35,8 @@ export function ClaudeQualification({token,enabled}:{token:string;enabled:boolea
       } else {
         const body = action==='confirm' ? {requestId:preview!.requestId,digest:preview!.digest,confirm:true}
           : action==='inspect' ? {action} : {action,digest:op!.preview.digest,confirm:true};
-        await api(token,op ? path+'/'+op.preview.requestId : path,{body});
+        const result=await api<Qualification>(token,op ? path+'/'+op.preview.requestId : path,{body});
+        if (action==='confirm') setList(current=>current && {...current,latest:result});
         setPreview(undefined); setConfirm(false); setRevision(n=>n+1);
       }
     } catch (e) { setError(e instanceof Error ? e.message : 'Qualification request failed.'); setRevision(n=>n+1); }
@@ -59,7 +61,7 @@ export function ClaudeQualification({token,enabled}:{token:string;enabled:boolea
     <label>Installation to check<select disabled={!enabled || busy || held} value={profile} onChange={e=>{setProfile(e.target.value);setPreview(undefined);}}>
       <option value="">Installation default</option>{list?.profiles.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
     </select></label>
-    <CommandButton type="button" disabled={!enabled || busy || held || !list} onClick={()=>send('preview')}>Qualify this release for Background</CommandButton>
+    <CommandButton type="button" disabled={!enabled || busy || held || !list} aria-busy={(running && !error) || undefined} onClick={()=>send('preview')}>Qualify this release for Background</CommandButton>
     {preview && <div className="notice">
       <strong>{preview.version}</strong><p><code>{preview.launcher} → {preview.realpath}</code></p>
       <p className="fine mono">SHA-256 {preview.sha256}</p>

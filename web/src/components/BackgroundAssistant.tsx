@@ -2,14 +2,36 @@
 import { ExecutableSourceLabel } from './ExecutableSourceLabel';
 import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useRef, useState } from 'react';
-import type { BackgroundPreview, BackgroundView } from '../contracts/background';
+import { MAX_SETTLE_SECONDS, type BackgroundPreview, type BackgroundView, type BackgroundProvider } from '../contracts/background';
 import type { AttentionDestination, AttentionFeed } from '../contracts/attention';
 import { api, HttpError } from '../client/api';
 import { AttentionList } from './AttentionList';
 import { BackgroundActions } from './BackgroundActions';
 
+const waits = new Map([[20, '20 seconds'], [60, '1 minute'], [300, '5 minutes'], [900, '15 minutes']]);
+function InvestigationWait({ seconds, disabled, save }: { seconds: number; disabled: boolean; save: (seconds: number) => Promise<void> }) {
+  const [preset, setPreset] = useState(waits.has(seconds) ? String(seconds) : 'custom');
+  const [custom, setCustom] = useState(String(seconds));
+  const value = Number(preset === 'custom' ? custom : preset);
+  const valid = Number.isInteger(value) && value >= 1 && value <= MAX_SETTLE_SECONDS;
+  return <>
+    <label>Wait before investigating
+      <select value={preset} disabled={disabled} onChange={e => setPreset(e.target.value)}>
+        {[...waits].map(([n, label]) => <option key={n} value={n}>{label}</option>)}
+        <option value="custom">Custom</option>
+      </select>
+    </label>
+    {preset === 'custom' && <label>Custom wait in seconds
+      <input type="number" min={1} max={MAX_SETTLE_SECONDS} step={1} disabled={disabled} value={custom} onChange={e => setCustom(e.target.value)} />
+    </label>}
+    {!valid && <p role="alert">Enter a whole number of seconds from 1 to {MAX_SETTLE_SECONDS}.</p>}
+    <p className="fine">Applies to new and waiting issues. Resolving an issue during the wait skips investigation. Phone notices (ntfy) still go out immediately.</p>
+    <CommandButton type="button" disabled={disabled || !valid || value === seconds} onClick={() => save(value)}>Save wait</CommandButton>
+  </>;
+}
+
 export function BackgroundAssistant({ onInstallations, linkedIssue, token, section, feed, stale, onOpen, onChanged }: {
-  onInstallations: ()=>void; linkedIssue?: string; token: string; section: 'attention' | 'activity' | 'settings' | 'log'; feed: AttentionFeed | undefined; stale: boolean;
+  onInstallations: (cli: BackgroundProvider)=>void; linkedIssue?: string; token: string; section: 'attention' | 'activity' | 'settings' | 'log'; feed: AttentionFeed | undefined; stale: boolean;
   onOpen: (destination: AttentionDestination) => void; onChanged: () => Promise<void>;
 }) {
   const [versionError,setVersionError] = useState(false);
@@ -46,10 +68,12 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
     finally { setBusy(false); }
   }
   const instance = view?.settings.instance, settings = view?.settings;
+  const selected = view?.profiles.find(p => p.id === profileId);
+  const provider = instance && instance.status !== 'retired' ? instance.profile.adapterHint : selected?.adapterHint;
   const control = (action: string, extra = {}) => act({ action, instanceId: instance?.id, ...extra });
   return <>
     {error && <p className="notice error" role="alert">{error}</p>}
-    {(versionError || settings?.startup?.code==='ADAPTER_VERSION') && <button type="button" onClick={onInstallations}>Qualify this release for Background in CLI installations</button>}
+    {(versionError || settings?.startup?.code==='ADAPTER_VERSION') && <button type="button" onClick={() => onInstallations(provider === 'codex' ? 'codex' : 'claude')}>Qualify this release for Background in CLI installations</button>}
     {(section === 'log' || section === 'settings') && <BackgroundActions token={token} mode={section} />}
     {section === 'attention' && <AttentionList linkedIssue={linkedIssue} token={token} feed={feed} stale={stale} onOpen={onOpen} onChanged={onChanged} attempts={current ? view?.explanations : []} />}
     {section === 'activity' && <section className="panel" aria-label="Background activity">
@@ -67,11 +91,17 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
     {section === 'settings' && <section className="panel background-settings" aria-label="Background assistant settings">
       <div className="section-heading"><h2>Settings</h2><span className="badge">{settings?.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
       <p>{settings?.message ?? 'Reading Background status…'}</p>
-      <p>Background uses its own private tmux session and your chosen Claude Code profile to investigate attention items. Its terminal stays closed.
+      <p>Background uses its own private tmux session and your chosen Claude Code or Codex profile to investigate attention items. Its terminal stays closed.
         Profile names, models and reasoning effort are customized in Profiles. Saving a profile does not enable jobs.</p>
       {view && !view.available && <p className="notice">Enable host input, native terminals and agent launch to use Background. Attention remains available.</p>}
+      {view && <InvestigationWait key={view.settings.settleRevision} seconds={view.limits.settleMs / 1000} disabled={busy || !current || !view.available}
+        save={async seconds => {
+          if (await act({ action: 'wait', settleMs: seconds * 1000, expectedRevision: view.settings.settleRevision })) {
+            setPreview(null); setConfirmed(false);
+          }
+        }} />}
       {(!instance || instance.status === 'retired') ? <>
-        <label>Background profile <select value={profileId} onChange={e => { setProfileId(e.target.value); setPreview(null); setConfirmed(false); }}>
+        <label>Background profile <select value={profileId} disabled={busy} onChange={e => { setProfileId(e.target.value); setVersionError(false); setError(''); setPreview(null); setConfirmed(false); }}>
           <option value="">Choose a profile</option>{view?.profiles.map(p => <option value={p.id} key={p.id}>{p.label}</option>)}</select></label>
         <CommandButton type="button" disabled={busy || !view?.available || !profileId || !current} onClick={() => {
           setBusy(true); setError(''); setConfirmed(false); setVersionError(false);
@@ -79,7 +109,7 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
             .then(p => { setPreview(p); setRequestId(crypto.randomUUID()); }).catch(e => {setVersionError(e instanceof HttpError && e.code==='ADAPTER_VERSION');setError(e.message);}).finally(() => setBusy(false));
         }}>Preview enablement</CommandButton>
         {!view?.profiles.length && <p>Create a named Background profile in Profiles first.</p>}
-        {preview && <div className="notice">
+        {preview && preview.limits.settleMs === view?.limits.settleMs && <div className="notice">
           <h3>Enable {preview.profile.label}</h3><p>{preview.disclosure}</p>
           <p className="mono">{preview.executable} {preview.args.join(' ')}</p>{preview.executableSource && <ExecutableSourceLabel source={preview.executableSource}/>}<p className="fine">{preview.providerVersion} · {preview.sessionName}</p>
           <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I confirm this profile, provider usage, scoped data sharing and the limits below.</label>
@@ -100,7 +130,8 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
         </details>
       </>}
       <h3>Job limits</h3>
-      <p className="fine">One job at a time after an issue is stable for 20 seconds; at most 10 starts per hour and 30 seconds between starts.
+      <p className="fine">One job at a time. {view && <>An issue must stay unchanged for {waits.get(view.limits.settleMs / 1000) ?? `${view.limits.settleMs / 1000} seconds`}. </>}
+        At most 10 starts per hour and at least 30 seconds between starts.
         Each job has 120 seconds, 12 tool calls, 64 KiB of evidence and an 8 KiB answer. Three consecutive failures pause admission.
         One automatic attempt per issue version; retry is explicit, and a completed action may request a bounded follow-up. Closing or locking the browser does not stop enabled jobs.</p>
     </section>}
