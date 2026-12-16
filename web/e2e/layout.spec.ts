@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from '@
 import type { Group, ImplementationStart, StandaloneStart } from '../src/contracts/implementation';
 import type { WorkflowState, WorkspaceDiscovery } from '../src/contracts/workflow';
 import { THEMES } from '../src/client/themes';
-import { afterSend, chooseAfter, openThemePicker, revealTerminalTools, selectAgent, activeControl, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
+import { captureViews, afterSend, chooseAfter, openThemePicker, revealTerminalTools, selectAgent, activeControl, worktreeDetails, chooseLayout, recheckConsole, observationTransport, backToControl, expandWorktree, editSettings, expand, openAccess, openCard, pane, readiness, showSurface, resetPreferences, DEFAULT_PREFERENCES } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -99,7 +99,7 @@ for (const layout of ['Focus', 'Parallel'] as const) test(`${layout} keeps one r
   await openGroup(page, group); await chooseLayout(page, layout);
   const sent = mutations(page), control = activeControl(page);
   await expect(control).toHaveCount(1); await expect(page.locator('article.pane .pane-actions')).toHaveCount(0);
-  await expect(control.locator('.control-people .badge')).toHaveText(['Codex', 'Claude']);
+  await expect(control.locator('.ask-agents label:has(input:checked)')).toHaveText(['Codex', 'Claude']);
   const actor = control.getByLabel('First agent'), phases = control.getByRole('group', { name: 'Phase' });
   await expect(phases.getByRole('button')).toHaveText(['Discuss', 'Plan & Implement', 'Implement']);
   await actor.selectOption('claude');
@@ -129,7 +129,7 @@ test('Swap agents remembers panel order, preserves the draft and keeps explicit 
   await openGroup(page, group); await chooseLayout(page, 'Parallel');
   const sent = mutations(page), control = activeControl(page);
   const swap = page.getByRole('button', { name: 'Swap agents' });
-  await expect(swap).toHaveText('🔀');
+  await expect(swap.locator('svg.swap[aria-hidden=true]')).toBeVisible();
   await expect(swap).toHaveAccessibleDescription(/Swap the two agent panes/);
   const names = page.locator('article.pane .pane-name');
   await expect(names).toHaveText(['Codex', 'Claude']);
@@ -169,6 +169,11 @@ test('larger groups can drag panels and use the keyboard without enabling larger
   await expect(page.locator('article.pane .pane-name')).toHaveText(['Third', 'Codex', 'Claude']);
   await grip.press('ArrowRight');
   await expect(page.locator('article.pane .pane-name')).toHaveText(['Codex', 'Third', 'Claude']);
+  await chooseLayout(page, 'Focus');
+  const tabs = page.getByRole('tablist', { name: 'Agent terminals' });
+  await expect(tabs.getByRole('tab')).toHaveText(['Codex', 'Third', 'Claude']);
+  await tabs.getByRole('tab', { name: 'Third' }).click();
+  await expect(pane(page, 'Third')).toBeVisible();
   await expect(activeControl(page).getByLabel('First agent')).toHaveCount(0);
   expect(sent).toEqual([]);
 });
@@ -247,6 +252,7 @@ test('Discuss reuses only the selected attributed answer on an explicit new star
   const sent = mutations(page), control = activeControl(page);
   await control.getByRole('button', { name: 'Discuss', exact: true }).click();
   await control.getByLabel('Include Codex’s answer').check();
+  await captureViews(page, 'answers');
   const toggle = control.getByRole('button', { name: 'Independent answers' });
   await toggle.click(); await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(control.getByLabel('Include Codex’s answer')).toBeHidden();
@@ -629,7 +635,7 @@ test('Settings shows the effective host configuration and the console preference
   const host = page.getByRole('region', { name: 'Host configuration' });
   await expect(page.getByRole('region', { name: 'Console preferences' })).toBeVisible(); await expect(host).toBeHidden();
   await subtabs.getByRole('button', { name: 'Host configuration', exact: true }).click();
-  await expect(host.getByRole('heading', { name: 'Deployment settings' })).toBeVisible(); await expect(host).toContainText('restart the host');
+  await expand(host, 'Deployment settings · read only'); await expect(host).toContainText('restart the host');
   const row = (name: string) => host.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });
   await expect(row('Adapter')).toContainText('mock (simulated panes)'); await expect(row('Adapter')).toContainText('ALTCLI_ADAPTER (set)');
   await expect(row('Data store')).toContainText(/altcli-e2e-\d+-\d+\/mock/); await expect(row('Data store')).toContainText('ALTCLI_DATA_DIR (set)');
@@ -848,7 +854,91 @@ test('terminal tool help starts at its control and stays inside the pane', async
     expect(bubble.x, `${name} tooltip starts inside pane`).toBeGreaterThanOrEqual(card.x);
     expect(bubble.y).toBeGreaterThanOrEqual(at.y);
     expect(bubble.x + bubble.width, `${name} bubble fits the pane`).toBeLessThanOrEqual(card.x + card.width);
+    // The pane clips overflow, so a long bubble must end inside it.
+    expect(bubble.y + bubble.height, `${name} bubble ends inside the pane`).toBeLessThanOrEqual(card.y + card.height);
   }
+});
+/** Opens the live Codex terminal's tool legend, which is longer than the space the pane gives it. */
+async function openLegend(page: Page, focus = false) {
+  await unlock(page);
+  if (focus) { await chooseLayout(page, 'Focus'); await selectAgent(page, 'Codex'); }
+  const terminal = page.getByRole('region', { name: 'Codex terminal', exact: true });
+  await expect(terminal.getByRole('img', { name: 'Disconnected', exact: true })).toHaveCount(0);
+  // A phone pane measures its toolbar after layout; wait for its overflow menu before opening it.
+  if (test.info().project.name === 'iphone') await expect(terminal.getByRole('button', { name: 'More terminal tools', exact: true })).toBeVisible();
+  await revealTerminalTools(terminal);
+  const help = terminal.getByRole('button', { name: 'Terminal tools help' });
+  await help.click();
+  const legend = page.locator(`[id="${await help.getAttribute('aria-describedby')}"]`);
+  await expect(legend).toBeVisible();
+  const last = legend.locator('.legend-line').last();
+  await expect(last).toContainText('Attach image');
+  /** The last entry lies entirely within the legend, the pane that clips it and the window. */
+  const lastShown = async () => {
+    const line = (await last.boundingBox())!, screen = { y: 0, height: await page.evaluate(() => innerHeight) };
+    const edges = [(await legend.boundingBox())!, (await pane(page, 'Codex').boundingBox())!, screen];
+    return edges.every(box => line.y >= box.y && line.y + line.height <= box.y + box.height);
+  };
+  const pageY = () => page.evaluate(() => window.scrollY);
+  const reset = async () => { await legend.evaluate(el => { el.scrollTop = 0; }); expect(await lastShown()).toBe(false); };
+  return { help, legend, last, lastShown, pageY, reset };
+}
+// The live terminal, not captured text, sets a pane's height; Focus mode and tall windows leave it unchanged.
+for (const { name, size, focus } of [
+  { name: 'in the default window', size: undefined, focus: false },
+  { name: 'in Focus mode at 1440 × 900', size: { width: 1440, height: 900 }, focus: true },
+  { name: 'in Focus mode at 1440 × 1080', size: { width: 1440, height: 1080 }, focus: true },
+]) test(`a long tool legend scrolls by wheel and keys without moving the page, and Escape returns to ? ${name}`, async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop', 'Wheel and keyboard scrolling are measured in a desktop window.');
+  if (size) await page.setViewportSize(size);
+  const { help, legend, lastShown, pageY, reset } = await openLegend(page, focus);
+  await reset();
+  const before = await pageY();
+  const box = (await legend.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(lastShown).toBe(true);
+  expect(await pageY()).toBe(before); await expect(legend).toBeVisible();
+  // Keys scroll the visible legend while ? keeps focus.
+  await reset(); await expect(help).toBeFocused();
+  await page.keyboard.press('PageDown'); await page.keyboard.press('End');
+  await expect.poll(lastShown).toBe(true);
+  expect(await pageY()).toBe(before); await expect(legend).toBeVisible();
+  await page.keyboard.press('Home'); await expect.poll(lastShown).toBe(false);
+  // A shorter window refits the open legend, so End still shows its last entry.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 600 });
+  await expect.poll(async () => { const box = (await legend.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual(600);
+  const shorter = await pageY();
+  await page.keyboard.press('End'); await expect.poll(lastShown).toBe(true);
+  expect(await pageY()).toBe(shorter);
+  await page.keyboard.press('Escape');
+  await expect(legend).toBeHidden(); await expect(help).toBeFocused();
+});
+for (const { name, size } of [{ name: '', size: undefined }, { name: ' at 390 × 844', size: { width: 390, height: 844 } }]) test(`the tapped tool legend is readable in a phone pane and scrolls by swipe without moving the page${name}`, async ({ page }, info) => {
+  test.skip(info.project.name !== 'iphone', 'The overflow menu appears in a phone-width pane.');
+  if (size) await page.setViewportSize(size);
+  const { help, legend, lastShown, pageY, reset } = await openLegend(page);
+  const card = (await pane(page, 'Codex').boundingBox())!, bubble = (await legend.boundingBox())!;
+  // Measured from the popup, not the 32 px help button, so lines are not one word wide.
+  expect(bubble.width).toBeGreaterThanOrEqual(200);
+  expect(bubble.x).toBeGreaterThanOrEqual(card.x);
+  expect(bubble.x + bubble.width).toBeLessThanOrEqual(card.x + card.width);
+  expect(bubble.y + bubble.height).toBeLessThanOrEqual(card.y + card.height);
+  // Opening brings the whole legend on screen, so its last entry can be read.
+  await expect(legend).toBeInViewport({ ratio: 1 });
+  await reset();
+  const before = await pageY(), box = (await legend.boundingBox())!;
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Input.synthesizeScrollGesture', { x: box.x + box.width / 2, y: box.y + box.height * 0.8, yDistance: -600, gestureSourceType: 'touch', speed: 1200 });
+  await expect.poll(lastShown).toBe(true);
+  expect(await pageY()).toBe(before);
+  await expect(legend).toBeVisible(); await expect(help).toBeVisible();
+  // The first Escape hides only the legend; the next closes the overflow menu.
+  await help.focus(); await page.keyboard.press('Escape');
+  await expect(legend).toBeHidden(); await expect(help).toBeVisible(); await expect(help).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(help).toBeHidden();
+  await expect(page.getByRole('region', { name: 'Codex terminal', exact: true }).getByRole('button', { name: 'More terminal tools', exact: true })).toBeFocused();
 });
 test('Plan setup sits below the terminal stage as the command zone', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'The Plan screenshot is taken on a desktop window.');
@@ -859,7 +949,7 @@ test('Plan setup sits below the terminal stage as the command zone', async ({ pa
   await expect(setup).toBeVisible();
   // Plan setup is the one control addressed to the whole group, whichever agent is selected.
   await expect(activeControl(page).locator('.control-heading h2')).toHaveText(/^Control(?: [▾▸])?$/);
-  await expect(activeControl(page).locator('.control-people .badge')).toHaveText(['Codex', 'Claude']);
+  await expect(activeControl(page).locator('.ask-agents label:has(input:checked)')).toHaveText(['Codex', 'Claude']);
   expect(await setup.evaluate((el) => ({
     outside: !el.closest('.terminal-stage'),
     after: !!(document.querySelector('.terminal-stage')!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -869,10 +959,12 @@ test('Plan setup sits below the terminal stage as the command zone', async ({ pa
 });
 test('the panel headers keep Status and Run settings reachable at intermediate widths', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'desktop', 'Intermediate widths are resized from the desktop project.');
-  // One agent on the integration branch: Stage relay needs two, so with no implementation branch chosen the row carries its warning badge.
+  // Only a committed action needs a task branch.
   const group = await post(request, 'groups', { name: 'Narrow desktop', members: ['codex'] });
   await openGroup(page, group);
   const settings = page.getByRole('region', { name: 'Implementation settings' });
+  await expect(settings.getByRole('button', { name: 'Check branch settings' })).toHaveCount(0);
+  await chooseAfter(await openCard(page, 'Codex'), 'commit');
   await expect(settings.getByRole('button', { name: 'Check branch settings' })).toHaveAttribute('title', /Choose the implementation branch/);
   for (const width of [1100, 900, 800, 761]) {
     await page.setViewportSize({ width, height: 900 });
@@ -890,6 +982,47 @@ test('the panel headers keep Status and Run settings reachable at intermediate w
     await expect(page.getByLabel('Implementation branch')).toBeVisible(); await settings.getByRole('button', { name: 'Run settings', exact: true }).click();
   }
 });
+test('Focus tabs keep long names compact and switch terminals by click and keyboard', async ({ page }, info) => {
+  const phone = info.project.name === 'iphone';
+  await page.setViewportSize(phone ? { width: 320, height: 680 } : { width: 1440, height: 900 });
+  const names: [string, string] = ['Codex running the workspace implementation', 'Claude reviewing the workspace implementation'];
+  await page.route('**/api/v1/state', async route => {
+    const state: WorkflowState = await (await route.fetch()).json();
+    for (const session of state.sessions) session.label = names[session.id === 'codex' ? 0 : 1];
+    await route.fulfill({ json: state });
+  });
+  await unlock(page);
+  const tabs = page.getByRole('tablist', { name: 'Agent terminals' });
+  await expect(tabs).toHaveCount(0);
+  const sent = mutations(page);
+  await chooseLayout(page, 'Focus');
+  await expect(tabs.getByRole('tab')).toHaveText(names);
+  const first = tabs.getByRole('tab', { name: names[0], exact: true }), second = tabs.getByRole('tab', { name: names[1], exact: true });
+  for (const tab of [first, second]) {
+    await expect(tab).toBeInViewport({ ratio: 1 });
+    const box = (await tab.boundingBox())!;
+    expect(box.width).toBeLessThanOrEqual(160);
+    if (phone) expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(await tab.locator('span').last().evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
+  }
+  expect((await first.boundingBox())!.y).toBe((await second.boundingBox())!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await second.click();
+  const panel = page.getByRole('tabpanel', { name: names[1], exact: true });
+  await expect(panel).toBeVisible();
+  await expect(second).toHaveAttribute('aria-controls', (await panel.getAttribute('id'))!);
+  await expect(panel.getByRole('heading', { name: names[1], exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('focus-tabs.png') });
+  for (const [key, target] of [['ArrowRight', first], ['ArrowLeft', second], ['Home', first], ['End', second]] as const) {
+    await page.keyboard.press(key);
+    await expect(target).toBeFocused(); await expect(target).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.locator('[tabindex="0"]')).toHaveCount(1);
+    await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', (await target.getAttribute('id'))!);
+  }
+  await page.getByRole('button', { name: 'Stacked' }).click();
+  await expect(tabs).toHaveCount(0); await expect(page.locator('article.pane:visible')).toHaveCount(2);
+  expect(sent).toEqual([]);
+});
 test('the console starts on a working agent; in Focus the terminal follows the next agent that starts working', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Start on working', members: ['codex','claude'] });
   let busy = 'claude';
@@ -900,20 +1033,20 @@ test('the console starts on a working agent; in Focus the terminal follows the n
   });
   await openGroup(page, group); await chooseLayout(page, 'Focus');
   const sent = mutations(page);
-  const picker = page.getByRole('combobox', { name: 'Focused agent' });
-  await expect(picker.locator('option:checked')).toHaveText('Claude'); await expect(page.getByLabel('Claude native output')).toBeVisible();
+  const focused = page.getByRole('tablist', { name: 'Agent terminals' }).getByRole('tab', { selected: true });
+  await expect(focused).toHaveText('Claude'); await expect(page.getByLabel('Claude native output')).toBeVisible();
   await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   // A newly busy agent changes terminal focus without choosing a first actor.
   await showSurface(page, 'Control'); await expect(page.getByRole('group', { name: 'Pane layout' })).toBeVisible();
   busy = 'codex'; await recheckConsole(page);
-  await expect(picker.locator('option:checked')).toHaveText('Codex');
+  await expect(focused).toHaveText('Codex');
   await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   await showSurface(page, 'Terminal');
   await expect(page.getByLabel('Codex native output')).toBeVisible(); await expect(page.getByLabel('Claude native output')).toBeHidden();
   // A click holds until the working agent changes again.
   await selectAgent(page, 'Claude'); await recheckConsole(page);
   await expect(pane(page, 'Codex').locator('.activity-word')).toHaveText('working');
-  await expect(picker.locator('option:checked')).toHaveText('Claude');
+  await expect(focused).toHaveText('Claude');
   expect(sent).toEqual([]);
 });
 test('Focus follows a new worker while its peer remains busy, and a completion does not retarget Control', async ({ page, request }) => {
@@ -925,17 +1058,17 @@ test('Focus follows a new worker while its peer remains busy, and a completion d
     await route.fulfill({ json: data });
   });
   await openGroup(page, group); await chooseLayout(page, 'Focus');
-  const sent = mutations(page), picker = page.getByRole('combobox', { name: 'Focused agent' });
-  await expect(picker.locator('option:checked')).toHaveText('Codex');
+  const sent = mutations(page), focused = page.getByRole('tablist', { name: 'Agent terminals' }).getByRole('tab', { selected: true });
+  await expect(focused).toHaveText('Codex');
   await showSurface(page, 'Control');
   working = ['codex','claude']; await recheckConsole(page);
-  await expect(picker.locator('option:checked')).toHaveText('Claude');
+  await expect(focused).toHaveText('Claude');
   await expect(activeControl(page).getByLabel('First agent')).toHaveValue('codex');
   await showSurface(page, 'Terminal'); await expect(page.getByLabel('Claude native output')).toBeVisible();
   await selectAgent(page, 'Codex');
   working = ['claude']; await recheckConsole(page);
   await expect(pane(page, 'Codex').locator('.activity-word')).toHaveText('idle');
-  await expect(picker.locator('option:checked')).toHaveText('Codex');
+  await expect(focused).toHaveText('Codex');
   expect(sent).toEqual([]);
 });
 test('in Parallel a newly working agent never takes the chosen agent away', async ({ page, request }) => {
@@ -1130,7 +1263,10 @@ test('Control moves above the terminals and toggles without losing the draft or 
   const placement = control.getByRole('group', { name: 'Control pane placement' });
   const terminal = page.getByLabel('Codex native output');
   await expect(terminal).toBeVisible();
-  await expect(placement.getByRole('button')).toHaveText(['⬅️', '➡️', '⬆️', '⬇️']);
+  await expect(placement.getByRole('button')).toHaveCount(4);
+  for (const [index, direction] of ['left', 'right', 'up', 'down'].entries()) {
+    await expect(placement.getByRole('button').nth(index).locator('svg.' + direction + '[aria-hidden=true]')).toBeVisible();
+  }
   for (const [direction, arrow] of [['up', up], ['down', down]] as const) {
     const move = (await page.getByRole('button', { name: `Move Activity ${direction}` }).boundingBox())!;
     const target = (await arrow.boundingBox())!;
@@ -1527,7 +1663,7 @@ test('long agent and branch names stay within the phone viewport and the full br
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 850 });
     const warning = page.locator('.checkout-alerts .notice').filter({ hasText: branch });
-    await expect(warning).toContainText(branch); await expect(warning.getByRole('button', { name: 'Recheck' })).toBeVisible();
+    await expect(warning).toContainText(branch); await expect(page.locator('.context-bar').getByRole('button', { name: 'Recheck', exact: true })).toBeVisible();
     await expect(pane(page, name).getByRole('button', { name, exact: true })).toBeVisible();
     for (const surface of ['Terminal', 'Control'] as const) {
       await showSurface(page, surface);
@@ -1552,7 +1688,9 @@ test('a failed discovery offers a direct recheck with no selected checkout', asy
   const alert = page.getByRole('alert').filter({ hasText: 'Discovery unavailable' });
   await expect(alert).toBeVisible();
   const previous = reads, writes = mutations(page);
-  await alert.getByRole('button', { name: 'Recheck' }).click();
+  const recheck = page.getByRole('button', { name: 'Recheck', exact: true });
+  await expect(recheck).toHaveAccessibleDescription(/Discovery unavailable/);
+  await recheck.click();
   await expect.poll(() => reads).toBeGreaterThan(previous); expect(writes).toEqual([]);
 });
 
@@ -1663,4 +1801,89 @@ for (const blocked of [false, true]) test(`color theme handles ${blocked ? 'unav
   await group.getByRole('radio', { name: 'Nord', exact: true }).check();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(46, 52, 64)');
   expect(errors).toEqual([]);
+});
+
+test('one recipient editor precedes the input and consent at every Control breakpoint', async ({ page, request }, info) => {
+  const group = await post(request, 'groups', { name: 'Control order', members: ['codex', 'claude'] });
+  await openGroup(page, group);
+  const writes = mutations(page);
+  const control = activeControl(page);
+  for (const width of info.project.name === 'desktop' ? [1440, 1280, 1279, 900, 761] : [760, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await showSurface(page, 'Control');
+    for (const name of ['Discuss', 'Plan & Implement', 'Implement']) {
+      const phase = control.getByRole('group', { name: 'Phase' });
+      await phase.getByRole('button', { name, exact: true }).click();
+      const members = control.locator('.ask-agents');
+      await expect(members).toHaveCount(1);
+      await expect(members.getByRole('checkbox')).toHaveCount(2);
+      await expect(control.locator('textarea').first()).toBeVisible();
+      const layout = await control.evaluate(panel => {
+        const boxes = ['[aria-label="Phase"]', '.ask-agents', 'textarea', '[aria-label^="Readiness for"]', 'button.primary']
+          .map(selector => panel.querySelector(selector)!.getBoundingClientRect());
+        return {
+          ordered: boxes.every((box, i) => i === 0 || boxes[i - 1]!.bottom <= box.top + 1 ||
+            (i === 1 && boxes[0]!.right <= box.left && box.top < boxes[0]!.bottom)),
+          overflow: document.documentElement.scrollWidth - innerWidth,
+          small: Array.from(panel.querySelectorAll('button, label, small, .badge, .fine, .run-facts')).filter(el =>
+            el.getClientRects().length && parseFloat(getComputedStyle(el).fontSize) < 12).map(el => el.textContent?.slice(0, 30)),
+          short: matchMedia('(pointer:coarse)').matches ? Array.from(panel.querySelectorAll('.ask-agents label, .follow-up label, [aria-label="Phase"] button, button.primary'))
+            .filter(el => el.getBoundingClientRect().height < 44 || el.getBoundingClientRect().width < 44).map(el => el.textContent) : [],
+        };
+      });
+      expect(layout, name + ' at ' + width).toEqual({ ordered: true, overflow: 0, small: [], short: [] });
+    }
+    if (width === 390) {
+      const header = page.locator('.topbar');
+      expect((await header.boundingBox())!.height).toBeLessThan(65);
+    }
+  }
+  expect(writes).toEqual([]);
+});
+
+test('a routine host observation does not move the primary action', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Stable controls', members: ['codex', 'claude'] });
+  await openGroup(page, group);
+  const start = activeControl(page).locator('button.primary');
+  await start.scrollIntoViewIfNeeded();
+  const location = await start.boundingBox();
+  let active = true;
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch();
+    const state = await response.json();
+    if (active) state.backgroundActivity = { diagnosis: 'active', executing: false };
+    await route.fulfill({ json: state });
+  });
+  const activity = page.getByRole('status', { name: 'Command activity' });
+  await expect(activity).toContainText('Background diagnosis in progress');
+  expect(await start.boundingBox()).toEqual(location);
+  active = false;
+  await expect(activity).not.toContainText('Background diagnosis in progress');
+  expect(await start.boundingBox()).toEqual(location);
+});
+
+test('worktree tour preserves one console and keeps navigation read-only', async ({ page, request }) => {
+  const group = await post(request, 'groups', { name: 'Tour', members: ['codex','claude'] });
+  await openGroup(page, group);
+  const writes = mutations(page);
+  const tabs = page.getByRole('navigation', { name: 'Sections', exact: true });
+  const control = activeControl(page);
+  await expect(control).toBeVisible();
+  await captureViews(page, 'idle');
+  await control.getByRole('button', { name: 'Plan & Implement', exact: true }).click();
+  await captureViews(page, 'plan');
+  await tabs.getByRole('button', { name: 'Projects' }).click();
+  await captureViews(page, 'projects');
+  await page.getByRole('button', { name: /^Attention ·/ }).first().click();
+  await expect(page.getByRole('heading', { name: 'Attention', exact: true })).toBeVisible();
+  await captureViews(page, 'attention');
+  await page.getByRole('navigation', { name: 'Agent kinds' }).getByRole('button', { name: 'Helper' }).click();
+  await captureViews(page, 'helper');
+  await tabs.getByRole('button', { name: 'Settings' }).click();
+  await captureViews(page, 'settings');
+  await tabs.getByRole('button', { name: 'Console', exact: true }).click();
+  await control.getByRole('button', { name: 'Edit saved group' }).click();
+  await expect(page.getByRole('tab', { name: 'Agents', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('region', { name: 'Workspace project', exact: true }).getByLabel('Workspace group members')).toContainText('Codex');
+  expect(writes).toEqual([]);
 });

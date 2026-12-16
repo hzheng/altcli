@@ -76,6 +76,7 @@ test('one recovery dialog keeps dismissal read-only and refuses a changed input 
   const dialog = page.getByRole('dialog', {name: 'Continue with Codex?'});
   await expect(dialog).toBeVisible(); await expect(dialog).toContainText('pane %1');
   await expect(dialog).toContainText('Verified publication'); await expect(dialog).toContainText('/demo/project');
+  await expect(dialog.getByRole('button', {name: 'Keep paused'})).toBeFocused();
   await dialog.getByRole('button', {name: 'Keep paused'}).click();
   await expect(dialog).not.toBeVisible(); expect(writes).toEqual([]);
   await page.getByRole('button', {name: 'Review handoff…'}).click();
@@ -628,6 +629,7 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
   await expect(ready).not.toBeChecked({ timeout: 10000 });
   const warning = page.getByRole('region', { name: 'Uncommitted changes', exact: true });
   if (phase === 'Plan') {
+    await warning.locator('summary').filter({ hasText: /changed path/ }).click();
     const files = warning.getByRole('list', { name: 'Blocking files' });
     await expect(files.getByRole('listitem')).toHaveCount(5);
     await expect(files.getByRole('listitem').filter({ hasText: 'src/staged.ts' })).toContainText('Staged');
@@ -637,7 +639,15 @@ for (const phase of ['Plan', 'Implementation'] as const) test(`${phase} applies 
     await expect(warning.locator('script')).toHaveCount(0);
     await expect(warning).toContainText('Creating a branch alone does not make the checkout clean');
     await expect(warning).toContainText('choose a Review baseline and use Relay'); await expect(warning).toContainText('After send → Nothing and Relay checked');
-  } else await expect(warning).toHaveCount(0);
+  } else {
+    await expect(warning).toHaveCount(0);
+    await codex.locator('summary').filter({ hasText: /changed path/ }).click();
+    const files = codex.getByRole('list', { name: 'Paths included in this commit' });
+    await expect(files.getByRole('listitem')).toHaveCount(5);
+    await expect(files).toContainText('old name.ts → new name.ts');
+    await expect(files).toContainText('new <script>.txt');
+    await expect(files.locator('script')).toHaveCount(0);
+  }
   await expect(page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Plan & Implement', exact: true })).toBeEnabled();
   await expect(page.getByRole('group', { name: 'Phase' }).getByRole('button', { name: 'Implement', exact: true })).toBeEnabled();
   const start = phase === 'Plan' ? page.getByRole('button', { name: 'Start Plan', exact: true }) : codex.getByRole('button', { name: 'Commit current changes Codex', exact: true });
@@ -689,8 +699,14 @@ test('failed Git recheck blocks Send until inspection recovers', async ({ page, 
   const codex = await openCard(page, 'Codex'); await codex.getByLabel('Instruction for Codex').fill('Wait for reliable Git state.');
   await chooseAfter(codex, 'nothing');
   const send = codex.getByRole('button', { name: 'Send Codex', exact: true }); await expect(send).toBeEnabled(); failure = true;
+  const recheck = page.locator('.context-bar').getByRole('button', { name: 'Recheck', exact: true });
+  const position = await recheck.boundingBox();
   await recheckConsole(page);
-  await expect(send).toBeDisabled(); await expect(page.getByRole('alert').filter({ hasText: 'Workspace inspection unavailable' }).getByRole('button', { name: 'Recheck' })).toBeEnabled();
+  await expect(send).toBeDisabled();
+  await expect(page.getByRole('alert').filter({ hasText: 'Workspace inspection unavailable' })).toBeVisible();
+  await expect(recheck).toBeEnabled();
+  await expect(recheck).toHaveAccessibleDescription(/Workspace inspection unavailable/);
+  expect(await recheck.boundingBox()).toMatchObject({ x: position!.x, width: position!.width });
   failure = false; await recheckConsole(page);
   await expect(send).toBeEnabled(); await expect(await readiness(page)).toHaveCount(0);
 });

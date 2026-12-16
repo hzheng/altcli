@@ -115,6 +115,28 @@ test('adding an external agent keeps its busy hint when the confirmation unmount
   await expect(activity).not.toContainText('Adding external');
 });
 
+test('missing profiles open the workspace editor and return to the same launch form without previewing', async ({ page, request }) => {
+  await fixture(page, request);
+  const writes: string[] = [];
+  page.on('request', r => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push(r.url()); });
+  const profile = { id: 'new', label: 'New profile', purpose: 'agent', enabled: true, executable: 'claude', adapterHint: 'claude', args: [], revision: 1 };
+  let available = false;
+  await page.route('**/api/v1/launch-profiles', route => route.fulfill({ json: available ? [profile] : [] }));
+  await expandAgents(page, 'project');
+  await page.getByRole('button', { name: 'Launch agents…' }).click();
+  const form = page.getByRole('region', { name: 'Launch agents in /demo/project' });
+  await form.getByRole('button', { name: 'Open workspace profiles' }).click();
+  await expect(page.getByRole('button', { name: 'Workspace agents', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Profiles', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  available = true;
+  await page.getByRole('button', { name: 'Return to launch in /demo/project' }).click();
+  await expect(form).toBeFocused();
+  await form.getByRole('button', { name: 'Add agent', exact: true }).click();
+  await expect(form.getByLabel('Agent 1 profile')).toHaveValue(profile.id);
+  await expect(form.getByRole('button', { name: 'Preview launch' })).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
 test('worktrees fill one column, put the main checkout first and toggle independently without actions', async ({ page, request }, info) => {
   const inventory = await fixture(page, request); const project = inventory.projects![0]!;
   const main = project.worktrees[0]!;
@@ -138,10 +160,18 @@ test('worktrees fill one column, put the main checkout first and toggle independ
   await expect(form).not.toBeVisible(); await expect(second.getByRole('button', { name: 'Launch agents…' })).toBeVisible();
   await page.getByRole('button', { name: 'Recheck', exact: true }).click(); await expect(form).not.toBeVisible();
   await summary(first).focus(); await page.keyboard.press('Enter'); await expect(form).toBeVisible();
-  await summary(second).locator('.workspace-title').click(); await expect(second.getByRole('button', { name: 'Open feature/login', exact: true })).not.toBeVisible();
+  await summary(second).locator('.workspace-title').click();
+  await expect(second.locator('details').first()).not.toHaveAttribute('open');
+  const open = second.getByRole('button', { name: 'Open feature/login', exact: true });
+  await expect(open).toBeVisible();
   await expect(first.getByRole('button', { name: `Open ${main.path.split('/').pop()}`, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Projects and agents' })).toBeVisible(); expect(writes).toEqual([]);
   await page.screenshot({ path: info.outputPath('stacked-worktrees.png'), fullPage: true });
+  await open.click();
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Projects' }).click();
+  await expect(form).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test('Create task worktree sits at the top of Worktrees with a decorative emoji and opens its form above the list', async ({ page, request }, info) => {
@@ -1088,6 +1118,7 @@ test('editing a project path cancels an earlier inspection before it can add the
       checkout: { root: path, commonDir: `${path}/.git`, kind: 'main', branch: 'main', head: 'a'.repeat(40), defaultBranch: 'main', mainCheckout: null, mainCheckoutNote: null } } });
   });
   await page.route('**/api/v1/projects', (route) => { adds.push(route.request().postDataJSON()); return route.fulfill({ json: {} }); });
+  await page.getByRole('button', { name: 'Add project…', exact: true }).click();
   const path = page.getByLabel('Main/default starting checkout');
   try {
     await path.fill('/demo/old'); await page.getByRole('button', { name: 'Add project', exact: true }).click();
@@ -1103,6 +1134,7 @@ test('editing a project path cancels an earlier inspection before it can add the
 test('adding a project browses host folders, shows the checkout it will add, and sends exactly that identity', async ({ page, request }) => {
   await fixture(page, request);
   const adds: unknown[] = []; page.on('request', (r) => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/projects') adds.push(r.postDataJSON()); });
+  await page.getByRole('button', { name: 'Add project…', exact: true }).click();
   const browse = page.getByRole('button', { name: 'Browse…', exact: true });
   const picker = page.getByRole('region', { name: 'Choose a directory' });
   const hidden = picker.getByLabel('Show hidden folders');
@@ -1137,7 +1169,7 @@ test('a typed linked worktree or non-default branch is shown before adding, and 
     return route.fulfill({ json: path === '/home/fixture/tasks/login' ? listing(path, { kind: 'linked', branch: 'feature/login', mainCheckout: '/home/fixture/repo' }) : listing(path, { branch: 'feature/other' }) }); });
   const adds: unknown[] = [];
   await page.route('**/api/v1/projects', (route) => { adds.push(route.request().postDataJSON()); return route.fulfill({ json: { id: 'project-x', name: 'repo', commonDir: '/home/fixture/repo/.git', directoryName: 'repo' } }); });
-  await page.getByLabel('Main/default starting checkout').fill('/home/fixture/tasks/login');
+  await page.getByRole('button',{name:'Add project…',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill('/home/fixture/tasks/login');
   await page.getByRole('button', { name: 'Add project', exact: true }).click();
   const chosen = page.getByRole('region', { name: 'Chosen checkout' });
   await expect(chosen).toContainText('linked task worktree'); expect(adds).toEqual([]);

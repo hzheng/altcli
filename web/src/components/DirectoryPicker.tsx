@@ -16,7 +16,7 @@ function warningsOf(c: CheckoutObservation): string[] {
 
 /** Adds a project by its main/default starting checkout, typed or browsed. Add sends what was shown, and the host refuses if the
  * directory, repository or branch changed since; adding creates metadata only, never files, sessions or Git changes. */
-export function AddProject({ token, onAdded }: { token: string; onAdded: () => Promise<void> }) {
+export function AddProject({ token, onAdded, compact }: { compact: boolean; token: string; onAdded: () => Promise<void> }) {
   const [directory, setDirectory] = useState(''), [chosen, setChosen] = useState<Chosen | null>(null), [browsing, setBrowsing] = useState<'opening' | 'open' | null>(null);
   const [checking, setChecking] = useState(false), [error, setError] = useState(''); const tilde = useTildify();
   const choice = useRef(0);
@@ -36,19 +36,25 @@ export function AddProject({ token, onAdded }: { token: string; onAdded: () => P
       if (!target || (!chosen && warningsOf(target.checkout).length)) return;
       const { root, commonDir, branch } = target.checkout;
       await api(token, 'projects', { body: { path: root, expected: { root, commonDir, branch } } });
-      if (version === choice.current) { setDirectory(''); setChosen(null); }
+      if (version === choice.current) { setDirectory(''); setChosen(null); setExpanded(false); }
       await onAdded();
     } catch (caught) { if (version === choice.current) setError(caught instanceof Error ? caught.message : 'Could not add the project.'); }
     finally { setChecking(false); }
   }
   async function useMain(path: string) { const version = ++choice.current; setChecking(true); setError(''); try { await inspect(path, version); } catch (caught) { if (version === choice.current) setError(caught instanceof Error ? caught.message : 'Could not inspect the main checkout.'); } finally { setChecking(false); } }
   const c = chosen?.checkout; const warnings = c ? warningsOf(c) : [];
-  return <CommandForm activityLabel="Add project" onSubmit={() => add()}>
+  const [expanded, setExpanded] = useState(false);
+  const show = !compact || expanded || !!error || !!browsing || checking;
+  return <>
+    {compact && <button type="button" className="quiet add-project-toggle" aria-expanded={show} aria-controls="add-project"
+      disabled={checking || !!browsing || !!error} onClick={() => setExpanded(!expanded)}>
+      {show ? 'Hide project form' : directory ? 'Continue adding project' : 'Add project…'}</button>}
+    <div id="add-project" hidden={!show}><CommandForm activityLabel="Add project" onSubmit={() => add()}>
     <label htmlFor="project-path">Main/default starting checkout</label>
     <div className="row-tools"><input id="project-path" value={directory} onChange={(e) => { choice.current++; setDirectory(e.target.value); setChosen(null); setError(''); }} placeholder="/absolute/path/to/main/checkout" autoComplete="off" />
       <button type="button" className="quiet" aria-expanded={!!browsing} aria-busy={browsing === 'opening' || undefined} onClick={() => setBrowsing(browsing ? null : 'opening')}>Browse…</button>
       <button type="submit" disabled={checking || !directory.trim()}>Add project</button></div>
-    <p className="fine">Choose the checkout you use as the project’s starting point, usually on its default branch. Its actual branch is shown before adding. Task worktrees are found automatically; create task branches from Projects. Adding creates no files or tmux sessions.</p>
+    <p className="fine">Use your starting checkout, usually the default branch. Linked worktrees appear automatically. Adding creates no files or tmux sessions.</p>
     {browsing && <DirectoryPicker token={token} start={directory.trim() || null} onOpened={() => setBrowsing('open')} onCancel={() => setBrowsing(null)}
       onSelect={(listing) => { choice.current++; setChosen({ path: listing.path, checkout: listing.checkout! }); setDirectory(listing.checkout!.root); setBrowsing(null); setError(''); }} />}
     {c && <div className="notice" role="region" aria-label="Chosen checkout">
@@ -60,7 +66,7 @@ export function AddProject({ token, onAdded }: { token: string; onAdded: () => P
       {warnings.length > 0 && <p className="fine">Add project adds it anyway; nothing is switched or changed.</p>}
     </div>}
     {error && <p role="alert">{tilde(error)}</p>}
-  </CommandForm>;
+  </CommandForm></div></>;
 }
 
 /** Host directory browsing: one bounded listing at a time, directories only. Choosing a folder navigates; only a Git checkout can be

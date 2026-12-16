@@ -122,11 +122,11 @@ test('terminal status is informational; focus and keys in Display admit nothing,
   await expect(terminal.getByRole('textbox',{name:'Codex terminal input'})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Claim keyboard',exact:true})).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-pressed','false');await expect(terminal.getByRole('group',{name:'Terminal keys'})).toHaveCount(0);
-  await expect(toggle).toHaveText('⌨️');await expect(toggle).toHaveAccessibleDescription(/^Enable manual input/);
+  await expect(toggle.locator('svg.keyboard[aria-hidden=true]')).toBeVisible();await expect(toggle).toHaveAccessibleDescription(/^Enable manual input/);
   await terminal.locator('.xterm-helper-textarea').focus();await page.keyboard.insertText('x');await page.keyboard.press('Enter');
   await page.waitForTimeout(300);expect((await state(request)).manualSessions??[]).toHaveLength(0);
   await toggle.click();await expect(badge(terminal,'Typing enabled')).toBeVisible();await expect(toggle).toHaveAttribute('aria-pressed','true');
-  await expect(toggle).toHaveText('👁️');await expect(toggle).toHaveAccessibleDescription(/^Switch to view only/);
+  await expect(toggle.locator('svg.eye[aria-hidden=true]')).toBeVisible();await expect(toggle).toHaveAccessibleDescription(/^Switch to view only/);
   await expect(terminal.locator('.xterm-helper-textarea')).toBeFocused();await page.keyboard.insertText('x');
   await expectKeyboard(page,'Codex');
   await expect.poll(async()=>(await state(request)).manualSessions?.[0]?.bytes).toBe(1);
@@ -517,7 +517,7 @@ test('repository entry, literal profile editor, preview and explicit duplicate-p
   await profiles.getByRole('button',{name:label,exact:true}).click();await profiles.getByRole('button',{name:'Save profile'}).click();
   await expect.poll(revisionOf).toBe(2);
   await expect(profiles.getByLabel('Argument 1',{exact:true})).toHaveValue('--no-daemon');
-  await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/native-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
+  await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByRole('button',{name:'Add project…',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/native-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
   await page.getByRole('button',{name:`Project native-${info.project.name}`,exact:true}).click();
   const trees=page.getByRole('region',{name:`Project worktrees native-${info.project.name}`});await expandAgents(page,`native-${info.project.name}`);await trees.getByRole('button',{name:'Launch agents…'}).click();
   const add=trees.getByRole('button',{name:'Add agent',exact:true});
@@ -689,6 +689,8 @@ test('native paste warns before unbracketed multiline input; Ctrl+Shift+Escape l
   const owner=((await state(request)).manualSessions??[])[0]!.writers.find(w=>w.live)!.generation;
   await card.getByRole('button',{name:'Expand terminal',exact:true}).click();
   await expect.poll(async()=>(await card.getByLabel('Codex native output').boundingBox())!.height).toBeGreaterThan(height);
+  // The collapse class name is also a Tailwind utility; its symbol must still show.
+  await expect(card.getByRole('button',{name:'Collapse terminal',exact:true}).locator('svg.collapse')).toHaveCSS('visibility','visible');
   await card.getByRole('button',{name:'Collapse terminal',exact:true}).click();
   expect(((await state(request)).manualSessions??[])[0]!.writers.find(w=>w.live)!.generation).toBe(owner);
   const paste=async(text:string)=>textarea.evaluate((element,text)=>{const data=new DataTransfer();data.setData('text/plain',text);element.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));},text);
@@ -944,7 +946,7 @@ test('a Codex profile without --no-daemon is flagged in the row, the editor and 
     await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
     const sections=page.getByRole('navigation',{name:'Sections'});
     // The launch preview warns before any session starts; nothing is launched here.
-    await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/nodaemon-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
+    await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByRole('button',{name:'Add project…',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/nodaemon-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
     await page.getByRole('button',{name:`Project nodaemon-${info.project.name}`,exact:true}).click();
     const trees=page.getByRole('region',{name:`Project worktrees nodaemon-${info.project.name}`});await expandAgents(page,`nodaemon-${info.project.name}`);await trees.getByRole('button',{name:'Launch agents…'}).click();
     await trees.getByRole('button',{name:'Add agent',exact:true}).click();await trees.getByLabel('Agent 1 profile').selectOption(created.id);await trees.getByRole('button',{name:'Preview launch'}).click();
@@ -969,7 +971,7 @@ test('a Codex-hinted shell profile keeps its arguments and offers manual verific
   try {
     await page.goto('/');await page.getByLabel('Host access token').fill('a'.repeat(64));await page.getByRole('button',{name:'Open console'}).click();
     const sections=page.getByRole('navigation',{name:'Sections'});
-    await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/codex-shell-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
+    await sections.getByRole('button',{name:'Projects',exact:true}).click();await page.getByRole('button',{name:'Add project…',exact:true}).click();await page.getByLabel('Main/default starting checkout').fill(`/demo/codex-shell-${info.project.name}`);await page.getByRole('button',{name:'Add project',exact:true}).click();
     await page.getByRole('button',{name:`Project codex-shell-${info.project.name}`,exact:true}).click();
     const trees=page.getByRole('region',{name:`Project worktrees codex-shell-${info.project.name}`});await expandAgents(page,`codex-shell-${info.project.name}`);await trees.getByRole('button',{name:'Launch agents…'}).click();
     await trees.getByRole('button',{name:'Add agent',exact:true}).click();await trees.getByLabel('Agent 1 profile').selectOption(created.id);await trees.getByRole('button',{name:'Preview launch'}).click();

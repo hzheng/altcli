@@ -3,7 +3,7 @@ import { CommandButton } from './CommandActivity';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ClearContextInput, CommandRecord } from '../contracts/api';
 import type { AgentActivity, ManagedSession } from '../contracts/workflow';
-import { IconButton } from './Hint';
+import { Glyph, IconButton } from './Hint';
 import { api, HttpError } from '../client/api';
 import { clearContextCommand } from '../core/clear-context';
 import { overrideKey, useMounted, type Override } from './Holds';
@@ -58,7 +58,7 @@ export function ClearContext({ token, agent, activity, blocked, children, busy, 
     });
   }
   const blockedReason = reason || (busy ? 'Wait for the current action to finish.' : '');
-  const button = <IconButton ref={trigger} icon="🧹" label="Clear context…" className="clear-context" aria-disabled={!!blockedReason}
+  const button = <IconButton ref={trigger} icon={<Glyph name="clear" />} label="Clear context…" className="clear-context" aria-disabled={!!blockedReason}
     title={blockedReason || undefined} help={blockedReason || 'Start a fresh conversation in this agent’s existing terminal.'}
     aria-expanded={confirmation === key} onClick={() => {
       if (blockedReason) { setMessage(blockedReason); return; }

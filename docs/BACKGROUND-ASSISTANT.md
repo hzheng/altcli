@@ -62,9 +62,12 @@ controller starts and a 15-second sweep repair anything a write path missed, rea
 An unchanged source writes nothing, however often it is read. Typed pause causes (`pauseCause: user | restart`) distinguish your own Pause
 and a restart; no reason text is classified.
 
-**Delivery.** Every page heading shows **Attention · N**, the count of open items not yet marked seen. It opens Agents → Background
-assistant → Attention. Each item shows the recorded facts first, then **Open …**, which only navigates to Control access, the launch card
-or Helper's Session, and **Mark seen**. Mark seen records the exact revision for every browser and changes no run, approval, hold or
+**Attention** shows the total open count and how many are unseen, even when Background is off.
+On small screens the flag shows the open count and its accessible name includes both counts.
+It opens **Agents → Background assistant → Attention**. Each item puts the recorded facts
+and actions ahead of optional explanations. **Open** goes to the matching Control access,
+launch card, project operation, CLI installation or Helper session. Opening leaves the issue unseen.
+**Mark seen** keeps it open. Mark seen records the exact revision for every browser and changes no run, approval, hold or
 reservation. A newer revision is unseen again. Recently resolved items stay listed with their disposition.
 
 | Interface | Content |

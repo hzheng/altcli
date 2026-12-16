@@ -1,7 +1,7 @@
-.panel { border: 1px solid var(--helper-line); border-radius: 12px; padding: 20px; margin: 20px 0; }
-.panel p { margin: 12px 0; overflow-wrap: anywhere; }
-.panel h2 { margin-bottom: 16px; }
-.panel label:not(.choice) { display: grid; gap: 8px; margin: 14px 0; }
+.panel { border: 1px solid var(--helper-line); border-radius: 12px; padding: 16px; margin: 12px 0; }
+.panel p { margin: 8px 0; overflow-wrap: anywhere; }
+.panel h2 { margin-bottom: 12px; }
+.panel label:not(.choice) { display: grid; gap: 8px; margin: 10px 0; }
 .panel select { width: 100%; max-width: 620px; min-height: 42px; }
 .choice { display: flex; align-items: start; gap: 10px; padding: 8px 0; overflow-wrap: anywhere; }
 .choice input { flex: 0 0 auto; margin-top: 4px; }
@@ -17,3 +17,4 @@
 .run button { display: block; margin-top: 10px; }
 .evidence { max-height: 520px; overflow: auto; margin: 12px 0; }
 @media (max-width: 700px) { .panel { padding: 14px; } }
+@media (pointer: coarse) { .tools button, .panel button, .panel select, .choice { min-height: 44px; } }

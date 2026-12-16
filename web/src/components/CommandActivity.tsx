@@ -71,16 +71,20 @@ export function CommandStatus({ pending, state, discovery, stale, discoveryStale
   awaitingStatus: boolean;
   upgrade: { name: string; stale: boolean } | null;
 }) {
-  const labels = pending.map(entry => `In progress · ${entry.label}`);
+  const labels: string[] = [];
+  const runs = state?.runs.filter(run => run.status !== 'completed' && run.status !== 'stopped') ?? [];
+  const treeName = (path: string) => path.split('/').pop() || path;
+  const byTree = new Map<string, string[]>();
   const waiting: string[] = [];
   if (awaitingStatus) waiting.push('Waiting for updated host status');
   const observed = (label: string, old = stale) => old ? waiting.push(`Last reported · ${label}`) : labels.push(label);
   if (!state && !stale) labels.push('Opening console…');
   const assigned = new Set<string>();
-  for (const run of state?.runs ?? []) {
-    if (run.status === 'completed' || run.status === 'stopped') continue;
+  for (const run of runs) {
     const phase = run.discussion ? 'Discuss' : run.implementation ? 'Implementation' : run.planning && !run.stage ? 'Plan' : run.standalone ? 'Instruction' : 'Stage relay';
-    const checkout = run.repository.split('/').pop() || run.repository;
+    const checkout = runs.some(other => other.repository !== run.repository && treeName(other.repository) === treeName(run.repository))
+      ? run.repository : treeName(run.repository);
+    const report = (activity: string) => byTree.set(checkout, [...(byTree.get(checkout) ?? []), activity]);
     if (run.status !== 'running' && run.blockedHandoff?.backgroundState !== 'active') {
       waiting.push(`${stale ? 'Last reported · ' : ''}${phase} ${run.status === 'waiting' ? 'waiting for input' : 'paused'} · ${checkout}`);
       continue;
@@ -90,15 +94,16 @@ export function CommandStatus({ pending, state, discovery, stale, discoveryStale
       for (const turn of turns) {
         if (turn.error || answers.some(a => a.commandId === turn.commandId)) continue;
         assigned.add(turn.agentId);
-        observed(`Discuss in progress · ${run.participants.find(p => p.id === turn.agentId)!.label} · ${checkout}`);
+        report(`Discuss in progress · ${run.participants.find(p => p.id === turn.agentId)!.label}`);
       }
       continue;
     }
     const turn = state?.executions.find(e => e.runId === run.id && e.commandId === run.currentCommandId);
     if (turn) assigned.add(turn.agentId);
     const name = run.participants.find(p => p.id === turn?.agentId)?.label;
-    observed([run.status === 'paused' ? 'Handoff waiting for background work' : `${phase} in progress`, name, checkout].filter(Boolean).join(' · '));
+    report([run.status === 'paused' ? 'Handoff waiting for background work' : `${phase} in progress`, name].filter(Boolean).join(' · '));
   }
+  for (const [checkout, activities] of byTree) observed(`${activities.join(' / ')} · ${checkout}`);
   for (const agent of state?.activities ?? []) {
     if (agent.state === 'working' && !assigned.has(agent.agentId) && state?.instances.some(i => i.agentId === agent.agentId && i.status === 'current')) {
       observed(`${state.sessions.find(s => s.id === agent.agentId)?.label ?? agent.agentId} is working`);
@@ -127,8 +132,16 @@ export function CommandStatus({ pending, state, discovery, stale, discoveryStale
   }
   if (state?.backgroundActivity?.executing) observed('Background action in progress');
   if (upgrade) observed(`Upgrading ${upgrade.name}`, upgrade.stale);
-  const details = [...labels, ...waiting];
-  return <div className="command-status" role="status" aria-label="Command activity" aria-atomic="true">
-    {details.length > 0 && <>{labels.length > 0 && <span className="command-spinner" aria-hidden="true" />}<span>{details.join(' • ')}</span></>}
+  // Keep the owner's requests and holds in view. Only collapse additional live observations.
+  return <div className="command-status" role="status" aria-label="Command activity" aria-atomic="false">
+    {state?.mode === 'mock' && <span className="badge" title="Simulated panes. No commands reach real terminals.">MOCK MODE</span>}
+    {(pending.length > 0 || labels.length > 0) && <span className="command-spinner" aria-hidden="true" />}
+    {pending.map((entry, index) => <span key={index}>In progress · {entry.label}</span>)}
+    {waiting.map((detail, index) => <span key={index} className="command-hold">{detail}</span>)}
+    {labels.length > 0 && <span>{labels[0]}</span>}
+    {labels.length > 1 && <details><summary>+{labels.length - 1} more</summary>
+      {labels.slice(1).map((label, index) => <div key={index}>{label}</div>)}</details>}
+    {!pending.length && !waiting.length && !labels.length &&
+      <span className="muted">{stale || discoveryStale ? 'Waiting for current host data' : 'Host status current'}</span>}
   </div>;
 }

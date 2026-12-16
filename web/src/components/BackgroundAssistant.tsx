@@ -73,24 +73,24 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
   const control = (action: string, extra = {}) => act({ action, instanceId: instance?.id, ...extra });
   return <>
     {error && <p className="notice error" role="alert">{error}</p>}
+    {view && !current && section !== 'attention' && <p className="warning-text">Showing the last reported Background status.</p>}
     {(versionError || settings?.startup?.code==='ADAPTER_VERSION') && <button type="button" onClick={() => onInstallations(provider === 'codex' ? 'codex' : 'claude')}>Qualify this release for Background in CLI installations</button>}
-    {(section === 'log' || section === 'settings') && <BackgroundActions token={token} mode={section} />}
     {section === 'attention' && <AttentionList linkedIssue={linkedIssue} token={token} feed={feed} stale={stale} onOpen={onOpen} onChanged={onChanged} attempts={current ? view?.explanations : []} />}
     {section === 'activity' && <section className="panel" aria-label="Background activity">
-      <div className="section-heading"><h2>Activity</h2><span className="badge">{settings?.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
-      <p>{settings?.message ?? 'Reading Background status…'}</p>
+      <div className="section-heading"><h2>Activity</h2><span className="badge">{!settings ? error ? 'Unavailable' : 'Loading' : settings.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
+      <p>{settings?.message ?? (!error && 'Reading Background status…')}</p>
       {instance && <p className="fine">{instance.profile.label} · {instance.sessionName} · {instance.status}</p>}
-      {!view?.attempts.length ? <p>No Background jobs have run.</p> : <ul className="attention-items">{view.attempts.map(a => <li key={a.id}>
+      {view && (!view.attempts.length ? current && <p>No Background jobs have run.</p> : <ul className="attention-items">{view.attempts.map(a => <li key={a.id}>
         <div className="section-heading"><strong>{(a.status === 'claimed' || a.status === 'running') && <span className="command-spinner" aria-hidden="true" />} {a.status}</strong><span className="fine">{new Date(a.admittedAt).toLocaleString()}</span></div>
         <p>{a.message}</p><p className="fine">Issue {a.itemId} · revision {a.itemRevision} · {a.calls} tool calls · {a.model ?? 'model not reported'}</p>
         {a.assessment && <p>{a.assessment.summary}</p>}
         {['failed', 'canceled'].includes(a.status) && <CommandButton type="button" disabled={busy || !current || !settings?.enabled || settings.paused} onClick={() => control('retry', { attemptId: a.id })}>Retry diagnosis</CommandButton>}
-      </li>)}</ul>}
+      </li>)}</ul>)}
       <p className="fine">The latest 20 attempts are shown. Attention notices remain available when diagnosis fails.</p>
     </section>}
     {section === 'settings' && <section className="panel background-settings" aria-label="Background assistant settings">
-      <div className="section-heading"><h2>Settings</h2><span className="badge">{settings?.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
-      <p>{settings?.message ?? 'Reading Background status…'}</p>
+      <div className="section-heading"><h2>Settings</h2><span className="badge">{!settings ? error ? 'Unavailable' : 'Loading' : settings.enabled ? settings.paused ? 'Paused' : 'Enabled' : 'Disabled'}</span></div>
+      <p>{settings?.message ?? (!error && 'Reading Background status…')}</p>
       <p>Background uses its own private tmux session and your chosen Claude Code or Codex profile to investigate attention items. Its terminal stays closed.
         Profile names, models and reasoning effort are customized in Profiles. Saving a profile does not enable jobs.</p>
       {view && !view.available && <p className="notice">Enable host input, native terminals and agent launch to use Background. Attention remains available.</p>}
@@ -108,7 +108,7 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
           return api<BackgroundPreview>(token, 'background', { body: { action: 'preview', profileId } })
             .then(p => { setPreview(p); setRequestId(crypto.randomUUID()); }).catch(e => {setVersionError(e instanceof HttpError && e.code==='ADAPTER_VERSION');setError(e.message);}).finally(() => setBusy(false));
         }}>Preview enablement</CommandButton>
-        {!view?.profiles.length && <p>Create a named Background profile in Profiles first.</p>}
+        {view && !view.profiles.length && <p>Create a named Background profile in Profiles first.</p>}
         {preview && preview.limits.settleMs === view?.limits.settleMs && <div className="notice">
           <h3>Enable {preview.profile.label}</h3><p>{preview.disclosure}</p>
           <p className="mono">{preview.executable} {preview.args.join(' ')}</p>{preview.executableSource && <ExecutableSourceLabel source={preview.executableSource}/>}<p className="fine">{preview.providerVersion} · {preview.sessionName}</p>
@@ -135,5 +135,6 @@ export function BackgroundAssistant({ onInstallations, linkedIssue, token, secti
         Each job has 120 seconds, 12 tool calls, 64 KiB of evidence and an 8 KiB answer. Three consecutive failures pause admission.
         One automatic attempt per issue version; retry is explicit, and a completed action may request a bounded follow-up. Closing or locking the browser does not stop enabled jobs.</p>
     </section>}
+    {(section === 'log' || section === 'settings') && <BackgroundActions token={token} mode={section} />}
   </>;
 }

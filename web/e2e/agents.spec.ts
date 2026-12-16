@@ -449,8 +449,8 @@ test('a run paused on unknown background work becomes one Attention item; Mark s
   const other = discovery.projects!.find(p => p.name === 'other')!;
   await page.getByRole('combobox', { name: 'Switch worktree' }).selectOption(other.worktrees[0]!.id);
   await expect(await worktreeDetails(page)).toContainText('/demo/other');
-  // The heading entry, on every tab, counts items not yet seen and opens the list.
-  const entry = page.locator('.topbar').getByRole('button', { name: /^Attention · \d+ not seen$/ });
+  // The heading entry, on every tab, distinguishes open and unseen items and opens the list.
+  const entry = page.locator('.topbar').getByRole('button', { name: /^Attention · \d+ open · \d+ unseen$/ });
   await expect(entry).toBeVisible(); await entry.click();
   await expect(page.getByRole('navigation', { name: 'Agent kinds' }).getByRole('button', { name: /^Background assistant/ })).toHaveAttribute('aria-pressed', 'true');
   const list = page.getByRole('region', { name: 'Attention', exact: true });
@@ -570,7 +570,10 @@ test('Agents holds three kinds with their own profiles; a Background profile sta
     await openAgents(page, 'Workspace agents', 'Inventory');
     const inventory = page.getByRole('region', { name: 'Workspace agent inventory' });
     await expect(inventory.getByRole('list', { name: 'Agents in the selected checkout' }).getByRole('listitem')).toHaveCount(2);
+    const sent = effects(page);
     await inventory.getByRole('button', { name: 'Show Claude in Console', exact: true }).click();
+    await expect(page.locator('#agent-pane-claude')).toBeFocused();
+    expect(sent).toEqual([]);
     await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Console', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await openAgents(page, 'Background assistant');
     await expect(page.getByRole('navigation', { name: 'Background assistant sections' }).getByRole('button')).toHaveText(['Attention', 'Activity', 'Log', 'Profiles', 'Settings']);

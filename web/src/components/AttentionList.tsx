@@ -110,17 +110,17 @@ export function AttentionList({ linkedIssue, token, feed, stale, onOpen, onChang
       {item.detail && <p className="attention-detail">{item.detail}</p>}
       <p className="fine">{item.facets.map(f => FACETS[f] ?? f).join(' · ')} · revision {item.revision} · updated {timeOf(item.updatedAt)}
         {item.stale && ' · its record could not be read; kept open until it can'}</p>
+      <div className="pane-buttons">
+        <button type="button" onClick={() => onOpen(item.destination)}>{OPEN[item.destination.surface]}</button>
+        {unseen(item) && <CommandButton type="button" className="quiet" disabled={busy || stale} onClick={() => markSeen(item)}>Mark seen</CommandButton>}
+      </div>
       {!stale && !item.stale && attempts.filter(a => a.itemId === item.id && a.itemRevision === item.revision && a.sourceVersion === item.sourceVersion && a.assessment).slice(0, 1).map(a => <div className="background-assessment" key={a.id}>
         <h3>Background explanation</h3><p>{a.assessment!.summary}</p><p><strong>Likely cause:</strong> {a.assessment!.likelyCause}</p>
         {!!a.assessment!.nextSteps.length && <><h4>Suggested next steps</h4><ul>{a.assessment!.nextSteps.map((step, i) => <li key={i}>{step}</li>)}</ul></>}
         {!!a.assessment!.uncertainties.length && <><h4>Uncertainty</h4><ul>{a.assessment!.uncertainties.map((line, i) => <li key={i}>{line}</li>)}</ul></>}
         <details><summary>Evidence ({a.assessment!.evidence.length})</summary><ul>{a.assessment!.evidence.map(e => <li key={e.id}>{e.note}<p className="fine mono">{e.source} · {e.revision}</p></li>)}</ul></details>
-        <p className="fine">AI interpretation of recorded evidence · {a.model ?? 'model not reported'}. Use the existing control below to decide what happens next.</p>
+        <p className="fine">AI interpretation of recorded evidence · {a.model ?? 'model not reported'}. Use the control above to decide what happens next.</p>
       </div>)}
-      <div className="pane-buttons">
-        <button type="button" onClick={() => onOpen(item.destination)}>{OPEN[item.destination.surface]}</button>
-        {unseen(item) && <CommandButton type="button" className="quiet" disabled={busy || stale} onClick={() => markSeen(item)}>Mark seen</CommandButton>}
-      </div>
     </li>)}</ul>}
     {wanted && !full && <p className="fine" role="status">{reading ? `Reading all ${feed.open} open items…` : 'Showing the newest open items.'}</p>}
     {feed.truncated && (expanded

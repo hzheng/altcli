@@ -136,6 +136,12 @@ test('plain Send carries uploaded draft images; Stage relay and pending uploads 
   await expect(afterSend(codex, 'nothing')).toBeChecked();
   // The mock checkout is on main, where After send offers Stage relay: its frozen protocol refuses images before anything is sent.
   await codex.getByRole('checkbox', { name: 'Relay', exact: true }).check();
+  await expect(codex.getByRole('button', { name: 'Attach image', exact: true })).toHaveCount(0);
+  const extraUploads = uploads(page);
+  await pasteImage(codex.getByLabel('Instruction for Codex'), bytes);
+  await expect(codex.getByRole('status').filter({ hasText: 'Image skipped' })).toBeVisible();
+  expect(extraUploads).toHaveLength(0);
+  await expect(tray.getByRole('status')).toHaveText('Uploaded');
   await expect(codex.getByText('Stage relay sends text only. Remove the images, clear Relay or select Commit.')).toBeVisible();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toBeDisabled();
   await expect(codex.getByRole('button', { name: 'Stage-relay review by Codex ↗', exact: true })).toHaveAttribute('title', /^Stage relay sends text only\. Remove the images\./);

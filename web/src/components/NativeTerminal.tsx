@@ -6,7 +6,7 @@ import type { Terminal } from '@xterm/xterm';
 import type { TerminalConnection, TerminalFrame, TerminalTarget, KeyboardResult, ManualWriter } from '../contracts/terminals';
 import { api, HttpError } from '../client/api';
 import { clipboardImages, type ImageItem } from '../client/attachments';
-import { HelpTip, IconButton, StatusIcon } from './Hint';
+import { Glyph, HelpTip, IconButton, StatusIcon } from './Hint';
 import { AttachImageButton, AttachmentTray, IMAGE_LIMIT_NOTE, pasteImages, useImageTray } from './AttachmentTray';
 
 /** A writer stopped locally before an explicit stop; it may be restored only if nothing changed since. */
@@ -21,24 +21,25 @@ export interface NativeTerminalHandle {
   thaw: (frozen: FrozenWriter) => boolean;
 }
 const BADGES = {
-  'Typing enabled': ['⌨️', 'Terminal mode: keys, paste and mouse go to this pane, independently of other terminals. Manual input holds this worktree until it is stopped and reconciled. An unverified worktree uses a server-wide hold. Browser input goes to this pane; use a desktop tmux client for session navigation.'],
-  Disconnected: ['🔌', 'Not connected to this pane. Switch to Terminal, or Reconnect to watch it.'],
-  'Manual CLI/shell': ['⚠️', 'The registered CLI process in this pane was replaced, for example it exited to a shell. Inspect the pane before sending.'],
-  'Observing · manual input unresolved': ['⚠️', 'Display mode: view only. Earlier manual input is not reconciled; automated work waits until an action’s acknowledgement or Control access records it.'],
-  'Observing · manual input held': ['⚠️', 'Display mode: view only. Manual input is active on this server, so automated work waits for it.'],
-  Observing: ['👁️', 'Display mode: view only. Use the Terminal toggle to type; focus and output alone never enable input.'],
+  'Typing enabled': [<Glyph name="keyboard" />, 'Terminal mode: keys, paste and mouse go to this pane, independently of other terminals. Manual input holds this worktree until it is stopped and reconciled. An unverified worktree uses a server-wide hold. Browser input goes to this pane; use a desktop tmux client for session navigation.'],
+  Disconnected: [<Glyph name="offline" />, 'Not connected to this pane. Switch to Terminal, or Reconnect to watch it.'],
+  'Manual CLI/shell': [<Glyph name="alert" />, 'The registered CLI process in this pane was replaced, for example it exited to a shell. Inspect the pane before sending.'],
+  'Observing · manual input unresolved': [<Glyph name="alert" />, 'Display mode: view only. Earlier manual input is not reconciled; automated work waits until an action’s acknowledgement or Control access records it.'],
+  'Observing · manual input held': [<Glyph name="alert" />, 'Display mode: view only. Manual input is active on this server, so automated work waits for it.'],
+  Observing: [<Glyph name="eye" />, 'Display mode: view only. Use the Terminal toggle to type; focus and output alone never enable input.'],
 } as const;
-const TOOL_HELP = [
+// The legend shows the same symbols as the tool buttons, so a tap on ? explains what is on screen.
+const TOOL_HELP: [ReactNode, string, string][] = [
   ['■', 'Send Ctrl+C', 'interrupt this terminal once and hold automation for inspection'],
-  ['⌨️', 'Enable manual input', 'switch to Terminal mode to type in this pane. Reconnects first if needed'],
-  ['👁️', 'Switch to view only', 'stop typing and keep watching this pane. Automation waits for reconciliation'],
-  ['▶️', 'Open terminal / 🔄 Reconnect', 'watch this pane live; this does not start typing'],
-  ['📄', 'Captured text / 🖥️ Show terminal', 'a readable, selectable snapshot with its timestamp, not the live terminal'],
-  ['⤢', 'Expand / ⤡ Collapse terminal', 'enlarge within the page without reconnecting or changing the mode'],
-  ['♿', 'Screen reader mode', 'expose output to assistive technology; turn it off if a software keyboard cannot type'],
-  ['📋', 'Paste text', 'paste clipboard text in Terminal mode. Ctrl+Shift+Esc leaves terminal focus'],
-  ['🖼️', 'Attach image', 'paste or choose PNG or JPEG images in Terminal mode. They upload to this host; Insert adds one image reference to the prompt, never Enter'],
-] as const;
+  [<Glyph name="keyboard" />, 'Enable manual input', 'switch to Terminal mode to type in this pane. Reconnects first if needed'],
+  [<Glyph name="eye" />, 'Switch to view only', 'stop typing and keep watching this pane. Automation waits for reconciliation'],
+  [<><Glyph name="play" /> / <Glyph name="refresh" /></>, 'Open terminal / Reconnect', 'watch this pane live; this does not start typing'],
+  [<><Glyph name="document" /> / <Glyph name="screen" /></>, 'Captured text / Show terminal', 'a readable, selectable snapshot with its timestamp, not the live terminal'],
+  [<><Glyph name="expand" /> / <Glyph name="collapse" /></>, 'Expand / Collapse terminal', 'enlarge within the page without reconnecting or changing the mode'],
+  [<Glyph name="access" />, 'Screen reader mode', 'expose output to assistive technology; turn it off if a software keyboard cannot type'],
+  [<Glyph name="paste" />, 'Paste text', 'paste clipboard text in Terminal mode. Ctrl+Shift+Esc leaves terminal focus'],
+  [<Glyph name="image" />, 'Attach image', 'paste or choose PNG or JPEG images in Terminal mode. They upload to this host; Insert adds one image reference to the prompt, never Enter'],
+];
 /** One queued input event: terminal bytes, or one explicit image insertion that the server turns into a verified reference. */
 type Queued = { bytes: Uint8Array; start: boolean; image?: undefined } | { image: { key: string; attachmentId: string }; start: true; bytes?: undefined };
 /** Refused by the server before anything was written: the image stays ready for a later, deliberate Insert. */
@@ -436,9 +437,9 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
   const softKey = (key: KeyboardEventInit) => { clearModifiers(); terminal.current?.textarea?.dispatchEvent(new KeyboardEvent('keydown', key)); terminal.current?.textarea?.dispatchEvent(new KeyboardEvent('keyup', key)); terminal.current?.focus(); };
   const statusLine = <p className={pane ? "pane-footer" : "fine"} role="status">{pane && <span className="mono">{pane.id} · </span>}{notice}{active && ` · ${active}`}{focused && ' · Ctrl+Shift+Esc: leave terminal focus'}</p>;
   const secondaryTools = <>
-    <IconButton icon={capture ? '🖥️' : '📄'} label={capture ? 'Show terminal' : 'Captured text'} help="A readable, selectable snapshot with its timestamp, not the live terminal." aria-pressed={capture} onClick={()=>setCapture(x=>!x)} />
-    <IconButton icon="♿" label="Screen reader mode" help="Expose terminal output to assistive technology. Turn it off if a software keyboard cannot type; Captured text is the alternative." aria-pressed={screenReader} onClick={()=>{setScreenReader(!screenReader);if(terminal.current)terminal.current.options.screenReaderMode=!screenReader;}} />
-      <HelpTip label="Terminal tools help" help={autoInput ? 'Typing starts when Helper connects. Keys and paste go to Helper independently of workspace terminals. Reconnect restores input without replaying it.' : <>{TOOL_HELP.map(([icon, name, text]) => <span key={name} className="legend-line">{icon} <strong>{name}</strong>: {text}</span>)}</>} />
+    <IconButton icon={<Glyph name={capture ? 'screen' : 'document'} />} label={capture ? 'Show terminal' : 'Captured text'} help="A readable, selectable snapshot with its timestamp, not the live terminal." aria-pressed={capture} onClick={()=>setCapture(x=>!x)} />
+    <IconButton icon={<Glyph name="access" />} label="Screen reader mode" help="Expose terminal output to assistive technology. Turn it off if a software keyboard cannot type; Captured text is the alternative." aria-pressed={screenReader} onClick={()=>{setScreenReader(!screenReader);if(terminal.current)terminal.current.options.screenReaderMode=!screenReader;}} />
+      <HelpTip label="Terminal tools help" scroll help={autoInput ? 'Typing starts when Helper connects. Keys and paste go to Helper independently of workspace terminals. Reconnect restores input without replaying it.' : <>{TOOL_HELP.map(([icon, name, text]) => <span key={name} className="legend-line">{icon} <strong>{name}</strong>: {text}</span>)}</>} />
   </>;
   return <section className={`native-terminal${expanded?' expanded':''}`} data-expanded={expanded} aria-label={`${label} terminal`} onBlurCapture={e => {
     if (!e.currentTarget.contains(e.relatedTarget)) clearTransient();
@@ -457,21 +458,21 @@ export function NativeTerminal({ ref, token, target, clientInstanceId, label, fa
       {paneWarning ? !pane.attention && <IconButton icon={BADGES[badge][0]} label={badge}
         help={`${BADGES[badge][1]} Open details.`} onClick={e => pane.onWarning(e.currentTarget, keyboardWarning)} />
         : !autoInput && (!inputEnabled || (badge !== 'Typing enabled' && badge !== 'Observing')) && <StatusIcon icon={BADGES[badge][0]} label={badge} help={BADGES[badge][1]} />}
-      {inputEnabled && !autoInput && <IconButton icon={writer ? '👁️' : '⌨️'} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
+      {inputEnabled && !autoInput && <IconButton icon={<><Glyph name={writer ? 'eye' : 'keyboard'} /><span className="mode-state">{writer ? 'Typing' : 'View'}</span></>} label="Terminal mode" className="mode-toggle" aria-pressed={writer} aria-busy={busy} disabled={busy}
         help={writer ? 'Switch to view only. Input already sent stays in this pane. Automation waits until manual input is reconciled.'
           : 'Enable manual input to type in this pane. Reconnects first if needed.'}
         onClick={event=>{if(!event.isTrusted)return;return writer ? enterDisplay() : enterTerminal();}} />}
       {pane?.tools}
-      {connected && writer && <IconButton icon="📋" label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)return pasteText();}} />}
-      {connected && writer && imagesSupported && <AttachImageButton label="Attach image" icon="🖼️" help="Choose PNG or JPEG images for this pane. They upload to this host; Insert adds one reference to the prompt, never Enter." disabled={capture||!native}
+      {connected && writer && <IconButton icon={<Glyph name="paste" />} label="Paste text" help="Paste clipboard text into this pane, subject to the paste checks." disabled={capture||!native} aria-disabled={pasting} aria-busy={pasting} onClick={event=>{if(event.isTrusted)return pasteText();}} />}
+      {connected && writer && imagesSupported && <AttachImageButton label="Attach image" icon={<Glyph name="image" />} help="Choose PNG or JPEG images for this pane. They upload to this host; Insert adds one reference to the prompt, never Enter." disabled={capture||!native}
         onOpen={() => { const c = live.current; if (!c?.ready) return false; pickerIntent.current = { connection: c, generation: c.generation, view: viewEpochRef.current, target: targetMemory }; return true; }}
         onFiles={files => { const intent = pickerIntent.current; pickerIntent.current = null; const c = live.current;
           if (!intent || intent.connection !== c || !c?.ready || c.generation !== intent.generation || intent.view !== viewEpochRef.current || intent.target !== targetMemory) { setNotice('The terminal changed while choosing images. Nothing was attached.'); return; }
           attachImages(files); }} />}
-      {(!connected || (autoInput && !writer)) && <IconButton icon={epoch ? '🔄' : '▶️'} label={epoch ? 'Reconnect' : 'Open terminal'} disabled={autoInput && busy}
+      {(!connected || (autoInput && !writer)) && <IconButton icon={<Glyph name={epoch ? 'refresh' : 'play'} />} label={epoch ? 'Reconnect' : 'Open terminal'} disabled={autoInput && busy}
         help={autoInput ? 'Reconnect to continue typing. Input already sent is never replayed.' : 'Watch this pane live. This does not start typing.'}
         onClick={() => reset(autoInput ? 'Reconnecting terminal input…' : 'Reconnecting as observer…', false)} />}
-      <IconButton icon={expanded ? '⤡' : '⤢'} label={expanded ? 'Collapse terminal' : 'Expand terminal'} help="Enlarge within the page. It does not reconnect or change the terminal mode." aria-expanded={expanded} onClick={()=>setExpanded(!expanded)} />
+      <IconButton icon={<Glyph name={expanded ? 'collapse' : 'expand'} />} label={expanded ? 'Collapse terminal' : 'Expand terminal'} help="Enlarge within the page. It does not reconnect or change the terminal mode." aria-expanded={expanded} onClick={()=>setExpanded(!expanded)} />
       </div>
       {pane ? <SecondaryTerminalTools>{secondaryTools}</SecondaryTerminalTools> : secondaryTools}
       </div>

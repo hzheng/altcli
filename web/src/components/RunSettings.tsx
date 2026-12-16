@@ -109,11 +109,21 @@ export function RunSettingsRow({ settings: s, notice, owned, settingsOpen, onSet
   onSettingsToggle: () => void; onProjects: () => void; discuss: boolean;
 }) {
   if (discuss && (owned || !notice)) return null;
+  const plain = !s.planning && !s.stage && s.after.action === 'nothing';
+  const issue = !plain && s.issue;
+  function showIssue() {
+    if (!settingsOpen) onSettingsToggle();
+    requestAnimationFrame(() => {
+      const field = !s.limitValid ? '.turn-limit input' : s.branchChoice === 'new' ? `#${s.phase}-new-branch`
+        : s.needsBaseline ? `#${s.phase}-task-baseline` : `#${s.phase}-branch-choice`;
+      document.querySelector<HTMLElement>(`#${s.phase}-settings-editor ${field}`)?.focus();
+    });
+  }
   return <section className="run-settings" id="run-settings" aria-label={s.planning ? 'Plan settings' : 'Implementation settings'}>
     {!discuss && <button id="run-settings-entry" type="button" className="quiet settings-toggle" disabled={!!notice} title={notice || undefined} aria-expanded={!notice && settingsOpen}
       aria-controls={`${s.phase}-settings-editor`} onClick={onSettingsToggle}>Run settings</button>}
     {!owned && (notice ? <span className="group-notice">{notice} <button className="inline-link" onClick={onProjects}>Choose agents</button></span>
-      : !discuss && s.issue && <button className="quiet settings-warning" onClick={onSettingsToggle} title={s.issue.reason}>{s.issue.label}</button>)}
+      : !discuss && issue && <button className="quiet settings-warning" onClick={showIssue} title={issue.reason}>{issue.label}</button>)}
   </section>;
 }
 

@@ -22,6 +22,15 @@ describe('controlItems', () => {
   it('reports you with nothing to decide when nobody else holds the checkout', () => {
     expect(controlItems(base)).toEqual({ summary: 'you', attention: false, items: [] });
   });
+  it('names only the action available for the current run', () => {
+    const note = (step?: NonNullable<ControlInput['run']>['step']) =>
+      controlItems({ ...base, run: { status: 'waiting', step } }).items[0]!.text;
+    expect(note('review_plan')).toContain('Review the plan in Activity');
+    expect(note('inspect_checkpoint')).toContain('checkpoint in Activity');
+    expect(note('inspect_handoff')).toContain('handoff in Activity');
+    expect(note('next_turn')).toContain('Next turn');
+    for (const step of [undefined, 'review_plan', 'take_control'] as const) expect(note(step)).not.toContain('Next turn');
+  });
   it('names the system as holder in every controller state; only waiting and paused need a decision', () => {
     expect(controlItems({ ...base, run: { status: 'running' } })).toMatchObject({ summary: 'system', attention: false });
     expect(controlItems({ ...base, run: { status: 'waiting' } })).toMatchObject({ summary: 'system · waiting for you', attention: true });

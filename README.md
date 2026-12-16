@@ -20,8 +20,8 @@ requirements as well as bugs.
 | What follows? | You choose which answers to reuse and edit the next request | After both drafts pass verification, the agents take turns combining, reviewing and revising one plan | With relay enabled, the reviewer checks the changes against your request |
 | When can project files change? | Never | Once the plan, handoff and branch are authorized | On the first work turn |
 
-Use the checkboxes at the bottom of Control for this request. Your saved group
-stays intact. **Plan & Implement** currently needs exactly two agents, even in a
+Choose a phase in **Control**, then check agents under **For this request**.
+**Edit saved group** opens the same worktree’s Agents tab in Projects. **Plan & Implement** currently needs exactly two agents, even in a
 larger group. **Discuss** and **Implement** take one or two. With one agent,
 Discuss returns one answer and Implement hides peer review.
 
@@ -66,7 +66,8 @@ agent launches. For a read-only first look, set
    **Add agent…** under **External agents**, inspect the pane and directory, then confirm.
    To start a new CLI, save a profile in **Agents → Workspace agents → Profiles**, then
    choose **Launch agents…** on the worktree and confirm the launch preview.
-3. Use the agent checkboxes to save group membership, then choose **Open console**.
+3. Check **In group** to save membership. **Open console** works on a collapsed
+   worktree too.
    Group members must run at the root of the same checkout. You can also add a pane
    in a subdirectory or outside Git for terminal access under **Managed directory agents**.
    [Projects, worktrees and groups](docs/SETUP.md#select-a-project-worktree-and-group)
@@ -75,7 +76,8 @@ agent launches. For a read-only first look, set
 
 By default, **Activity** is collapsed, **Agents** is open with terminals
 stacked vertically, and **Control** is open below them. Your browser remembers
-the layout and saves agent order separately for each worktree.
+the layout and saves agent order separately for each worktree. Choose **Focus**
+to switch terminals with the agent tabs or follow the next agent that starts working.
 
 The Activity bar shows the current run and next action. Expand it for agent
 activity and command history. Open **Access** on the Control bar to inspect
@@ -136,15 +138,17 @@ Review live updates before continuing. A Stage update stops further handoffs.
 
 Use **■** in an agent’s toolbar to send one Ctrl+C immediately. Automation
 stays held for inspection. Check the terminal to see whether the agent stopped.
-In each terminal, **Display** observes the pane. The keyboard
-toggle enables typing into it. Multiple connections can type into the same pane.
+In each workspace terminal, the keyboard toggle shows **View** while
+observing and **Typing** when input is enabled. Multiple connections can type into the same pane.
 Manual input holds automation for that worktree, or across the host when its worktree
 cannot be verified. **Control access** shows the holds and recovery actions for the
 checkout. A relay handoff can replace unsent text in the recipient’s prompt.
 [Terminal controls](docs/TERMINAL-PROTOCOL.md#observation-keyboard-and-recovery)
 
 The activity line follows commands, runs, agent work and Background actions across
-tabs. **Attention** opens the inbox for issues that need a decision. **Pause controller**
+tabs. **Attention** shows open and unseen counts across all projects. For a waiting
+plan, choose **Open Control access → Show in Activity** to review the captured version.
+You can leave it waiting and return later. **Pause controller**
 stops scheduling later handoffs while the current agent can keep working. After a restart,
 AltCLI checks each owned run. A verified, unsent handoff can proceed with the browser
 closed. A possible delivery stays held. If typing needs your decision, open **Review

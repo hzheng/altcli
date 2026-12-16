@@ -240,7 +240,7 @@ in the host's SQLite store. Both default to on. On first use, an existing
 corresponding preference. Later changes to those variables do not override saved choices.
 Edits apply across browsers to the next recovery check or new Stage relay run.
 
-**Deployment settings** shows the values read at startup and their variables, including `ALTCLI_TMUX_BIN` (default `tmux`, resolved through PATH; the tab shows
+Expand **Deployment settings · read only** to see the values read at startup and their variables, including `ALTCLI_TMUX_BIN` (default `tmux`, resolved through PATH; the tab shows
 where), `ALTCLI_TMUX_SOCKET`, `ALTCLI_DATA_DIR` (default
 `~/.local/share/altcli`, with the adapter mode appended), the task worktree root
 `~/.altcli/<repo>/<branch>`, `ALTCLI_INTEGRATION_BRANCHES` (default
@@ -252,7 +252,8 @@ one. The tab never shows the access token.
 
 ## Select a project, worktree and group
 
-In **Projects**, use **Add project** to enter or browse to a checkout, or start a
+In **Projects**, the first project form is open. Use **Add project…** to reveal
+it on return visits. Enter the main checkout path or select **Browse…**. You can also start a
 coding CLI there in tmux and choose **Recheck**. AltCLI discovers its local
 project through Git's shared metadata directory and lists all its worktrees,
 including those without agents. Linked worktrees in other folders stay in the
@@ -263,8 +264,12 @@ current backend process. Prepare dependencies in each checkout. Start the agents
 yourself or preview a launch from a saved profile.
 
 In **Projects**, select a project. Worktrees fill one column with the main checkout
-first. Click a worktree title to expand or collapse its card. Under its title and
-directory, **Agents** and **Branch** tabs share a row with **Open console** at the far right.
+first. **Open console** goes straight to that checkout. Expand its title to
+manage **Agents** or **Branch**. Both tabs keep **Open console** available.
+If **Launch agents…** has no enabled profile, choose **Open workspace profiles**
+to go to **Agents → Workspace agents → Profiles**. After saving, choose **Return to
+launch** for the displayed path. AltCLI reloads profiles for that worktree.
+Review a fresh preview before confirming any launch.
 Agents is selected initially; each worktree remembers its tab across Recheck, collapse and
 project selection. Switching tabs keeps drafts and pending results but revokes previews.
 **Create task worktree** sits beside the Worktrees heading; its form opens below
@@ -282,8 +287,9 @@ In Console, the worktree selector groups checkouts by project. You can switch
 directly to another checkout, including one without agents. Switching preserves
 drafts in the page, clears readiness and leaves running work in progress.
 
-Under **Workspace group**, eligible managed agents are included initially. Group
-checkboxes save immediately. The checkboxes in **Control** apply only to this request.
+Under **Workspace group**, eligible managed agents are included initially.
+**In group** changes save immediately. In Console, **For this request** selects
+recipients for the current phase. **Edit saved group** returns to the worktree’s Agents tab.
 Choose one or two agents for Discuss or Implement, and exactly two for Plan & Implement.
 You can select them from a larger group without changing the group.
 The **Name** column defaults

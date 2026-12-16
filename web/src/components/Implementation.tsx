@@ -12,7 +12,7 @@ export function HandoffProgress({ run }: { run: RelayRun }) {
   const label = (id: string) => run.participants.find(p => p.id === id)?.label ?? id;
   const inputHeld = run.interaction?.active && !run.interaction.fault && run.interaction.disposition;
   return <>
-    {publication && <details className="notice" aria-label="Published handoff result">
+    {publication && <details className="notice recorded-result" aria-label="Published handoff result">
       <summary>Latest validated result from {label(publication.entry.agentId)} · turn {publication.entry.turn} · {publication.sha === publication.entry.parent ? 'report only, no commit' : `commit ${publication.sha.slice(0, 12)}`}</summary>
       <p className="command-text">{publication.entry.summary}</p>
       <p className="fine">Checks reported by the agent: {publication.entry.checks.join('; ') || 'none reported'}</p>

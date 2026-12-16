@@ -74,8 +74,15 @@ export function useImageTray(token: string, workspace: string, memoryKey: string
 export type ImageTray = ReturnType<typeof useImageTray>;
 
 /** A paste carrying image files attaches them (after asking when it also carries text). Returns false to let the text paste proceed. */
-export function pasteImages(event: ClipboardEvent, attach: (files: File[]) => void): boolean {
+export function pasteImages(event: ClipboardEvent, attach: (files: File[]) => void, onUnsupported?: () => void): boolean {
   const { images, text } = clipboardImages(event.clipboardData);
+  if (images.length && onUnsupported) {
+    onUnsupported();
+    // A mixed paste can still insert its text in a text-only editor.
+    if (text) return false;
+    event.preventDefault(); event.stopPropagation();
+    return true;
+  }
   if (!images.length || (text.trim() && !window.confirm(MIXED))) return false;
   event.preventDefault(); event.stopPropagation(); attach(images);
   return true;
@@ -84,7 +91,7 @@ export function pasteImages(event: ClipboardEvent, attach: (files: File[]) => vo
 /** A labelled image-file picker, the accessible and mobile path when the clipboard has no image data. */
 export function AttachImageButton({ label, disabled, onOpen, onFiles, className, icon, help }: { label: string; disabled?: boolean; className?: string;
   /** An icon-only tool button with help, as in a terminal's tool row. */
-  icon?: string; help?: string;
+  icon?: import('react').ReactNode; help?: string;
   /** Runs at the click, before the system dialog opens; returning false opens nothing. */
   onOpen?: () => boolean; onFiles: (files: File[]) => void }) {
   const input = useRef<HTMLInputElement>(null);

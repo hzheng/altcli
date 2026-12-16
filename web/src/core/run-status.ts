@@ -4,6 +4,16 @@ import type { RelayRun } from "../contracts/workflow";
 /** The one next step the console offers for the run that owns a checkout. Every value only navigates or pauses, except `next_turn`,
  * which is the existing explicit, readiness-confirmed continuation. */
 export type RunStep = "inspect_handoff" | "inspect_checkpoint" | "take_control" | "review_plan" | "next_turn" | "pause";
+export function runGuidance(step?: RunStep): string {
+  switch (step) {
+    case 'review_plan': return 'Review the plan in Activity.';
+    case 'next_turn': return 'Check readiness in Activity before choosing Next turn.';
+    case 'inspect_checkpoint': return 'Inspect the checkpoint in Activity.';
+    case 'inspect_handoff': return 'Inspect the queued handoff in Activity.';
+    default: return 'Inspect the terminals and review Control access.';
+  }
+}
+
 export interface RunStatus { phrase: string; step: RunStep }
 
 /** What the owned run is doing, as one phrase, and its next step. A state with no known continuation offers takeover, never one. */

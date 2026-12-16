@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { THEMES } from '../src/client/themes';
 import type { WorkflowState, HookEvent, WorkspaceDiscovery } from '../src/contracts/workflow';
-import { chooseAfter, openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, chooseLayout, expandAgents, expandWorktree, editSettings, expand, expandActivity, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences, whilePending } from './ui';
+import { captureViews, chooseAfter, openThemePicker, selectAgent, checkoutAgents, worktreeDetails, recheckConsole, observationTransport, chooseWorktree, chooseLayout, expandAgents, expandWorktree, editSettings, expand, expandActivity, openCard, pane, readiness, openAccess, takeControl, showSurface, backToControl, resetPreferences, whilePending } from './ui';
 const TOKEN = 'a'.repeat(64);
 const headers = { Authorization: `Bearer ${TOKEN}` };
 test.describe.configure({ mode: 'serial' });
@@ -100,7 +101,7 @@ test('agent shortcuts reveal the matching Projects row and open the matching Con
   const claude = pane(page, 'Claude Code');
   const toolbar = claude.locator('.terminal-tool-buttons');
   const settings = toolbar.getByRole('button', { name: 'Agent settings for Claude Code' });
-  await expect(settings).toHaveText('⚙️');
+  await expect(settings.locator('svg.settings[aria-hidden=true]')).toBeVisible();
   const clear = toolbar.getByRole('button', { name: 'Clear context…', exact: true });
   await expect.poll(async () => (await settings.boundingBox())!.y - (await clear.boundingBox())!.y).toBe(0);
   await expect(settings).toHaveAccessibleDescription(/Projects → Worktree → Agents/);
@@ -117,7 +118,7 @@ test('agent shortcuts reveal the matching Projects row and open the matching Con
   await expect(pane(page, 'demo')).toBeFocused();
   await openTab(page, 'Projects'); await page.getByRole('button', { name: 'Project project', exact: true }).click();
   const terminal = row.getByRole('button', { name: 'Show Claude Code in Console' });
-  await expect(terminal).toHaveText('🖥️');
+  await expect(terminal.locator('svg.screen[aria-hidden=true]')).toBeVisible();
   await expect(terminal).toHaveAccessibleDescription(/terminal in Console/);
   if (info.project.name === 'desktop') {
     await terminal.hover(); await expect(row.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
@@ -278,6 +279,7 @@ test('takeover belongs to the selected worktree and switching revokes its confir
   const writes: string[] = []; page.on('request', r => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push(r.url()); });
   const access = await openAccess(page), confirm = access.getByRole('region', { name: 'Confirm take control' });
   await access.getByRole('button', { name: 'Take control…', exact: true }).click();
+  await captureViews(page, 'access');
   await expect(confirm).toContainText('Take control of /demo/project?');
   await worktreeDetails(page); await expect(confirm).toBeVisible();
   await access.getByRole('button', { name: 'Close', exact: true }).click();
@@ -412,7 +414,11 @@ test('an interrupted worker displays Interrupted, with themed history and durabl
     const picker = await openThemePicker(page);
     await picker.getByRole('radio', { name: label, exact: true }).check();
     await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Console', exact: true }).click();
-    await expect(history).toHaveCSS('background-color', await activityRow.evaluate(el => getComputedStyle(el).backgroundColor));
+    const colors = THEMES.find(theme => theme.label === label)!.colors;
+    const rgb = (hex: string) => 'rgb(' + hex.match(/[a-f0-9]{2}/gi)!.map(pair => parseInt(pair, 16)).join(', ') + ')';
+    await expect(activityRow).toHaveCSS('background-color', rgb(colors.warnBg));
+    await expect(history).toHaveCSS('background-color', rgb(colors.card));
+    await expect(history).toHaveCSS('color', rgb(colors.text));
   }
   await expect(history).toBeVisible();
   await expect(page.locator('.workbench > .activity-panel + .terminal-stage')).toBeVisible();
@@ -553,6 +559,7 @@ test('the labeled review button confirms a start and a delivered command retains
   await relay.click();
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('DELIVERED'); await expandActivity(page);
   await expect(page.getByRole('region', { name: 'Who controls the agents' })).toBeVisible();
+  await captureViews(page, 'running');
   await backToControl(page); await expect(relay).toBeDisabled(); // Control keeps the action, now disabled
   const run = (await state(request)).runs.find((r) => r.status === 'running')!;
   await complete(request, run.currentCommandId, 'accept_without_improvement');
@@ -638,7 +645,7 @@ test('a pause without a checkpoint flags Control and offers recovery when Access
   await access.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(card).toBeVisible(); expect(writes).toEqual([]);
   await status.getByRole('button', { name: 'Pause controller', exact: true }).click();
-  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('The current agent was not interrupted');
+  await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Controller paused. The worktree stays reserved. Pause leaves any active worker uninterrupted.');
   await expect.poll(async () => (await state(request)).runs.find((r) => r.id === record.id)?.status).toBe('paused');
   expect(writes).toEqual(['/api/v1/runs']);
   await expect(status.getByRole('heading', { level: 2 })).toHaveText('Controller paused');
@@ -747,7 +754,10 @@ test('unregistered agents are immediately usable; inline name saves on Enter and
   await expect(page.locator('.feedback[role="status"]:visible')).toContainText('Renamed "Other Codex" to "Renamed Codex"');
   expect((await state(request)).sessions.find((session) => session.id === original.id)).toEqual({ ...original, label: 'Renamed Codex' });
   await page.screenshot({ path: info.outputPath('workspace-inline-name.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Project project', exact: true }).click();
+  await expect(page.locator('.feedback:visible')).toHaveCount(0);
   await openTab(page, 'Console');
+  await expect(page.locator('.feedback:visible')).toHaveCount(0);
   await expect(page.getByLabel('Renamed Codex native output')).toBeVisible(); await expect(page.getByLabel('Codex native output', { exact: true })).toHaveCount(0);
 });
 test('the group in use narrows the console to its members', async ({ page, request }) => {
@@ -922,7 +932,7 @@ test('a finished response under a controller paused for background-work safety s
   const peer = pane(page, 'Claude Code'), warning = peer.getByRole('button', { name: 'Attention for Claude Code' });
   await expect(pane(page, 'Codex').locator('.activity-word')).toHaveText('working');
   await expect(pane(page, 'Codex').getByRole('button', { name: 'Attention for Codex' })).toHaveCount(0);
-  await expect(warning).toHaveText('⚠️');
+  await expect(warning.locator('svg.alert[aria-hidden=true]')).toBeVisible();
   await expect(page.locator('.checkout-alerts')).not.toContainText('Claude Code · attention');
   const activityPanel = page.getByRole('region', { name: 'Activity', exact: true });
   await expect(activityPanel.locator('.panel-alert')).toHaveText('!');
@@ -1244,7 +1254,7 @@ test('two live agents can be changed to solo or an empty selection through real 
   const control = page.getByRole('region', { name: 'Control', exact: true });
   await expect(control.getByRole('button', { name: /^Send / })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Send Ctrl\+C to / })).toHaveCount(2);
-  await expect(control.getByLabel('Selected agents').getByRole('button', { name: 'Choose agents' })).toBeVisible();
+  await expect(control.getByRole('button', { name: 'Choose agents' })).toBeVisible();
   await expect(control.getByLabel('First agent')).toHaveCount(0);
   await expect(control.locator('.pane-actions, textarea, input[type="checkbox"]')).toHaveCount(0);
   const current = await state(request); expect(current.groups.find((group) => group.cwd === '/demo/project')!.members).toEqual([]);

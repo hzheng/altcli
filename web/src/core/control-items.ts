@@ -1,3 +1,4 @@
+import { runGuidance, type RunStep } from './run-status';
 import type { ManualSession } from '../contracts/terminals';
 
 /** Stopped typing in an unowned checkout can be reviewed with the next action. Older
@@ -29,7 +30,7 @@ export interface ControlInput {
   /** Actions still require acknowledgement even while Access has no immediate decision. */
   reviewOnAction?: boolean;
   /** This checkout's owned run, if any. */
-  run: { status: string } | null;
+  run: { status: string; step?: RunStep } | null;
   /** Other worktrees whose runs a server-wide hold affects. */
   otherWorktrees: string[];
   unknownRequest: boolean; transportHold: boolean;
@@ -58,8 +59,8 @@ export function controlItems(input: ControlInput): ControlSummary {
   if ((k || input.manual.length) && input.otherWorktrees.length) add('scope', manualScope, false, false, 'Other affected worktrees', `${manualScope === 'server' ? 'This server-wide hold' : 'This worktree’s manual-input hold'} also affects runs in ${list(input.otherWorktrees)}.`);
   const status = input.run?.status;
   if (status === 'running') add('workflow', 'checkout', false, true, 'Controller running', 'Taking control ends the run. The agent may still be working. Check its terminal before sending.');
-  else if (status === 'waiting') add('workflow', 'checkout', true, true, 'Controller waiting', 'Choose Next turn to continue. Taking control ends the run.');
-  else if (status === 'paused') add('workflow', 'checkout', true, true, 'Controller paused', 'The paused run still holds this checkout. Taking control ends the run. The agent may still be working.');
+  else if (status === 'waiting') add('workflow', 'checkout', true, true, 'Controller waiting', `${runGuidance(input.run?.step)} Taking control ends the run.`);
+  else if (status === 'paused') add('workflow', 'checkout', true, true, 'Controller paused', `The paused run still holds this checkout. The agent may still be working. ${runGuidance(input.run?.step)} Taking control ends the run.`);
   if (input.unknownRequest) add('request', 'checkout', true, true, 'Request delivery uncertain', 'The request may have reached the terminal. Inspect it before sending again.');
   if (input.transportHold) add('delivery', 'checkout', true, true, 'Earlier delivery uncertain', 'An earlier delivery may have left partial input. Inspect the terminal before typing.');
   if (input.resetAgents.length) add('identity', 'checkout', true, false, `CLI identity changed for ${list(input.resetAgents)}`, `Recheck ${list(input.resetAgents)} to find the current CLI.`);

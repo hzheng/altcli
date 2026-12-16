@@ -4,7 +4,7 @@ import type { Group, ImplementationRun } from '../src/contracts/implementation';
 import type { PlanDecision, PlanStart } from '../src/contracts/planning';
 import type { RelayRun, WorkflowState } from '../src/contracts/workflow';
 import { newPlanning } from '../src/server/planning-state';
-import { activeControl, recheckConsole, observationTransport, expandWorktree, editSettings, openAccess, readiness, resetPreferences, chooseLayout } from './ui';
+import { captureViews, activeControl, recheckConsole, observationTransport, expandWorktree, editSettings, openAccess, readiness, resetPreferences, chooseLayout } from './ui';
 const headers = { Authorization: `Bearer ${'a'.repeat(64)}` };
 async function post(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(`/api/v1/${path}`, { headers, data }); expect(response.ok()).toBe(true); return response.json();
@@ -145,6 +145,46 @@ async function checkpoint(page: Page, request: APIRequestContext, consent: 'upfr
   await expect(page.getByRole('region', { name: 'Plan progress' })).toBeVisible();
   return run;
 }
+test('Attention leads to the same Plan decision and only an explicit pause reserves it without approval', async ({ page, request }) => {
+  const run = await checkpoint(page, request);
+  const writes: unknown[] = [];
+  page.on('request', r => { if (r.method() !== 'GET' && !observationTransport(r.url())) writes.push([new URL(r.url()).pathname, r.postDataJSON()]); });
+  const { id: runId, repository, currentCommandId: commandId, createdAt } = run;
+  const item = { id: randomUUID(), key: 'run:' + runId, kind: 'plan', facets: ['approval'], title: 'Review the plan', detail: run.reason,
+    subject: { type: 'run', runId, repository, phase: 'plan', participants: ['codex', 'claude'], commandId },
+    destination: { surface: 'control-access', runId, repository }, revision: 1, sourceVersion: 1, status: 'open', openedAt: createdAt, updatedAt: createdAt,
+    seenRevision: 1, resolvedAt: null, resolution: null, stale: false };
+  await page.route('**/api/v1/state', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), runs: [run], executions: [],
+      attention: { open: 1, unseen: 0, items: [item], recent: [], truncated: false, revision: '1', observedAt: createdAt } } });
+  });
+  await page.getByRole('button', { name: 'Attention · 1 open · 0 unseen' }).click();
+  await page.getByRole('button', { name: 'Open Control access' }).click();
+  const issue = page.locator('#access-item-workflow');
+  await expect(issue).toContainText('Review the plan in Activity');
+  await expect(issue).not.toContainText('Next turn');
+  await issue.getByRole('button', { name: 'Show in Activity' }).click();
+  await expect(page.locator('#run-panel')).toBeFocused();
+  const tabs = page.getByRole('navigation', { name: 'Sections', exact: true });
+  await tabs.getByRole('button', { name: 'Settings' }).click();
+  await tabs.getByRole('button', { name: 'Console', exact: true }).click();
+  const decision = page.getByRole('group', { name: 'Plan decision' });
+  await expect(decision.getByRole('button', { name: 'Approve & implement', exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.route('**/api/v1/runs', async route => {
+    run.status = 'paused'; run.pauseRequested = true; run.pauseCause = 'user';
+    run.reason = 'Paused by owner.';
+    await route.fulfill({ json: run });
+  });
+  await decision.getByRole('button', { name: 'Pause controller' }).click();
+  await expect(decision).toBeHidden();
+  await expect(page.locator('.feedback:visible')).toContainText('Controller paused. The worktree stays reserved. Pause leaves any active worker uninterrupted.');
+  await openAccess(page);
+  await expect(issue).toContainText('The paused run still holds this checkout');
+  expect(writes).toEqual([['/api/v1/runs', { runId, action: 'pause' }]]);
+});
+
 test('Plan can preauthorize Stage for the chosen peer independently of the focused terminal', async ({ page, request }) => {
   const group = await post(request, 'groups', { name: 'Peer plan', members: ['codex','claude'] });
   const starts: PlanStart[] = [];
@@ -247,6 +287,7 @@ test('checkpoint shows the captured version; a changed version revokes UI confir
   await expect(page.getByLabel('Ready for plan decision')).not.toBeChecked({ timeout: 8000 });
   await expect(page.getByRole('button', { name: 'Approve & implement', exact: true })).toBeDisabled();
   await page.getByLabel('Ready for plan decision').check();
+  await captureViews(page, 'decision');
   await page.screenshot({ path: info.outputPath('plan-checkpoint.png'), fullPage: true });
   await page.getByRole('button', { name: 'Approve & implement', exact: true }).click();
   await expect.poll(() => decisions.length).toBe(1); expect(decisions[0]).toMatchObject({ action: 'approve', expectedRevision: 2, expectedHash: 'd'.repeat(64), expectedBriefRevision: 1, confirmReady: true });
@@ -292,7 +333,7 @@ test('an owned run shows its phase in place of the selector, which then starts f
   // Following the phase is view state only: it sends nothing.
   const posts: string[] = []; page.on('request', (r) => { if (r.method() !== 'GET' && !observationTransport(r.url())) posts.push(r.url()); });
   await chooseLayout(page, 'Focus');
-  await expect(page.getByRole('combobox', { name: 'Focused agent' })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Agent terminals' }).getByRole('tab')).toHaveText(['Codex', 'Claude']);
   await chooseLayout(page, 'Parallel');
   current = implementing;
   await expect(status).toContainText('IMPLEMENTATION'); await expect(surface).toBeVisible();

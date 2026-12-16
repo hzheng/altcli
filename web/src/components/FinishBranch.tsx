@@ -114,8 +114,10 @@ export function FinishBranch({ project, tree, token, disabled, disabledReason, n
         : <span className="warning-text">Integration {preview.git.integration === 'not_proven' ? 'not proven' : 'could not be inspected'}.</span>} {preview.git.note}</p>
       {preview.run && <p className="fine">A {preview.run.status} run owns this worktree. With “Proceed anyway” checked above, the next step ends it first; otherwise it keeps ownership and removal and discard wait for it.</p>}
       {preview.blockers.map((b) => <p key={b} className="warning-text" role="alert">{b}</p>)}
-      <fieldset className="finish-outcome"><legend>Then</legend>{OUTCOMES.map((o) => <label key={o.value} className="readiness"><input type="radio" name={`${controlId}-outcome`} checked={outcome === o.value}
+      <fieldset className="finish-outcome"><legend>After closing app-launched sessions</legend>{OUTCOMES.map((o) => <label key={o.value} className="readiness"><input type="radio" name={`${controlId}-outcome`} checked={outcome === o.value}
         disabled={busy || (o.value === 'remove' && !!removeReason)} onChange={() => setOutcome(o.value)} />{o.label}{o.value === 'remove' && removeReason && <span className="muted"> ({removeReason})</span>}</label>)}</fieldset>
+      {outcome === 'close' && <p className="fine">Keep the worktree and branch. No Git changes.</p>}
+      {outcome === 'remove' && <p className="fine">After the sessions close, review a fresh removal check and confirm separately. Clean removal keeps the branch and history.</p>}
       {outcome === 'discard' && <p className="warning-text">Discard deletes the directory, including ignored files, and the branch. You confirm the exact branch name after the sessions close.</p>}
       {preview.active && <label className="readiness"><input type="checkbox" checked={stopActive} disabled={busy} onChange={(e) => setStopActive(e.target.checked)} />Stop these sessions anyway. Work in progress and anything not saved in them is lost, and background processes they started may keep running.</label>}
       {reason && <p className="fine" role="status">{reason}</p>}

@@ -5,11 +5,12 @@ import type { Checkpoint, InteractionInput, InteractionRecord } from '../contrac
 import type { ManagedSession, RelayRun, WorkflowState } from '../contracts/workflow';
 import { api, HttpError } from '../client/api';
 import { useRemembered } from '../client/memory';
+import { runGuidance, type RunStep } from '../core/run-status';
 import { normalizeDraft } from '../core/validation';
 import { Acknowledgement, overrideKey, useMounted, type Override } from './Holds';
 
-export function InteractionComposer({ token, state, run, agent: card, draftKey, blockedReason, viewEpoch, refresh, onSent, active, override }: {
-  token: string; state: WorkflowState; run: RelayRun; agent?: ManagedSession; draftKey: string;
+export function InteractionComposer({ token, state, run, step, agent: card, draftKey, blockedReason, viewEpoch, refresh, onSent, active, override }: {
+  token: string; state: WorkflowState; run: RelayRun; step?: RunStep; agent?: ManagedSession; draftKey: string;
   blockedReason: string; viewEpoch: number; refresh: () => Promise<void>;
   /** A delivered input: the console shows the agent's terminal. */
   onSent: (id: string) => void;
@@ -63,8 +64,8 @@ export function InteractionComposer({ token, state, run, agent: card, draftKey, 
       ? 'This run paused after an objection requiring human direction. Inspect the terminals, then use Take control here to end this run and send a new instruction.'
       : run.interaction?.origin === 'keyboard' && turn?.agentId === agent.id && !run.pauseCause
       ? 'No active follow-up is verified in this conversation. Inspect the terminal or review the paused run in Control access.'
-      : 'The controller is paused; the agent may still be working. Review the checkpoint in Control access, or inspect the terminals and use Take control here to send a new instruction.'
-    : run.status === 'waiting' ? 'This run is waiting at a checkpoint. Review it in Control access before continuing, or use Take control here to send a new instruction.'
+      : `The controller is paused. The agent may still be working. ${runGuidance(step)}`
+    : run.status === 'waiting' ? runGuidance(step)
     : run.status !== 'running' || run.pauseRequested || run.interaction?.fault ? 'Wait for the checkpoint or reconcile the paused controller.'
     : choices.some(c => c.turn?.status === 'planned' || c.turn?.status === 'dispatching') ? 'Initial delivery is still in progress. Nothing will be queued.'
     : !card && !selected.length ? 'Select a working agent with an acknowledged turn. Nothing will be queued.'

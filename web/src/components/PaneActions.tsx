@@ -1,4 +1,5 @@
 'use client';
+import { ChangedPaths } from './ChangedPaths';
 import { CommandButton, useReportWorkStarted } from './CommandActivity';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CommandRecord } from '../contracts/api';
@@ -150,6 +151,9 @@ export function PaneActions(p: PaneActionsProps) {
   const [context, setContext] = useRemembered(`${p.draftKey}:context`, '');
   const [reviewOpen, setReviewOpen] = useRemembered(`${p.draftKey}:reviewOpen`, false);
   // Images for this card's next instruction, remembered with its text; uploading sends nothing.
+  const unsupported = (committing ? members : [agent.id]).map(id => p.state.sessions.find(session => session.id === id))
+    .filter(session => session?.agentType !== 'claude' && session?.agentType !== 'codex');
+  const textOnly = staging ? 'Text only (Stage relay)' : unsupported.length ? 'Text only for these recipients' : '';
   const images = useImageTray(p.token, group.repository, `${p.draftKey}:images`);
   const [imageNotice, setImageNotice] = useState('');
   // An empty instruction with a commit follow-up hands off the current changes as they stand instead of doing new work.
@@ -209,9 +213,6 @@ export function PaneActions(p: PaneActionsProps) {
     if (images.items.length) {
       if (!IMAGE_ACTIONS.includes(action)) return action === 'stage_review' ? 'Stage relay sends text only. Remove the images.' : stage ? 'Stage relay sends text only. Remove the images, clear Relay or select Commit.' : 'Images go with an instruction to Send or committed work. Remove them first.';
       const blocker = imagesBlocker(images.items); if (blocker) return blocker;
-      // Plain Send reaches only this agent; committed work reaches every member through later review assignments.
-      const recipients = action === 'send' ? [agent.id] : members;
-      const unsupported = recipients.map((id) => p.state.sessions.find((session) => session.id === id)).filter((session) => session?.agentType !== 'claude' && session?.agentType !== 'codex');
       if (unsupported.length) return `Images are verified only for Claude Code and Codex recipients. Remove the images to send to ${unsupported.map((session) => session?.label ?? 'this agent').join(', ')}.`;
     }
     if ((p.override || (action !== 'send' && !stage && (newBranch || includeChanges || (squash && action !== 'relay')))) && p.consent !== key)
@@ -283,7 +284,7 @@ export function PaneActions(p: PaneActionsProps) {
     : `${name} carries out this instruction, then publishes one handoff commit on ${branchLabel}${dirty ? ', including the current uncommitted changes' : ''}${commitRelay ? `; the controller then relays that commit to ${peerName} for review after validating publication and completion. ${peerName} reviews only what ${name} commits for this instruction` : ' and stops'}. ${noChange}`;
   const authorization = squash ? squashHelp : handoffOnly ? `${name} commits the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand on ${branchLabel}, without new work${commitRelay ? `; ${peerName} then reviews the selected baseline through that snapshot` : ', then stops'}.`
     : !committing && !staging ? `${name} carries out this instruction only. No automatic commit, branch change or relay.`
-    : staging ? `${name} works on ${git?.branch} at ${git?.head.slice(0, 7)}. If changes remain, ${peerName} reviews them. Accepted changes are staged for you to commit. ${stageContinuation}`
+    : staging ? `${name} works on ${git?.branch} at ${git?.head.slice(0, 7)}. If changes remain, ${peerName} reviews them against your request. Accepted changes are staged for you to commit. ${stageContinuation}`
     : `${name} carries out this instruction and publishes the result on ${branchLabel}${dirty ? `, including the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} already present` : ''}, then ${commitRelay ? `${peerName} reviews only what ${name} commits (after ${git?.head.slice(0, 7)})` : 'stops'}. Changed project content is committed.`;
   const stageReviewHelp = `Stage-relay review by ${name}: ${name} reviews the uncommitted changes in this checkout on ${git?.branch} at ${git?.head.slice(0, 7)}; accepted changes are staged and nothing is committed for you. The text box is optional review context. ${s.automatic ? `Later turns continue automatically, within ${s.limit} automatic turns.` : MANUAL_STAGE_HELP}`;
   const relayHelp = `Relay ${name}: review every commit after the chosen baseline through the displayed HEAD. The earliest baseline is everything new to ${name}; the latest is the last commit only. ${fixedRoles ? 'The reviewer reports without changing project content.' : 'The peer may improve accepted code.'}`;
@@ -302,13 +303,14 @@ export function PaneActions(p: PaneActionsProps) {
   </div>;
   return <section className="pane-actions" aria-label={`Actions for ${name}`}>
     {canSend && <>
-      <label htmlFor={`${ids}-text`}>Request</label>
+      <label htmlFor={`${ids}-text`}>Instruction for {name}</label>
       <textarea id={`${ids}-text`} aria-label={`Instruction for ${name}`} rows={3} value={text} placeholder={dirty && committing ? `Instruction for ${name} — leave empty to hand off the ${git!.changeCount} uncommitted ${git!.changeCount === 1 ? 'path' : 'paths'} as they stand` : staging ? `Instruction for ${name}, or optional review context. ⌘/Ctrl+Enter sends.` : `Instruction for ${name}. ⌘/Ctrl+Enter sends.`} onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => { pasteImages(e, attachImages); }}
+        onPaste={(e) => { pasteImages(e, attachImages, textOnly ? () => setImageNotice('Image skipped. This action accepts text only.') : undefined); }}
         /* The primary button's own checks apply: nothing is sent unless it could be clicked. */
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!sendReason) sendButton.current?.click(); } }} />
-      <div className="attach-row"><AttachImageButton label="Attach image" className="quiet" disabled={p.busy} onFiles={attachImages} />
-        <small>{staging ? 'Text only (Stage relay)' : 'Text and images'}</small>{!staging && <HelpTip label="Image limits" help={`Images go with this instruction. ${IMAGE_LIMIT_NOTE}`} />}</div>
+      <div className="attach-row">{textOnly ? <small>{textOnly}</small> : <>
+        <AttachImageButton label="Attach image" className="quiet" disabled={p.busy} onFiles={attachImages} />
+        <HelpTip label="Image limits" help={`Images go with this instruction. ${IMAGE_LIMIT_NOTE}`} /></>}</div>
       <AttachmentTray label={`Images for ${name}`} tray={images} onMessage={setImageNotice} />
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
       <div className="follow-up">
@@ -328,34 +330,40 @@ export function PaneActions(p: PaneActionsProps) {
       </div>
       {!squash && git?.squashLast && hookMismatch && <p className="fine">{squashBlock}</p>}
       {pair && !committing && !after.relay && stageBlock && <p className="fine">{stageBlock}</p>}
-      {commitRelay && <>
-        <label className="sr-only" htmlFor={`${ids}-note`}>Relay note for {peerName}</label>
-        <textarea id={`${ids}-note`} rows={2} value={note} disabled={inputOff} maxLength={1900} placeholder={`Relay note for ${peerName} (optional): what to look at when reviewing`} onChange={(e) => setNote(e.target.value)} />
+      {(commitRelay || note) && <>
+        <label htmlFor={`${ids}-note`}>Relay note for {peerName}{!commitRelay && ' · saved in this draft, excluded from this action'}</label>
+        <textarea id={`${ids}-note`} rows={note.includes('\n') ? 3 : 1} value={note} disabled={inputOff} maxLength={1900} placeholder={`Relay note for ${peerName} (optional): what to look at when reviewing`} onChange={(e) => setNote(e.target.value)} />
       </>}
       {handoffOnly && !squash && commitRelay && <><RangePicker range={snapshot} recipientName={peerName} snapshot disabled={inputOff} inputDisabled={inputOff} />
         <p className="fine">{peerName} reviews all changes after the selected baseline through the new snapshot. Choose current HEAD to review only the current changes.</p></>}
     </>}
     {!canSend && <p className="fine">Reviewer: reviews without editing project files. Change roles in settings.</p>}
-    {readiness}
-    <div className="ready-row">
-      {canSend && <CommandButton ref={sendButton} type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => start(sendChoice)}>{sendLabel}</CommandButton>}
-      {/* An existing-change review uses the request as optional context. */}
-      {staging && canReview && p.state.legacyEnabled && <CommandButton type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => start('stage_review')}>Stage-relay review by {name} ↗</CommandButton>}
-    </div>
+    {canSend && committing && <p className="run-facts">
+      {s.solo ? 'Solo' : fixedRoles ? 'Worker + reviewer' : 'Peer'} · {branchLabel}
+      {commitRelay && <> · {s.automatic ? `Automatic · ${s.limitText} turns` : 'Manual'} · {s.pauseOnObjection ? 'Objections pause' : 'Objections return to author'}</>}
+      {s.logPath && <> · Journal {s.logPath}</>}
+    </p>}
+    {git && !git.clean && (committing || staging) && <ChangedPaths git={git} label={committing ? 'Paths included in this commit' : 'Uncommitted paths for Stage relay'} />}
     {canSend && showSendBlocker && <p className="notice" id={`${ids}-blocked`} role="status"><strong>{sendLabel} is disabled.</strong> {sendReason}</p>}
-    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {!handoffOnly && after.relay && ` ${peerName} checks the change against your original request.`} {commitRelay && handoffContinuation}
+    {canSend && <p className="fine pane-line" id={`${ids}-line`}>{authorization} {!handoffOnly && commitRelay && ` ${peerName} checks the change against your original request.`} {commitRelay && handoffContinuation} {committing && !handoffOnly && after.relay && 'Review starts only after a new change.'}
       {!showSendBlocker && sendReason && <span> {sendReason}</span>}
       {/* A settings gap is fixed in the shared settings, so the reason opens them. */}
       {sendReason && sendReason === s.branchReason && <button type="button" className="quiet inline-link" onClick={p.onOpenSettings}>Run settings</button>}</p>}
-    {staging && canReview && p.state.legacyEnabled && <p className="fine" id={`${ids}-stage-review`}>{name} reviews uncommitted changes on {git?.branch} at {git?.head.slice(0, 7)}. Accepted changes are staged for you to commit. Relay handoffs replace the recipient’s unsent text. {stageContinuation}</p>}
+    {readiness}
+    {canSend && <div className="ready-row">
+      <CommandButton ref={sendButton} type="button" className="primary" title={title(sendReason, sendHelp)} aria-describedby={`${showSendBlocker ? `${ids}-blocked ` : ''}${ids}-line`} disabled={!!sendReason} onClick={() => start(sendChoice)}>{sendLabel}</CommandButton>
+    </div>}
+    {staging && canReview && p.state.legacyEnabled && <p className="fine" id={`${ids}-stage-review`}>{name} reviews uncommitted changes on {git?.branch} at {git?.head.slice(0, 7)}. Accepted changes are staged for you to commit. {reasonFor('stage_review') && <strong>{reasonFor('stage_review')}</strong>}</p>}
+    {staging && canReview && p.state.legacyEnabled && <CommandButton type="button" title={title(reasonFor('stage_review'), stageReviewHelp)} aria-describedby={`${ids}-stage-review`} disabled={!!reasonFor('stage_review')} onClick={() => start('stage_review')}>Stage-relay review by {name} ↗</CommandButton>}
     {startError && <p className="notice error" role="alert">{startError}</p>}
     {canReview && clean && !staging && <details className="pane-disclosure" open={fixedRoles || reviewOpen} onToggle={(e) => setReviewOpen(e.currentTarget.open)}>
       <summary>Committed review</summary>
-      <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range is not filtered by author. Relay handoffs replace the recipient’s unsent prompt text. {handoffContinuation}</p>
+      <p className="fine">{name} reviews every commit after the selected baseline through {git!.head.slice(0, 7)} on {git!.branch ?? 'detached HEAD'}; the range includes all authors. {fixedRoles && 'The reviewer reports without editing. '}Relay handoffs replace the recipient’s unsent prompt text. {handoffContinuation}</p>
       <label htmlFor={`${ids}-context`}>Review context for {name} (optional)</label>
       <textarea id={`${ids}-context`} rows={2} value={context} disabled={inputOff} maxLength={1900} onChange={(e) => setContext(e.target.value)} />
-      <div className="pane-buttons"><CommandButton type="button" title={title(reasonFor('relay'), relayHelp)} disabled={!!reasonFor('relay')} onClick={() => start('relay')}>Relay {name}</CommandButton></div>
       <RangePicker range={review} recipientName={name} snapshot={false} disabled={inputOff} inputDisabled={inputOff} />
+      {reasonFor('relay') && <p className="fine" role="status" id={`${ids}-review-block`}>{reasonFor('relay')}</p>}
+      <div className="pane-buttons"><CommandButton type="button" title={title(reasonFor('relay'), relayHelp)} aria-describedby={reasonFor('relay') ? `${ids}-review-block` : undefined} disabled={!!reasonFor('relay')} onClick={() => start('relay')}>Relay {name}</CommandButton></div>
     </details>}
     <details className="pane-disclosure authorizes"><summary>What each action authorizes</summary>
       <p className="fine">Readiness means every selected and unselected agent sharing this checkout is settled: no background writers remain. Each relay handoff replaces unsent text in the next recipient’s terminal prompt. Send authorizes only its instruction; Stage relay adds a peer review of uncommitted changes on this branch, and Stage-relay review asks this agent to review them, with accepted changes staged and the final commit left to you. Commit authorizes one handoff commit on the displayed branch. Squash to last commit authorizes replacing the confirmed unpublished tip once. With Relay checked, Nothing requests Stage relay. Commit and Squash send the resulting commit and your note to the reviewer. With the instruction empty, Commit current changes authorizes one snapshot of all staged, unstaged and nonignored untracked changes as they stand, without completing pending requests; with a relay it also authorizes review from the selected baseline through that snapshot. Relay authorizes review of the displayed range and scoped handoff commits. A completed chain is not final task acceptance.</p>

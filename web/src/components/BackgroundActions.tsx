@@ -90,12 +90,14 @@ export function BackgroundActions({ token, mode }: { token: string; mode: 'setti
         <button type="button" disabled={busy} onClick={() => { dirty.current = false; setConfirm(false); if (view) setDraft(view.permissions); }}>Reload permissions</button>
       </CommandForm>}
     </>}
-    {mode === 'log' && <>
-      <p>Requests, decisions, executions and tool calls are saved in the host database. Closing this page grants no approval. Unknown outcomes are retained and never automatically retried.</p>
+    {!view && !error && <p role="status">Reading Background {mode === 'log' ? 'actions' : 'permissions'}…</p>}
+    {view && !current && <p className="warning-text">Showing the last report. Decisions require current host data.</p>}
+    {mode === 'log' && view && <>
+      <p>The host records requests, decisions, executions and tool calls. A receipt records the request. Inspect the outcome to verify its effect. Closing this page grants no approval. Unknown outcomes are retained and never automatically retried.</p>
       <h3>Actions needing attention</h3>
-      {!view?.actions.length ? <p>No actions need confirmation or inspection.</p> : <ul className="attention-items">{view.actions.map(action => <ActionCard key={`${action.id}:${action.status}`} action={action} disabled={busy || !current} decide={decide} />)}</ul>}
+      {!view.actions.length ? current && <p>No actions need confirmation or inspection.</p> : <ul className="attention-items">{view.actions.map(action => <ActionCard key={`${action.id}:${action.status}`} action={action} disabled={busy || !current} decide={decide} />)}</ul>}
       <h3>History</h3>{view?.before && <CommandButton type="button" onClick={() => loadPage()}>Newest entries</CommandButton>}
-      {!view?.entries.length ? <p>No Background actions have been recorded.</p> : <ol className="attention-items">{view.entries.map(entry => <li key={entry.id}>
+      {!view.entries.length ? current && <p>No Background actions have been recorded.</p> : <ol className="attention-items">{view.entries.map(entry => <li key={entry.id}>
         <div className="section-heading"><strong>{entry.kind}</strong><span className="fine">{new Date(entry.at).toLocaleString()} · {entry.actor}</span></div>
         <p>{entry.message}</p>{entry.actionId && <p className="fine">Action {entry.actionId}</p>}
         {entry.detail !== null && <details><summary>Details</summary><pre>{JSON.stringify(entry.detail, null, 2)}</pre></details>}

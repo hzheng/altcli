@@ -10,6 +10,7 @@ import { isSha, type RunSettings } from './RunSettings';
 import { Acknowledgement, overrideKey, type Override } from './Holds';
 import { imagesBlocker, imagesKey } from '../client/attachments';
 import { AttachImageButton, AttachmentTray, IMAGE_LIMIT_NOTE, pasteImages, useImageTray } from './AttachmentTray';
+import { ChangedPaths } from './ChangedPaths';
 import { HelpTip } from './Hint';
 
 /** Group-level Plan start: one shared brief for every planner. Starting a Plan is never a per-pane coding send. */
@@ -56,7 +57,7 @@ export function PlanSetup(p: {
   const stageEligible = s.selectedPolicy === 'peer' && members.length === 2 && p.state.legacyEnabled && git?.stageRelay?.eligible && git.branch;
   const branchInvalid = !discuss && ((s.branchChoice === 'stay' && (!git?.branch || git.integration)) || (s.branchChoice === 'new' && !s.branchName.trim()));
   // Shared images reach every planner and implementation member: each must be a CLI whose image reading was verified.
-  const unsupportedAgents = images.items.length ? members.map((id) => p.state.sessions.find((session) => session.id === id)).filter((session) => session?.agentType !== 'claude' && session?.agentType !== 'codex') : [];
+  const unsupportedAgents = members.map((id) => p.state.sessions.find((session) => session.id === id)).filter((session) => session?.agentType !== 'claude' && session?.agentType !== 'codex');
   const unsupported = unsupportedAgents.length ? `Images are verified only for Claude Code and Codex. Remove the images to plan with ${unsupportedAgents.map((session) => session?.label ?? 'this agent').join(', ')}.` : '';
   const issue = p.blockedReason || (p.busy ? 'Wait for the current request or Recheck to finish.'
     : discuss && !members.length ? 'Select at least one agent to ask.'
@@ -69,7 +70,7 @@ export function PlanSetup(p: {
     : !discuss && s.needsBaseline && !isSha(s.taskBase.trim()) ? 'Enter the full task baseline commit.'
     : !discuss && !s.limitValid ? 'Set the maximum automatic turns to a whole number from 1 to 200.'
     : (stage || discuss) && images.items.length ? 'This action accepts text only. Remove the images or choose another action.'
-    : imagesBlocker(images.items) || unsupported);
+    : imagesBlocker(images.items) || (images.items.length ? unsupported : ''));
   const disabled = !!issue || !group || members.length < 1 || members.length > 2 || !target;
   const reason = issue || (!text.trim() ? discuss ? 'Enter a question.' : images.items.length ? 'Enter the task brief to go with the images.' : 'Enter the task brief.'
     : new TextEncoder().encode(text.trim()).length > 2000 ? 'The request exceeds 2,000 UTF-8 bytes. Edit it before starting.'
@@ -110,20 +111,16 @@ export function PlanSetup(p: {
       } finally { await Promise.all([p.refresh(), p.onRecheck()]); }
     });
   }
+  const textOnly = discuss || stage || !!unsupported;
   return <section className="composer implementation command-zone" aria-label={discuss ? 'Discuss' : 'Plan setup'}>
     {discuss ? <p>Selected agents answer independently at the same time. No project edits, commits or automatic follow-up.</p> : <>
-    <div className="section-heading"><h2>Plan</h2><span className="badge">DOCUMENTS ONLY</span></div>
-    <p className="fine">Planners · {members.length === 0 ? 'None selected' : members.map(id => p.state.sessions.find(agent => agent.id === id)?.label ?? id).join(' + ')}{' '}
-      {members.length === 2 && '· Both draft at the same time, then take turns refining one plan. '}
-      <HelpTip label="About Plan" help="Documents stay in AltCLI’s data directory. Implementation requires agreement and branch consent." /></p>
+    <p className="fine"><span className="badge">Documents only</span>{' '}
+      {members.length === 2 && 'Both draft at the same time, then take turns refining one plan. '}
+      <HelpTip label="About Plan" help="Both drafts are verified before one planner combines them and the other reviews. Documents stay in AltCLI’s data directory. Implementation needs a confirmed handoff and branch." /></p>
     {!p.blockedReason && git && !git.clean && <section className="notice workspace-changes" aria-label="Uncommitted changes">
       <h3>Plan needs a clean checkout</h3>
       <p>Resolve conflicts, then commit the intended changes on your task branch. Creating a branch alone does not make the checkout clean.</p>
-      <ul aria-label="Blocking files">{git.changes.map((change) => <li key={change.path}>
-        <span>{change.status === '??' ? 'Untracked' : ['DD','AU','UD','UA','DU','AA','UU'].includes(change.status) ? 'Unmerged' : [change.status[0] !== ' ' && 'Staged', change.status[1] !== ' ' && 'Unstaged'].filter(Boolean).join(' + ')}</span>
-        <code>{change.originalPath ? `${change.originalPath} → ${change.path}` : change.path}</code>
-      </li>)}</ul>
-      {git.changeCount > git.changes.length && <p>Showing {git.changes.length} of {git.changeCount} changed paths. Inspect the full list locally with <code>git status</code>.</p>}
+      <ChangedPaths git={git} label="Blocking files" />
       <p>Plain Send can continue without a handoff commit. Commit snapshots the current changes without finishing pending requests. Then choose a Review baseline and use Relay in Implementation to request peer review.</p>
       <p>Keep unrelated work separate, or prepare another clean worktree yourself. Staged and unstaged changes may be different tasks; AltCLI will not combine, stage, commit, stash or discard them.</p>
       {p.git?.stageRelay?.eligible && p.state.legacyEnabled && members.length === 2 && <p>To keep changes uncommitted on <span className="mono">{p.git.branch}</span>, use Implementation with <strong>After send → Nothing</strong> and <strong>Relay</strong> checked or <strong>Stage-relay review</strong> for supervised two-agent review.</p>}
@@ -131,8 +128,8 @@ export function PlanSetup(p: {
     </>}
     {!group ? <p>Select at least one agent in Projects to start.</p> : <>
       <label htmlFor={briefId}>{discuss ? 'Question' : 'Task brief'}</label><textarea id={briefId} rows={3} value={text} disabled={p.busy} onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => { if (!discuss && !stage) pasteImages(e, attachImages); }} />
-      {!discuss && !stage && <div className="attach-row"><AttachImageButton label="Attach image to brief" className="quiet" disabled={p.busy} onFiles={attachImages} />
+        onPaste={(e) => { pasteImages(e, attachImages, textOnly ? () => setImageNotice('Image skipped. This action accepts text only.') : undefined); }} />
+      {textOnly ? <small>Text only{stage && ' (Stage relay)'}</small> : <div className="attach-row"><AttachImageButton label="Attach image to brief" className="quiet" disabled={p.busy} onFiles={attachImages} />
         <small>Images go to every planner and the approved implementation.</small><HelpTip label="Brief image limits" help={`${IMAGE_LIMIT_NOTE} Request changes stays text-only; a different image set needs a new Plan.`} /></div>}
       <AttachmentTray label="Images for the task brief" tray={images} onMessage={setImageNotice} />
       {imageNotice && <p className="fine" role="status">{imageNotice}</p>}
@@ -146,6 +143,8 @@ export function PlanSetup(p: {
         </div>
         {members.length === 2 && <span>{p.state.sessions.find(a => a.id === target)?.label} implements first{stage ? ` on ${git?.branch} @ ${git?.head.slice(0, 7)}. You make the final commit.` : s.relay === 'commit' ? ' on a confirmed task branch.' : ' after handoff confirmation.'}</span>}
       </div>
+      <p className="run-facts">{s.selectedPolicy === 'worker_reviewer' ? 'Worker + reviewer' : 'Peer'} · {s.automatic ? `Automatic · ${s.limitText} turns` : 'Manual'}{!stage && <> · {s.pauseOnObjection ? 'Objections pause' : 'Objections return to author'}</>}
+        {s.relay === 'commit' && <> · {s.branchChoice === 'stay' ? git?.branch : s.branchChoice === 'new' ? `New branch ${s.branchName}` : 'Choose branch at checkpoint'}</>}</p>
       <label className="readiness"><input type="checkbox" checked={s.requireApproval} disabled={p.busy} onChange={e => s.setRequireApproval(e.target.checked)} />Require my approval before implementation</label>
       </>}
       <div role="group" aria-label={discuss ? 'Readiness for Discuss' : 'Readiness for Plan'}>
@@ -158,11 +157,11 @@ export function PlanSetup(p: {
         {needsConsent && <Acknowledgement label={discuss ? 'Ready to discuss' : 'Ready for planning'} checked={p.consent === key} disabled={disabled} onChange={checked => p.setConsent(() => checked ? key : '')} lines={p.override?.lines ?? []}>
           {newBranch ? <>I authorize creating and switching to <code>{s.branchName.trim()}</code> for implementation after planning.</> : 'I accept the listed changes to start this request.'}</Acknowledgement>}
       </div>
+      {reason && <p className="fine" role="status" id={reasonId}>{reason}</p>}
       <div className="register-actions">
         <CommandButton type="button" className="primary" title={`${reason ? `${reason} ` : ''}${discuss ? 'Ask for independent answers.' : 'Start document-only planning.'}`} aria-describedby={reason ? reasonId : undefined} disabled={disabled || !!reason} onClick={() => start()}>{discuss ? 'Ask' : 'Start Plan'}</CommandButton>
       </div>
       {startError && <p className="notice error" role="alert">{startError}</p>}
-      {reason && <p className="fine" role="status" id={reasonId}>{reason}</p>}
     </>}
   </section>;
 }

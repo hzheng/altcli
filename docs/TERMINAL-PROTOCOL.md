@@ -79,7 +79,7 @@ Image Insert uses the same pane-directed paste operation and refuses copy mode. 
 the original pane’s program requests them, translated to its coordinates; clicks outside it
 do not navigate. Escape, Ctrl+C or q can leave copy mode entered from a desktop client.
 
-The ⌨️ status reports this worktree's active connections and lists all held scopes. There is
+The keyboard **Input** status reports this worktree's active connections and lists all held scopes. There is
 no exclusive keyboard owner. Global AI's own terminal is the exception to everything about the
 hold below: it requests input automatically once connected, shows no toggle, and its `acquire`
 returns `manualSession: null` without joining any manual-input period. Its display client
@@ -120,8 +120,9 @@ worktree. Reconciliation of one period leaves the others and their run holds int
 marks every older period global because its writers could navigate. A settled backend restart is
 required to activate this transport; restarting never certifies old input as settled.
 
-The terminal's **Terminal / Display** toggle shows the next action. Choose ⌨️ to enable manual
-input (`acquire`) or 👁️ to return to view only (`release`) for this connection. Its pressed state
+The terminal's mode toggle names the current state, **View** or **Typing**, beside the symbol for the
+next action. Choose the keyboard to enable manual input (`acquire`) or the eye to return to view only
+(`release`) for this connection. Its pressed state
 reports whether typing is enabled. A failed or closed connection first opens a fresh observer
 connection. A status badge beside it appears only for other states
 (disconnected, replaced CLI, held or unresolved manual input). An action's acknowledgement freezes
@@ -213,13 +214,14 @@ and rotation. Alternate-screen wheel-to-arrow translation is suppressed when
 mouse reporting is off. OSC clipboard/title changes are consumed; HTTP(S) links
 require explicit confirmation. Output is never controller instructions or HTML.
 
-The mode toggle shows ordinary typing/viewing state. A separate compact badge appears for
-**Disconnected** 🔌, **Manual CLI/shell** ⚠️ (the registered CLI process was replaced,
-for example it exited to a shell), **Observing · manual input unresolved** or **held** ⚠️, or
+The workspace keyboard toggle shows the current state, **View** or **Typing**.
+Terminal focus and the **For this request** checkboxes leave this grant unchanged. A separate compact badge appears for
+**Disconnected** (a crossed circle), **Manual CLI/shell** (a warning triangle: the registered CLI process was replaced,
+for example it exited to a shell), **Observing · manual input unresolved** or **held** (a warning triangle), or
 other exceptional states; ordinary **Typing enabled** and **Observing** badges are omitted while
 the toggle is available. Help text (on hover, keyboard focus and tap) says what it means and what to do;
 actionable failures stay visible in the status line. The page's connection indicator works the
-same way (🟢 Connected, 🔴 Not current, ⏳ Connecting); it is not agent activity or readiness. In a Console workspace pane, the status line below the output shows the actual pane, foreground command and effective window size. If focus
+same way (Connected, Not current, Connecting). It reports connection freshness only. In a Console workspace pane, the status line below the output shows the actual pane, foreground command and effective window size. If focus
 moved elsewhere while a keyboard grant was pending, the terminal does not take
 focus back. The toggle queues no first input. With native terminals
 enabled, Settings also explains the worktree scope and global fallback and the terminal limits.
@@ -241,13 +243,15 @@ background work, including a report received by another AltCLI listener.
 **Connected** and **last seen** labels open the agent’s row, where you can inspect the
 report and optionally mark an unowned agent ready. Opening the row changes nothing.
 When an agent needs attention,
-a single ⚠️ in its heading opens the matching run in Attention, or the agent’s
+a single warning triangle in its heading opens the matching run in Attention, or the agent’s
 activity details when there is no matching item. Its help also identifies a manual
 input hold on the checkout. You can inspect Control access with Activity open or closed.
 
 Each worktree has one Control pane. Each terminal has its own connection.
 
-- **Stacked** is the default. **Focus** follows the next agent that starts working.
+- **Stacked** is the default. **Focus** shows one terminal and follows the next agent that starts working.
+  Select an agent tab to switch terminals, or use Left, Right, Home and End on the tabs.
+  Long names are shortened on tabs and shown in full in the terminal heading.
   **Side by side** falls back to Stacked on narrow screens. The browser remembers
   your preferred layout and Control placement.
 - Control can collapse above or below the terminals. Side placements stay open
@@ -294,10 +298,13 @@ Each worktree has one Control pane. Each terminal has its own connection.
   If a paused run has no checkpoint or queued handoff, use **Access** to inspect recovery options.
 
 Terminal tools are icon buttons that keep their full accessible names, with help on hover and
-focus, and a **?** legend that also works by tap: **Reconnect** 🔄 (observe only), **Captured text** 📄 / **Show terminal** 🖥️, **Expand terminal** ⤢ / **Collapse terminal** ⤡,
-**Screen reader mode** ♿, **Paste text** 📋 and **Attach image** 🖼️. **Expand terminal** enlarges the
-existing surface in the page without opening a new connection or changing keyboard ownership.
-In a workspace pane the mode toggle, **Clear context…** (🧹) and Expand share the
+focus, and a **?** legend that also works by tap and shows the same symbols as the buttons: **Reconnect** (observe only),
+**Captured text** / **Show terminal**, **Expand terminal** / **Collapse terminal**,
+**Screen reader mode**, **Paste text** and **Attach image**. The legend fits the space its pane and
+the window leave below it; when longer, it scrolls by wheel, swipe, or the arrow, Page, Home and End
+keys while **?** has focus, without moving the page. Escape hides it and keeps focus on **?**.
+**Expand terminal** enlarges the existing surface in the page without opening a new connection or changing keyboard ownership.
+In a workspace pane the mode toggle, **Clear context…** and Expand share the
 agent heading. Paste and Attach image appear while typing. Captured text, Screen reader
 mode and the legend appear alongside them when they fit. In a narrow toolbar, **More
 terminal tools** (⋯) opens these three controls beside its button. Captured-only workspace
@@ -321,7 +328,7 @@ physical screen-reader or Safari/IME acceptance.
 ## Image attachments
 
 A screenshot is a file, not keystrokes. In a card in **Terminal** mode, pasting an image (or
-choosing **Attach image** 🖼️, the picker for phones and denied clipboards) uploads it to this host;
+choosing **Attach image**, the picker for phones and denied clipboards) uploads it to this host;
 nothing is typed, granted, focused or submitted by the upload. Display mode, a hidden card, a disabled
 host or a terminal that is not a registered Claude Code or Codex instance uploads nothing and says why.
 A paste carrying both an image and text asks which to use; Cancel pastes the text through the usual

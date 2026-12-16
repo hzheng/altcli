@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { WorkspaceDiscovery } from '../src/contracts/workflow';
 /** Keep the next response pending while checking feedback, then resume the usual fixture or server. */
 export async function whilePending(page: Page, url: string, check: () => Promise<void>) {
@@ -74,8 +74,8 @@ export async function checkoutAgents(page: Page) {
   return page.getByRole('region', { name: 'Agents in this checkout' });
 }
 export async function selectAgent(page: Page, name: string) {
-  const picker = page.getByRole('combobox', { name: 'Focused agent' });
-  if (await picker.count()) await picker.selectOption({ label: name });
+  const tabs = page.getByRole('tablist', { name: 'Agent terminals' });
+  if (await tabs.count()) await tabs.getByRole('tab', { name, exact: true }).click();
   else await pane(page, name).getByRole('button', { name, exact: true }).click();
 }
 export const activeControl = (page: Page) => page.getByRole('region', { name: 'Control', exact: true });
@@ -172,4 +172,18 @@ export async function openThemePicker(page: Page) {
   await page.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Console preferences' }).click();
   return page.getByRole('group', { name: 'Color theme', exact: true });
+}
+
+/** Matched views of the mock host. Change only the CSS palette, never the saved browser preference. */
+export async function captureViews(page: Page, name: string) {
+  const root = page.locator('html');
+  const saved = await root.getAttribute('data-theme');
+  try {
+    for (const scheme of ['altcli-light', 'altcli-classic']) {
+      await root.evaluate((el, value) => el.dataset.theme = value, scheme);
+      await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`), fullPage: true, animations: 'disabled' });
+    }
+  } finally {
+    await root.evaluate((el, value) => value === null ? el.removeAttribute('data-theme') : el.setAttribute('data-theme', value), saved);
+  }
 }

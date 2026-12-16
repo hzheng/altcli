@@ -17,6 +17,12 @@ broader direction.
 
 ## Use
 
+In **Agents → Helper**, use **Chat** for the conversation, **Session** to inspect
+the running instance, **Profiles** for future starts and **Evidence** to inspect
+recorded tool calls. **Guide** explains the Console phases. Helper’s app tools are
+read-only. Typing into the Helper terminal sends input directly to its provider
+and is independent of workspace keyboard grants.
+
 Restart the host with the normal `cd web && npm run dev` or production `npm run
 start` command. Server changes must not replace a live dispatcher through hot
 reload. The custom host supplies its actual loopback port to the MCP bridge;

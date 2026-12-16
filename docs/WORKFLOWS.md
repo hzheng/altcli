@@ -79,12 +79,21 @@ once. All checked agents share it by default, even when only one acts first.
 | First implementer and eligible relay | Hidden | Under **After planning** | Shown for this run |
 | Example primary action | **Ask** with one or both names checked | **Start Plan** | **Send & commit Codex → relay Claude** |
 
-In Control, check recipients for this request. Plan & Implement currently
+In Control, choose a phase, check **For this request** and enter the question,
+brief or instruction. Review the consequence and any required confirmations
+above the action. **Edit saved group** opens membership in Projects.
+Plan & Implement currently
 requires exactly two, including when the saved group has more members.
 With one checked agent, Discuss returns one answer and Implement hides relay.
 With two planners, both start even when automatic collaboration is off. Once
 both drafts are verified, the first planner combines them. Review, revision
 and implementation proceed one turn at a time.
+
+At a plan decision, **Review plan** opens Activity. From Attention, choose
+**Open Control access → Show in Activity**. Leaving the plan waiting preserves
+the decision. **Pause controller** keeps the checkout reserved and blocks approval,
+revision and Next turn. It leaves any active worker uninterrupted. Inspect the
+worktree before using **Take control** to end the run and cancel queued work.
 
 For **Plan & Implement** and **Implement**, open **Run settings** on the
 Control bar to choose collaboration policy, automatic continuation and the
@@ -436,7 +445,7 @@ anything is sent to that peer.
 
 Within one page, drafts, choices, open sections and scroll positions survive tab, view and workspace switches in page memory only (never browser storage; Lock clears them). Readiness and destructive confirmations do not survive a view switch. Browser preferences initialize choices only. Explicit roster, role, scope, gate, and budget changes are controller operations applied at safe boundaries. Tab switches, locks, reconnects, and extra devices do not change them.
 
-**Clear context…** (🧹) in each supported agent's pane tools reuses that CLI after a
+**Clear context…** in each supported agent's pane tools reuses that CLI after a
 task, including after squash integration on main or a task worktree. It previews
 the exact recipient, directory and native command (`/clear` for both Claude Code
 and Codex). Confirming acknowledges loss of conversation context and an empty prompt
@@ -487,11 +496,11 @@ For a single selected planner, implementation worker or standalone agent,
 Escape. Inspect the capture and intended dialog before each send.
 
 **■** in each agent toolbar sends one Ctrl+C to that terminal, even from
-Display. It holds automation and leaves the run owned for inspection.
+**View** mode. It holds automation and leaves the run owned for inspection.
 Check for unfinished edits and background writers before taking control.
 The delivery receipt alone cannot establish cancellation.
 
-If you typed a follow-up in Terminal, switch back to Display and select the
+If you typed a follow-up in Terminal, switch back to **View** and select the
 same agent in Control. While that follow-up is running in the same conversation,
 inspect the terminal, check the input confirmation and choose **Send update**.
 The update goes to the live prompt. A paused controller stays paused and keeps

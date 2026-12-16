@@ -10,6 +10,7 @@ export function RecoveryDialog({ run, disabled, onAction, inspect }: {
 }) {
   const recovery = run.recovery!;
   const dialog = useRef<HTMLDialogElement>(null);
+  const keepPaused = useRef<HTMLButtonElement>(null);
   const [dismissed, setDismissed] = useRemembered(`dismissed:${run.id}:${run.currentCommandId}`, false);
   const [displayed, setDisplayed] = useState(recovery.revision);
   const changed = displayed !== recovery.revision;
@@ -18,16 +19,20 @@ export function RecoveryDialog({ run, disabled, onAction, inspect }: {
   const finish = run.interaction?.disposition === 'complete';
   const title = finish ? 'Finish this run?' : recovery.recipient ? `Continue${planning ? ' planning' : ''} with ${recovery.recipient}?` : 'Continue this run?';
   const close = () => { dialog.current?.close(); setDismissed(true); };
+  function show(revision: string) {
+    setDisplayed(revision);
+    dialog.current?.showModal();
+    keepPaused.current?.focus();
+  }
   useEffect(() => {
     if (!dismissed && confirm && !disabled && !dialog.current?.open) {
-      setDisplayed(recovery.revision);
-      dialog.current?.showModal();
+      show(recovery.revision);
     }
   }, [dismissed, confirm, disabled, recovery.revision]);
   return <section className="notice" aria-label="Handoff recovery">
     <p>{recovery.detail} {recovery.next}</p>
     <div className="row-tools">
-      {confirm ? <button type="button" disabled={disabled} onClick={() => { setDisplayed(recovery.revision); dialog.current?.showModal(); }}>Review handoff…</button>
+      {confirm ? <button type="button" disabled={disabled} onClick={() => show(recovery.revision)}>Review handoff…</button>
         : <CommandButton disabled={disabled} onClick={() => onAction('inspect')}>Recheck handoff</CommandButton>}
       <button type="button" onClick={inspect}>Inspect details</button>
     </div>
@@ -44,7 +49,7 @@ export function RecoveryDialog({ run, disabled, onAction, inspect }: {
         {changed && confirm ? <button type="button" onClick={() => setDisplayed(recovery.revision)}>Review updated input</button>
           : <CommandButton disabled={disabled || changed || !confirm} onClick={async () => { close(); await onAction('resume'); }}>
             {finish ? 'Finish this run' : recovery.recipient ? `Continue with ${recovery.recipient}` : 'Continue this run'}</CommandButton>}
-        <button type="button" onClick={close}>Keep paused</button>
+        <button type="button" ref={keepPaused} onClick={close}>Keep paused</button>
         <button type="button" onClick={() => { close(); inspect(); }}>Inspect details</button>
       </div>
     </dialog>

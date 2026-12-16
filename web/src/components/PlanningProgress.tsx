@@ -6,8 +6,8 @@ import type { WorkspaceGit } from '../contracts/implementation';
 import { api } from '../client/api';
 import { useTildify } from '../client/home';
 
-export function PlanningProgress({ token, run, disabled, refresh, onMessage, onStop, git, stageEnabled, viewEpoch = 0 }: {
-  token: string; run: RelayRun; disabled: boolean; refresh: () => Promise<void>; onMessage: (text: string) => void; onStop: () => Promise<void> | void;
+export function PlanningProgress({ token, run, disabled, refresh, onMessage, onPause, git, stageEnabled, viewEpoch = 0 }: {
+  token: string; run: RelayRun; disabled: boolean; refresh: () => Promise<void>; onMessage: (text: string) => void; onPause: () => Promise<void> | void;
   /** The workspace's current Git reading, used only while it still matches the planning baseline. */
   git?: WorkspaceGit; stageEnabled?: boolean;
   /** Increases whenever the view changes; a confirmation given in an earlier view never counts again. */
@@ -69,7 +69,7 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
     {current && <><h3>{agreed ? plan.required.length === 1 ? 'Plan ready (solo)' : 'Plan agreed' : 'Plan under review'} · v{current.revision}</h3>
       <p className="mono fine">SHA-256 {current.hash}</p><pre className="plan-document" aria-label="Captured shared plan">{current.text}</pre></>}
     <p>Implementation: {plan.implementationParticipants.map((p) => p.label).join(' ⇄ ')} · {settings.policy} · {label(settings.agentId)} first · {relay || 'handoff required'} · {chosen ? consentText(chosen) : plan.request.implementation.branch ? consentText(plan.request.implementation.branch) : 'branch consent still required'}</p>
-    {frozen && <p className="notice">Frozen v{frozen.plan.revision} · authorized by {authority} at {new Date(frozen.authorizedAt).toLocaleString()}.{chosen && <> Branch: {consentText(chosen)}{setup && setup !== 'ready' ? ` · authorized; setup ${setup}` : ''}.</>}{frozen.overrideReason && ` Explicit override: ${frozen.overrideReason}`}</p>}
+    {frozen && <p className="notice recorded-result">Frozen v{frozen.plan.revision} · authorized by {authority} at {new Date(frozen.authorizedAt).toLocaleString()}.{chosen && <> Branch: {consentText(chosen)}{setup && setup !== 'ready' ? ` · authorized; setup ${setup}` : ''}.</>}{frozen.overrideReason && ` Explicit override: ${frozen.overrideReason}`}</p>}
     {frozen && refusal && <p className="notice error" role="alert">{refusal}</p>}
     {settled && <div className="decision" role="group" aria-label="Plan decision">
       {!settings.relay && <label>Implementation handoff<select value={selection} disabled={disabled || busy}
@@ -90,9 +90,13 @@ export function PlanningProgress({ token, run, disabled, refresh, onMessage, onS
         <label>Planner for changes<select aria-label="Planner for changes" value={planner} disabled={disabled || busy} onChange={(e) => setPlanner(e.target.value)}>{plan.required.map((id) => <option key={id} value={id}>{label(id)}</option>)}</select></label>
         <label>Requested changes<textarea aria-label="Requested plan changes" rows={3} maxLength={1900} value={changes} disabled={disabled || busy} onChange={(e) => setChanges(e.target.value)} /></label>
       </details>
-      <label className="readiness"><input type="checkbox" aria-label="Ready for plan decision" checked={ready} disabled={disabled || busy} onChange={(e) => setConfirmed(e.target.checked ? key : '')} />I reviewed this exact captured version and checked every planner and other checkout writer is settled. I confirm the displayed handoff and branch for implementation. Handoffs replace the recipient’s unsent prompt text.</label>
+      <label className="readiness"><input type="checkbox" aria-label="Ready for plan decision" checked={ready} disabled={disabled || busy} onChange={(e) => setConfirmed(e.target.checked ? key : '')} />I reviewed this exact captured version and checked every planner and other checkout writer is settled. Only approval confirms the displayed implementation handoff and branch. Request changes sends a revision to the chosen planner. Handoffs replace the recipient’s unsent prompt text.</label>
       <div className="register-actions"><CommandButton className="primary" disabled={disabled || busy || !ready || !branchValid || (!agreed && !override.trim())} onClick={() => decide('approve')}>{!agreed ? 'Override & implement' : plan.request.requireApproval ? 'Approve & implement' : 'Continue to Implementation'}</CommandButton>
-        <CommandButton disabled={disabled || busy || !ready || !changes.trim()} onClick={() => decide('changes')}>Request changes</CommandButton><CommandButton disabled={disabled || busy} onClick={onStop}>Stop planning</CommandButton></div>
+        <CommandButton disabled={disabled || busy || !ready || !changes.trim()} onClick={() => decide('changes')}>Request changes</CommandButton></div>
+      <div className="decision-pause">
+        <p className="fine">To decide later, leave this plan waiting. Pausing keeps the worktree reserved and blocks approval, changes and further turns. Any active worker can continue. Inspect the worktree and use Take control to end the paused run.</p>
+        <CommandButton className="quiet" disabled={disabled || busy} onClick={onPause}>Pause controller</CommandButton>
+      </div>
       {refusal && <p className="notice error" role="alert">{refusal}</p>}
     </div>}
     <details><summary>Captured initial drafts</summary><p className="fine">Do not share peer drafts with an unfinished planner. Independence is cooperative, not filesystem isolation.</p>
